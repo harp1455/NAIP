@@ -12,7 +12,7 @@
 import { create } from 'zustand'
 import { createJSONStorage, persist, type StateStorage } from 'zustand/middleware'
 import { toast } from '../stores/toast'
-import { AXIS_TEMPLATES, applyAxisTemplate, type TemplateOptions } from './axis-templates'
+import { AXIS_TEMPLATES, applyAxisTemplate, type AxisTemplate, type TemplateOptions } from './axis-templates'
 import * as cur from './curation'
 import * as model from './model'
 import type {
@@ -53,8 +53,8 @@ interface ProjectsState {
   patchValue: (projectId: string, axisId: string, valueId: string, p: Partial<Omit<AxisValue, 'id'>>) => void
   removeValue: (projectId: string, axisId: string, valueId: string) => void
   moveValue: (projectId: string, axisId: string, valueId: string, dir: -1 | 1) => void
-  /** 축 빠른 시작 세트를 넣는다 (axis-templates.applyAxisTemplate) — 넣은 축 id */
-  applyAxisTemplate: (projectId: string, templateId: string, opts?: TemplateOptions) => string | null
+  /** 축 빠른 시작 세트(id)나 변형 그룹에서 만든 세트를 넣는다 (axis-templates.applyAxisTemplate) — 넣은 축 id */
+  applyAxisTemplate: (projectId: string, template: string | AxisTemplate, opts?: TemplateOptions) => string | null
 
   // ── 생성 진행 (대기열 연결)
   markQueued: (projectId: string, jobs: readonly { key: string; count: number }[]) => void
@@ -74,6 +74,12 @@ interface ProjectsState {
   replaceAdopted: (projectId: string, key: string, oldId: number, newId: number) => void
   setRedo: (projectId: string, key: string, on: boolean) => void
   setDescription: (projectId: string, key: string, imageId: number, text: string) => void
+  /** "이 그림 채택 · 나머지 탈락" — 되돌릴 기록 (바꾼 것이 없으면 null) */
+  adoptRejectRest: (projectId: string, key: string, imageId: number) => cur.MarkUndo | null
+  /** 보류만 남은 조합들의 보류를 모두 탈락으로 (저장 한 번) — 되돌릴 기록 */
+  rejectHeld: (projectId: string, keys: readonly string[]) => cur.MarkUndo[]
+  /** 빠른 선별 되돌리기 (그 사이 다시 고른 그림은 그대로) */
+  undoMarks: (projectId: string, undos: readonly cur.MarkUndo[]) => void
 
   // ── 내보내기
   setCodes: (projectId: string, codes: readonly { key: string; slot: number; code: string }[]) => void
@@ -242,8 +248,8 @@ export const useProjects = create<ProjectsState>()(
           })),
         removeValue: (projectId, axisId, valueId) => update(projectId, (p) => model.removeValue(p, axisId, valueId)),
         moveValue: (projectId, axisId, valueId, dir) => update(projectId, (p) => model.moveValue(p, axisId, valueId, dir)),
-        applyAxisTemplate: (projectId, templateId, opts) => {
-          const t = AXIS_TEMPLATES.find((x) => x.id === templateId)
+        applyAxisTemplate: (projectId, template, opts) => {
+          const t = typeof template === 'string' ? AXIS_TEMPLATES.find((x) => x.id === template) : template
           if (!t) return null
           let id: string | null = null
           update(projectId, (p) => {
@@ -294,6 +300,39 @@ export const useProjects = create<ProjectsState>()(
             ...i,
             images: i.images.map((img) => (img.id === imageId ? { ...img, description: text } : img))
           })),
+
+        adoptRejectRest: (projectId, key, imageId) => {
+          let undo: cur.MarkUndo | null = null
+          item(projectId, key, (i) => {
+            const r = cur.adoptRejectRest(i, imageId)
+            if (r.undo.changes.length) undo = r.undo
+            return r.item
+          })
+          return undo
+        },
+        rejectHeld: (projectId, keys) => {
+          const undos: cur.MarkUndo[] = []
+          update(projectId, (p) =>
+            keys.reduce((acc, key) => {
+              const it = acc.items[key]
+              if (!it) return acc
+              const r = cur.rejectHeld(it)
+              if (!r.undo.changes.length) return acc
+              undos.push(r.undo)
+              return { ...acc, items: { ...acc.items, [key]: r.item } }
+            }, p)
+          )
+          return undos
+        },
+        undoMarks: (projectId, undos) =>
+          update(projectId, (p) =>
+            undos.reduce((acc, u) => {
+              const it = acc.items[u.key]
+              if (!it) return acc
+              const next = cur.undoMarks(it, u)
+              return next === it ? acc : { ...acc, items: { ...acc.items, [u.key]: next } }
+            }, p)
+          ),
 
         setCodes: (projectId, codes) =>
           update(projectId, (p) =>

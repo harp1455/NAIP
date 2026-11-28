@@ -143,7 +143,7 @@ export interface MatrixSelection {
 }
 
 export interface PlanWarning {
-  code: 'combos' | 'images' | 'anlas' | 'time' | 'hardLimit' | 'emptyAxis' | 'noAxes' | 'unreviewed' | 'references'
+  code: 'combos' | 'images' | 'anlas' | 'time' | 'hardLimit' | 'emptyAxis' | 'noAxes' | 'unreviewed' | 'references' | 'characters'
   level: 'info' | 'warn' | 'error'
   message: string
 }

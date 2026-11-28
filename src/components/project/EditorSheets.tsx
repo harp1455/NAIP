@@ -8,6 +8,11 @@ import {
   addCharacter,
   addValue,
   characterCode,
+  exclusionDirty,
+  exclusionFromDraft,
+  overrideDirty,
+  overrideDraftOf,
+  overrideFromDraft,
   keyedAxes,
   newId,
   orphanedByEdit,
@@ -25,7 +30,7 @@ import { useCharacters } from '../../stores/characters'
 import { useRefs } from '../../stores/refs'
 import { ResolutionSelect } from '../ResolutionSelect'
 import { Button, Empty, IconButton, Row, Select, Sheet, TextArea, TextInput, Toggle } from '../ui'
-import { Chip, DraftArea, DraftInput, Field, patchLatest } from './common'
+import { Chip, DraftArea, DraftInput, Field, patchLatest, useUnsavedGuard } from './common'
 import { TemplateLinesPicker } from './TemplatePicker'
 
 /**
@@ -112,8 +117,10 @@ export function RefPicker(props: { vibeIds: number[]; refIds: number[]; onChange
 export function LibraryPickerSheet(props: { project: Project; onClose: () => void }): ReactNode {
   const { characters, folders } = useCharacters()
   const [picked, setPicked] = useState<Set<number>>(new Set())
-  const used = new Set(props.project.characters.map((c) => c.libraryId))
+  // 이미 넣은 캐릭터는 고를 수 없다 — 한 번 더 넣으면 같은 조합이 두 벌 생겨 두 배로 생성(과금)되고 내보낼 이름이 겹친다
+  const used = new Set(props.project.characters.flatMap((c) => (c.libraryId === null ? [] : [c.libraryId])))
   const groups = [...folders.map((f) => ({ id: f.id as number | null, name: f.name })), { id: null, name: '미분류' }]
+  const anyUsed = characters.some((c) => used.has(c.id))
   return (
     <Sheet
       title="라이브러리에서 캐릭터 추가"
@@ -124,7 +131,7 @@ export function LibraryPickerSheet(props: { project: Project; onClose: () => voi
           className="flex-1"
           disabled={!picked.size}
           onClick={() => {
-            const adds = characters.filter((x) => picked.has(x.id)).map((c) => ({ name: c.name, libraryId: c.id }))
+            const adds = characters.filter((x) => picked.has(x.id) && !used.has(x.id)).map((c) => ({ name: c.name, libraryId: c.id }))
             const next = adds.reduce((acc, c) => addCharacter(acc, c).project, props.project)
             if (!confirmKeyChange(props.project, next, `캐릭터 ${adds.length}명을 더하면`, true)) return
             for (const c of adds) useProjects.getState().addCharacter(props.project.id, c)
@@ -139,6 +146,7 @@ export function LibraryPickerSheet(props: { project: Project; onClose: () => voi
         <Empty>캐릭터 라이브러리가 비어 있습니다. 프롬프트 화면의 "캐릭터"에서 만들거나, 프로젝트 전용 캐릭터를 추가하세요.</Empty>
       ) : (
         <div className="flex flex-col gap-3">
+          {anyUsed && <p className="text-[11px] text-dim">이미 넣은 캐릭터는 다시 고를 수 없습니다 (같은 조합이 두 벌 생겨 두 배로 생성됩니다).</p>}
           {groups.map((g) => {
             const list = characters.filter((c) => c.folderId === g.id)
             if (!list.length) return null
@@ -147,29 +155,39 @@ export function LibraryPickerSheet(props: { project: Project; onClose: () => voi
                 <h3 className="mb-1 text-xs text-dim">{g.name}</h3>
                 <ul className="flex flex-col gap-1">
                   {list.map((c) => {
-                    const on = picked.has(c.id)
+                    const already = used.has(c.id)
+                    const on = already || picked.has(c.id)
                     return (
                       <li key={c.id}>
                         <button
                           type="button"
                           role="checkbox"
                           aria-checked={on}
-                          aria-label={c.name}
+                          aria-label={already ? `${c.name} (이미 있음)` : c.name}
+                          disabled={already}
                           onClick={() => {
                             const next = new Set(picked)
                             if (on) next.delete(c.id)
                             else next.add(c.id)
                             setPicked(next)
                           }}
-                          className={cx('flex w-full items-center gap-2 rounded-lg border px-3 py-2 text-left', on ? 'border-accent bg-accent/10' : 'border-line bg-field')}
+                          className={cx(
+                            'flex w-full items-center gap-2 rounded-lg border px-3 py-2 text-left',
+                            already ? 'border-line bg-field opacity-50' : on ? 'border-accent bg-accent/10' : 'border-line bg-field'
+                          )}
                         >
-                          <span className={cx('flex h-5 w-5 shrink-0 items-center justify-center rounded border', on ? 'border-accent bg-accent text-accent-fg' : 'border-line')}>
+                          <span
+                            className={cx(
+                              'flex h-5 w-5 shrink-0 items-center justify-center rounded border',
+                              already ? 'border-line bg-raised text-dim' : on ? 'border-accent bg-accent text-accent-fg' : 'border-line'
+                            )}
+                          >
                             {on && <Check size={13} strokeWidth={3} />}
                           </span>
                           <span className="min-w-0 flex-1">
                             <span className="block text-sm">
                               {c.name}
-                              {used.has(c.id) && <span className="ml-1 text-[11px] text-dim">(이미 있음)</span>}
+                              {already && <span className="ml-1 text-[11px] text-dim">(이미 있음)</span>}
                             </span>
                             <span className="block truncate font-mono text-[11px] text-dim">{composeCaption(c, []) || '(빈 프롬프트)'}</span>
                           </span>
@@ -530,18 +548,19 @@ export function ExclusionSheet(props: { project: Project; rule: ExclusionRule | 
   const [when, setWhen] = useState<Record<string, string[]>>(props.rule?.when ?? {})
   const [note, setNote] = useState(props.rule?.note ?? '')
   const save = (): void => {
-    const clean = Object.fromEntries(Object.entries(when).filter(([, v]) => v.length))
-    const rule: ExclusionRule = { id: props.rule?.id ?? newId(), when: clean, ...(note.trim() ? { note: note.trim() } : {}) }
+    const rule: ExclusionRule = exclusionFromDraft(props.rule?.id ?? newId(), { when, note })
     patchLatest(p.id, (latest) => ({
       exclusions: props.rule ? latest.exclusions.map((r) => (r.id === rule.id ? rule : r)) : [...latest.exclusions, rule]
     }))
     props.onClose()
   }
   const count = Object.values(when).filter((v) => v.length).length
+  // 저장 단추로만 반영된다 — 고친 채 뒤로 가기·X를 누르면 먼저 묻는다
+  const guard = useUnsavedGuard({ dirty: exclusionDirty(props.rule, { when, note }), what: '제외 규칙', canSave: count > 0, save, close: props.onClose })
   return (
     <Sheet
       title={props.rule ? '제외 규칙 편집' : '제외 규칙 추가'}
-      onClose={props.onClose}
+      onClose={guard.request}
       footer={
         <Button variant="primary" className="flex-1" disabled={!count} onClick={save}>
           저장
@@ -573,6 +592,7 @@ export function ExclusionSheet(props: { project: Project; rule: ExclusionRule | 
           <TextInput label="제외 메모" value={note} onChange={setNote} placeholder="예: 하늘은 수영복 없음" />
         </Field>
       </div>
+      {guard.dialog}
     </Sheet>
   )
 }
@@ -581,33 +601,27 @@ export function OverrideSheet(props: { project: Project; override: ComboOverride
   const p = props.project
   const axes = useMemo(() => projectAxes(p), [p])
   const init = props.override
-  const [match, setMatch] = useState<Record<string, string>>(init?.match ?? {})
-  const [prompt, setPrompt] = useState(init?.prompt ?? '')
-  const [negative, setNegative] = useState(init?.negative ?? '')
-  const [characterPrompt, setCharacterPrompt] = useState(init?.characterPrompt ?? '')
-  const [size, setSize] = useState<string>(init?.width && init?.height ? `${init.width}x${init.height}` : '')
-  const [count, setCount] = useState<string>(init?.count !== undefined ? String(init.count) : '')
-  const [target, setTarget] = useState<string>(init?.target !== undefined ? String(init.target) : '')
+  const [first] = useState(() => overrideDraftOf(init))
+  const [match, setMatch] = useState<Record<string, string>>(first.match)
+  const [prompt, setPrompt] = useState(first.prompt)
+  const [negative, setNegative] = useState(first.negative)
+  const [characterPrompt, setCharacterPrompt] = useState(first.characterPrompt)
+  const [size, setSize] = useState<string>(first.size)
+  const [count, setCount] = useState<string>(first.count)
+  const [target, setTarget] = useState<string>(first.target)
+  const draft = { match, prompt, negative, characterPrompt, size, count, target }
   const save = (): void => {
-    const [w, h] = size ? size.split('x').map(Number) : []
-    const o: ComboOverride = {
-      id: init?.id ?? newId(),
-      match: Object.fromEntries(Object.entries(match).filter(([, v]) => v)),
-      ...(prompt.trim() ? { prompt: prompt.trim() } : {}),
-      ...(negative.trim() ? { negative: negative.trim() } : {}),
-      ...(characterPrompt.trim() ? { characterPrompt: characterPrompt.trim() } : {}),
-      ...(w && h ? { width: w, height: h } : {}),
-      ...(count && Number(count) >= 0 ? { count: Math.floor(Number(count)) } : {}),
-      ...(target && Number(target) >= 1 ? { target: Math.floor(Number(target)) } : {})
-    }
+    const o: ComboOverride = overrideFromDraft(init?.id ?? newId(), draft)
     patchLatest(p.id, (latest) => ({ overrides: init ? latest.overrides.map((x) => (x.id === o.id ? o : x)) : [...latest.overrides, o] }))
     props.onClose()
   }
+  // 저장 단추로만 반영된다 — 고친 채 뒤로 가기·X를 누르면 먼저 묻는다
+  const guard = useUnsavedGuard({ dirty: overrideDirty(init, draft), what: '덮어쓰기', canSave: true, save, close: props.onClose })
   const [sizeW, sizeH] = size ? size.split('x').map(Number) : [0, 0]
   return (
     <Sheet
       title={init ? '덮어쓰기 편집' : '덮어쓰기 추가'}
-      onClose={props.onClose}
+      onClose={guard.request}
       footer={
         <Button variant="primary" className="flex-1" onClick={save}>
           저장
@@ -657,6 +671,7 @@ export function OverrideSheet(props: { project: Project; override: ComboOverride
           </Field>
         </div>
       </div>
+      {guard.dialog}
     </Sheet>
   )
 }

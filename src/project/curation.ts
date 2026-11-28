@@ -3,7 +3,7 @@
  * 모두 새 객체를 돌려주는 순수 함수다 (저장소는 store.ts가 이 함수들로 상태를 바꾼다).
  */
 import { pathKey } from './template'
-import type { AssetImage, AssetItem, AssetStatus, CurationMark } from './types'
+import { CURATION_LABEL, type AssetImage, type AssetItem, type AssetStatus, type CurationMark } from './types'
 
 export function emptyItem(key: string): AssetItem {
   return { key, images: [], queued: 0, generating: 0, failed: 0 }
@@ -298,4 +298,86 @@ export function setSlotCodes(item: AssetItem, codes: Record<number, string>): As
     changed = true
   }
   return changed ? { ...item, codes: merged } : item
+}
+
+// ── 빠른 선별 (한 번에 여러 장) · 되돌리기 ─────────────────────────────────────
+
+/** 표시를 바꾼 그림 하나 — 되돌릴 때 이 그림이 아직 to 표시이면 from으로 돌린다 */
+export interface MarkChange {
+  id: number
+  from: CurationMark
+  to: CurationMark
+}
+
+/** 한 조합에서 한 번에 바꾼 표시 (알림의 "되돌리기"용). 바꾸며 풀린 대표 그림도 기억한다 */
+export interface MarkUndo {
+  key: string
+  changes: MarkChange[]
+  representative?: number
+}
+
+/** 아직 고르지 않은 그림 (미선별·보류) */
+const undecided = (m: CurationMark): boolean => m === 'unreviewed' || m === 'hold'
+
+/** 미선별은 없고 보류만 남은 조합인가 (선별 필요로 남아 있는 조합) */
+export function heldOnly(item: AssetItem | undefined): boolean {
+  const c = curationCounts(item)
+  return c.unreviewed === 0 && c.hold > 0
+}
+
+/** 여러 그림의 표시를 한 번에 바꾸고 되돌릴 기록을 남긴다 (같은 표시끼리 setMarks로 — 채택 칸도 같은 규칙) */
+function applyChanges(item: AssetItem, changes: readonly MarkChange[]): { item: AssetItem; undo: MarkUndo } {
+  let next = item
+  const byMark = new Map<CurationMark, number[]>()
+  for (const c of changes) byMark.set(c.to, [...(byMark.get(c.to) ?? []), c.id])
+  for (const m of ['rejected', 'hold', 'unreviewed', 'adopted'] as const) {
+    const ids = byMark.get(m)
+    if (ids?.length) next = setMarks(next, ids, m)
+  }
+  const undo: MarkUndo = { key: item.key, changes: [...changes] }
+  if (item.representative !== undefined && next.representative === undefined) undo.representative = item.representative
+  return { item: next, undo }
+}
+
+/**
+ * "이 그림 채택 · 나머지 탈락" — id를 채택하고(이미 채택이면 그대로) 아직 고르지 않은 다른 그림(미선별·보류)을 모두 탈락으로.
+ * 이미 채택한 다른 그림은 건드리지 않는다 (칸·코드·내보낸 파일이 그대로). 그림은 지우지 않는다 — 탈락은 표시일 뿐
+ */
+export function adoptRejectRest(item: AssetItem, id: number): { item: AssetItem; undo: MarkUndo } {
+  const target = item.images.find((i) => i.id === id)
+  if (!target) return { item, undo: { key: item.key, changes: [] } }
+  const changes: MarkChange[] = []
+  if (target.mark !== 'adopted') changes.push({ id, from: target.mark, to: 'adopted' })
+  for (const img of item.images) if (img.id !== id && undecided(img.mark)) changes.push({ id: img.id, from: img.mark, to: 'rejected' })
+  return applyChanges(item, changes)
+}
+
+/** 보류만 남은 조합의 보류 그림을 모두 탈락으로 (미선별이 남았으면 그대로 — 아직 고를 그림이 있다) */
+export function rejectHeld(item: AssetItem): { item: AssetItem; undo: MarkUndo } {
+  if (!heldOnly(item)) return { item, undo: { key: item.key, changes: [] } }
+  const changes = item.images.filter((i) => i.mark === 'hold').map((i): MarkChange => ({ id: i.id, from: 'hold', to: 'rejected' }))
+  return applyChanges(item, changes)
+}
+
+/**
+ * 되돌리기 — 아직 바꾼 표시(to) 그대로인 그림만 이전 표시(from)로 돌린다 (그 사이 다시 고른 그림·지운 그림은 그대로).
+ * 풀린 대표 그림은 지금 대표가 없고 그 그림이 남아 있으면 되살린다
+ */
+export function undoMarks(item: AssetItem, undo: MarkUndo): AssetItem {
+  const now = new Map(item.images.map((i) => [i.id, i.mark]))
+  const back = undo.changes.filter((c) => now.get(c.id) === c.to).map((c): MarkChange => ({ id: c.id, from: c.to, to: c.from }))
+  let next = back.length ? applyChanges(item, back).item : item
+  const rep = undo.representative
+  if (rep !== undefined && next.representative === undefined && next.images.some((i) => i.id === rep && i.mark !== 'rejected')) {
+    next = { ...next, representative: rep }
+  }
+  return next
+}
+
+/** 바꾼 장수 한 줄 ("채택 1 · 탈락 3장") — 되돌리기 알림용 */
+export function describeMarkUndo(undos: readonly MarkUndo[]): string {
+  const n: Partial<Record<CurationMark, number>> = {}
+  for (const u of undos) for (const c of u.changes) n[c.to] = (n[c.to] ?? 0) + 1
+  const parts = (['adopted', 'rejected', 'hold', 'unreviewed'] as const).filter((m) => n[m]).map((m) => `${CURATION_LABEL[m]} ${n[m]}`)
+  return parts.length ? `${parts.join(' · ')}장` : ''
 }

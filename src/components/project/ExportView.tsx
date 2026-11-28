@@ -2,7 +2,7 @@
  * 내보내기 — 이름 규칙(파일·폴더 템플릿, 번호, 중복 처리)과 경로 미리보기, 변환 프리셋, 목록 파일, 이미지 코드,
  * 그리고 실행(진행·취소·요약). 원본(히스토리)은 바꾸지 않는다.
  */
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode, type Ref } from 'react'
 import { AlertTriangle, Copy, FileDown, Pencil, Plus, Trash2 } from 'lucide-react'
 import { create } from 'zustand'
 import { isNative } from '../../lib/native'
@@ -15,6 +15,7 @@ import {
   MANIFEST_COLUMN_LABEL,
   PATH_STATUS_LABEL,
   TEMPLATE_VARIABLES,
+  appendTemplateVar,
   describePreset,
   presetNotes,
   projectCodeList,
@@ -29,7 +30,8 @@ import {
 } from '../../project'
 import { buildExportPlan, describeSummary, existingPaths, exportPreset, runExport, type ExportSettings, type ExportSummary, type ExportTarget } from '../../project/save'
 import { Button, Empty, IconButton, Row, Section, Select, Sheet, TextInput, Toggle } from '../ui'
-import { Chip, DraftInput, Field, NumberInput, patchLatest, Segmented } from './common'
+import { toast } from '../../stores/toast'
+import { Chip, DraftInput, Field, NumberInput, patchLatest, Segmented, useKept, useKeptScroll, type DraftHandle } from './common'
 
 const INDEX_SCOPES: { value: IndexScope; label: string }[] = [
   { value: 'combination', label: '조합마다' },
@@ -97,22 +99,36 @@ async function startExport(project: Project, presets: readonly PlatformPreset[],
     summary = { saved: 0, skipped: 0, failed: 0, where: '', manifestPath: null, warnings: [], errors: [(e as Error).message], cancelled: false }
   }
   useExportRun.setState((s) => ({ running: null, summaries: { ...s.summaries, [project.id]: summary } }))
+  // 끝난 것을 알린다 — 결과 카드는 내보내기 화면 맨 위라, 아래 단추를 누른 자리에서는 보이지 않는다 (다른 화면에 가 있어도)
+  toast(`"${project.name}" 내보내기: ${describeSummary(summary)}`, summary.failed > 0 || summary.errors.length > 0 || summary.cancelled)
 }
 
 export function ExportView(props: { project: Project }): ReactNode {
   const p = props.project
   const presets = useProjects((s) => s.presets)
-  const [settings, setSettings] = useState<ExportSettings>({ target: isNative ? 'gallery' : 'zip', onlyNotExported: false, renameExported: false })
+  // 대상 설정·"더 보기"·내려 본 자리는 탭을 바꿔도 프로젝트마다 남긴다
+  const [settings, setSettings] = useKept<ExportSettings>(`project:${p.id}:export`, () => ({
+    target: isNative ? 'gallery' : 'zip',
+    onlyNotExported: false,
+    renameExported: false
+  }))
+  const scrollRef = useKeptScroll(`project:${p.id}:export`)
   const [existing, setExisting] = useState<string[]>([])
-  const [showAll, setShowAll] = useState(false)
+  const [showAll, setShowAll] = useKept(`project:${p.id}:export-all`, false)
   const [presetSheet, setPresetSheet] = useState(false)
   const running = useExportRun((s) => s.running)
   const summary = useExportRun((s) => s.summaries[p.id] ?? null)
   const progress = running?.projectId === p.id ? running.progress : null
   const naming = p.naming
   const setNaming = (x: Partial<NamingSettings>): void => patchLatest(p.id, (latest) => ({ naming: { ...latest.naming, ...x } }))
-  const fileRef = useRef<string>(naming.fileTemplate)
-  fileRef.current = naming.fileTemplate
+  const fileDraft = useRef<DraftHandle | null>(null)
+  // 새 결과가 오면 맨 위의 결과 카드를 보이게 (돌아왔을 때 이미 있던 결과로는 움직이지 않는다)
+  const summaryRef = useRef<HTMLElement | null>(null)
+  const seen = useRef(summary)
+  useEffect(() => {
+    if (summary && summary !== seen.current) summaryRef.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+    seen.current = summary
+  }, [summary])
 
   useEffect(() => {
     let live = true
@@ -132,13 +148,19 @@ export function ExportView(props: { project: Project }): ReactNode {
 
   const run = (): Promise<void> => startExport(p, presets, settings, todo)
 
-  const insertVar = (name: string): void => setNaming({ fileTemplate: `${fileRef.current}${fileRef.current && !/[_\-\s/]$/.test(fileRef.current) ? naming.separator : ''}{${name}}` })
+  // 칸에 지금 적힌 글(아직 저장 전인 것 포함)에 붙인다 — 저장된 값에 붙이면 적자마자 누른 칩이 0.5초 뒤 덮어써져 사라진다
+  const insertVar = (name: string): void => {
+    const h = fileDraft.current
+    const next = appendTemplateVar(h ? h.current() : naming.fileTemplate, name, naming.separator)
+    if (h) h.replace(next)
+    else setNaming({ fileTemplate: next })
+  }
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <div className="scroll-thin min-h-0 flex-1 overflow-y-auto">
+      <div ref={scrollRef} className="scroll-thin min-h-0 flex-1 overflow-y-auto">
         <div className="mx-auto flex max-w-3xl flex-col gap-2 p-3">
-          {summary && <SummaryCard summary={summary} />}
+          {summary && <SummaryCard summary={summary} cardRef={summaryRef} />}
           <Section title="대상">
             <div className="flex flex-col gap-2 pb-2">
               <Segmented
@@ -172,7 +194,13 @@ export function ExportView(props: { project: Project }): ReactNode {
           <Section title="이름 규칙">
             <div className="flex flex-col gap-2 pb-2">
               <Field label="파일 이름 (확장자 제외)">
-                <DraftInput label="파일 이름 템플릿" value={naming.fileTemplate} onCommit={(fileTemplate) => setNaming({ fileTemplate })} className="font-mono" />
+                <DraftInput
+                  label="파일 이름 템플릿"
+                  value={naming.fileTemplate}
+                  onCommit={(fileTemplate) => setNaming({ fileTemplate })}
+                  className="font-mono"
+                  handle={fileDraft}
+                />
               </Field>
               <div className="flex flex-wrap gap-1" aria-label="변수 (눌러서 파일 이름 끝에 넣기)">
                 {[...TEMPLATE_VARIABLES.map((v) => ({ name: v.name, label: v.label })), ...axisVars.map((n) => ({ name: n, label: '축' }))].map((v) => (
@@ -351,10 +379,10 @@ export function ExportView(props: { project: Project }): ReactNode {
   )
 }
 
-function SummaryCard(props: { summary: ExportSummary }): ReactNode {
+function SummaryCard(props: { summary: ExportSummary; cardRef?: Ref<HTMLElement> }): ReactNode {
   const s = props.summary
   return (
-    <section aria-label="내보내기 결과" className={cx('rounded-xl border p-3', s.errors.length || s.cancelled ? 'border-danger/50' : 'border-ok/50')}>
+    <section ref={props.cardRef} aria-label="내보내기 결과" className={cx('rounded-xl border p-3', s.errors.length || s.cancelled ? 'border-danger/50' : 'border-ok/50')}>
       <h3 className="text-sm font-semibold">{describeSummary(s)}</h3>
       {s.where && <p className="mt-1 break-all text-xs text-dim">저장한 곳: {s.where}</p>}
       {s.manifestPath && <p className="break-all text-xs text-dim">목록 파일: {s.manifestPath}</p>}

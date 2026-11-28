@@ -35,6 +35,15 @@ export const TEMPLATE_VARIABLES: { name: string; label: string }[] = [
   { name: 'custom', label: '사용자 지정 글자' }
 ]
 
+/**
+ * 변수 칩을 눌렀을 때 — 템플릿 끝에 {name}을 붙인다. 끝이 구분자·공백·'/'가 아니면 사이에 구분자를 넣는다
+ * (화면은 저장된 값이 아니라 지금 칸에 적힌 글에 붙인다 — 적자마자 누른 칩이 사라지지 않게)
+ */
+export function appendTemplateVar(template: string, name: string, separator: string): string {
+  const join = template && !/[_\-\s/]$/.test(template) ? separator : ''
+  return `${template}${join}{${name}}`
+}
+
 const TOKEN = /\{\{|\}\}|\{([^{}:]+)(?::([^{}]*))?\}/g
 
 function pad(n: number, width: number): string {

@@ -340,6 +340,17 @@ export function orphanedByEdit(prev: Project, next: Project): number {
   return n
 }
 
+/** "울음 (cry)" → 이름 울음 · 파일 이름 cry (괄호가 없으면 이름만). 여러 줄 붙여넣기와 변형 그룹 가져오기가 같이 쓴다 */
+export function splitLabelSlug(text: string): { label: string; slug?: string } {
+  const head = text.trim()
+  const paren = /^(.*?)\s*[(（]([^()（）]+)[)）]$/.exec(head)
+  if (paren && paren[1].trim()) {
+    const slug = paren[2].trim()
+    return slug ? { label: paren[1].trim(), slug } : { label: paren[1].trim() }
+  }
+  return { label: head }
+}
+
 /**
  * 값 여러 줄 붙여넣기 — 한 줄에 하나:
  *   "웃음: smile, open mouth"            → 이름 웃음, 프롬프트 smile, open mouth
@@ -359,14 +370,8 @@ export function parseValueLines(text: string): { label: string; slug?: string; p
     const hit = /^([^:：,]+?)\s*([:：])(?!:)(\s*)(.*)$/.exec(line)
     const tagSyntax = !!hit && hit[2] === ':' && !hit[3] && /^[\x20-\x7e]+$/.test(hit[1])
     const m = hit && !tagSyntax ? hit : null
-    let head = m ? m[1].trim() : ''
     const prompt = (m ? m[4] : line).trim()
-    let slug: string | undefined
-    const paren = /^(.*?)\s*[(（]([^()（）]+)[)）]$/.exec(head)
-    if (paren && paren[1].trim()) {
-      head = paren[1].trim()
-      slug = paren[2].trim()
-    }
+    const { label: head, slug } = splitLabelSlug(m ? m[1] : '')
     const label = head || prompt.split(',')[0].trim().slice(0, 30)
     if (!label && !prompt) continue
     out.push({ label: label || '이름 없음', ...(slug ? { slug } : {}), prompt })

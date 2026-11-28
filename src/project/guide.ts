@@ -131,6 +131,22 @@ export function reviewState(item: AssetItem | undefined, target: number): 'fille
   return c.hold > 0 ? 'held' : 'seen'
 }
 
+/**
+ * 보류만 남아 "선별 필요"에 머문 조합 (채택 목표 미달, 미선별 없음, 보류 있음) — "보류 모두 탈락"의 대상.
+ * 탈락으로 바꾸면 이 조합들은 "재생성 필요"가 된다. 목표를 채운 조합의 남은 보류는 건드리지 않는다
+ */
+export function heldOnlyCombos(project: Project, combos: readonly Pick<Combination, 'key' | 'target'>[]): { keys: string[]; holds: number } {
+  const keys: string[] = []
+  let holds = 0
+  for (const c of combos) {
+    const item = project.items[c.key]
+    if (reviewState(item, c.target) !== 'held') continue
+    keys.push(c.key)
+    holds += curationCounts(item).hold
+  }
+  return { keys, holds }
+}
+
 /** 다음에 할 일 한 줄 (목록 카드·안내 카드) */
 export function describeAction(a: NextAction): string {
   switch (a.kind) {

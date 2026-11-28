@@ -4,14 +4,17 @@
  */
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import { Check, ChevronLeft, ChevronRight, CircleDot, Layers, Pause, Plus, Replace, Star, X } from 'lucide-react'
+import { Check, CheckCheck, ChevronLeft, ChevronRight, CircleDot, Layers, Pause, Plus, Replace, Star, X } from 'lucide-react'
 import { useBackClose } from '../../lib/back'
 import { cx } from '../../lib/util'
 import {
   CURATION_LABEL,
   adoptedImages,
+  buildJob,
   curationCounts,
+  describeMarkUndo,
   expandMatrix,
+  heldOnly,
   itemStatus,
   representativeOf,
   reviewState,
@@ -20,9 +23,12 @@ import {
   type AssetImage,
   type AssetItem,
   type CurationMark,
+  type MarkUndo,
   type Project
 } from '../../project'
+import { characterWarnings } from '../../project/batches'
 import { enqueueCombo } from '../../project/run'
+import { useCharacters } from '../../stores/characters'
 import { imageUrl } from '../../stores/history'
 import { checkerStyle, hasAlphaBackground } from '../../lib/alpha'
 import { toast } from '../../stores/toast'
@@ -39,6 +45,18 @@ const MARK_STYLE: Record<CurationMark, string> = {
 }
 
 type MarkFilter = CurationMark | 'all'
+
+/** 한 번에 바꾼 표시를 알리고 "되돌리기"를 붙인다 (그림은 지우지 않는다 — 탈락은 표시일 뿐) */
+export function toastMarkUndo(projectId: string, undos: readonly MarkUndo[], text = `${describeMarkUndo(undos)}으로 바꿨습니다`): void {
+  if (!undos.some((u) => u.changes.length)) return
+  toast(`${text} (그림은 그대로)`, false, {
+    label: '되돌리기',
+    run: () => {
+      useProjects.getState().undoMarks(projectId, undos)
+      toast('이전 표시로 되돌렸습니다')
+    }
+  })
+}
 
 /** 다음에 고를 조합 (선별 필요 상태, 행렬 순서로 이어서) */
 export interface NextCombo {
@@ -151,6 +169,9 @@ export function CurationSheet(props: {
                 variant="primary"
                 className="h-11 px-3"
                 onClick={() => {
+                  // 라이브러리에서 지운 캐릭터·빈 캐릭터는 넣기 전에 묻는다 (생성 계획과 같은 경고)
+                  const warn = characterWarnings(p.characters, [buildJob(p, combo, more)], useCharacters.getState().characters)
+                  if (warn.length && !window.confirm(`${warn.map((w) => `• ${w.message}`).join('\n')}\n\n그래도 ${more}장을 생성할까요?`)) return
                   const r = enqueueCombo(p, key, more)
                   toast(typeof r === 'string' ? r : `${r.images}장을 대기열에 넣었습니다`, typeof r === 'string')
                 }}
@@ -164,6 +185,22 @@ export function CurationSheet(props: {
             <Toggle label="재생성 필요" checked={!!item.redo} onChange={(on) => s.setRedo(p.id, key, on)} />
           </Row>
         </div>
+
+        {heldOnly(item) && status === 'review' && (
+          <div className="flex items-center gap-2 rounded-lg bg-tag-meta/10 py-1.5 pl-3 pr-1.5">
+            <span className="min-w-0 flex-1 text-xs text-tag-meta">
+              보류 {counts.hold}장만 남았습니다
+              <span className="block text-[11px] text-dim">채택·탈락으로 정하면 이 조합이 끝납니다</span>
+            </span>
+            <Button
+              variant="danger"
+              className="h-10 px-3 text-xs"
+              onClick={() => toastMarkUndo(p.id, useProjects.getState().rejectHeld(p.id, [key]), `보류 ${counts.hold}장을 탈락으로 바꿨습니다`)}
+            >
+              보류 {counts.hold}장 모두 탈락
+            </Button>
+          </div>
+        )}
 
         <div className="scroll-thin flex gap-1.5 overflow-x-auto" role="group" aria-label="표시 거르기">
           {(['all', 'unreviewed', 'adopted', 'hold', 'rejected'] as const).map((f) => (
@@ -296,6 +333,9 @@ function ReviewView(props: {
   }
   const adopted = adoptedImages(item).filter((a) => a.id !== img.id)
   const counts = curationCounts(item)
+  // 한 번에 끝내기 — 이 그림을 채택하고 아직 고르지 않은 다른 그림(미선별·보류)을 모두 탈락으로 (채택이 목표를 넘지 않을 때만)
+  const rest = item.images.filter((i) => i.id !== img.id && (i.mark === 'unreviewed' || i.mark === 'hold')).length
+  const canFinish = rest > 0 && (img.mark === 'adopted' || adopted.length < Math.max(1, props.target))
   // 이 조합을 다 골랐다 — 목표만큼 채택했거나 미선별 그림이 없다 (보류가 남았으면 그렇다고 알린다 — 아직 고를 조합)
   const state = reviewState(item, props.target)
   const showNext = state !== 'open' && (!!props.next || props.sequential)
@@ -421,6 +461,19 @@ function ReviewView(props: {
               <Star size={14} />
               대표로
             </Button>
+            {canFinish && (
+              <Button
+                variant="ghost"
+                className="px-2 text-xs text-fg"
+                onClick={() => {
+                  const undo = s.adoptRejectRest(p.id, key, img.id)
+                  if (undo) toastMarkUndo(p.id, [undo])
+                }}
+              >
+                <CheckCheck size={14} className="text-ok" />
+                {img.mark === 'adopted' ? `나머지 ${rest}장 탈락` : `이 그림 채택 · 나머지 ${rest}장 탈락`}
+              </Button>
+            )}
             {img.mark !== 'adopted' && adopted.length > 0 && (
               <ReplaceButton
                 adopted={adopted}

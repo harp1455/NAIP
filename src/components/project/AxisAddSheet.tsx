@@ -1,16 +1,19 @@
 /**
- * 축 추가 — 빠른 시작 세트(표정 기본 세트 등)나 빈 축. 세트는 같은 종류의 축이 있으면 그 축에 빠진 값만 더하고
- * (있던 값은 그대로), 없으면 새 축으로 만든다. 넣은 뒤에는 축 편집 시트가 열려 바로 고칠 수 있다.
+ * 축 추가 — 빠른 시작 세트(표정 기본 세트 등), 프로젝트 캐릭터의 라이브러리 변형 그룹, 빈 축. 세트는 같은 종류의 축이
+ * 있으면 그 축에 빠진 값만 더하고(있던 값은 그대로), 없으면 새 축으로 만든다. 넣은 뒤에는 축 편집 시트가 열려 바로 고칠 수 있다.
  * 이미 그림이 있는데 세트가 새 축이 되면 지금까지의 그림이 값 하나의 조합으로 들어가니, 어느 값에 둘지 먼저 묻는다
  */
-import { useState, type ReactNode } from 'react'
-import { Plus, Sparkles } from 'lucide-react'
+import { useMemo, useState, type ReactNode } from 'react'
+import { Plus, Sparkles, UserRound } from 'lucide-react'
 import {
   AXIS_KIND_LABEL,
   AXIS_TEMPLATES,
   applyAxisTemplate,
+  groupSources,
+  groupTemplate,
   keepValueFor,
   missingTemplateValues,
+  perCharacterUpdates,
   templateCarry,
   templateTarget,
   useProjects,
@@ -18,6 +21,7 @@ import {
   type AxisTemplate,
   type Project
 } from '../../project'
+import { useCharacters } from '../../stores/characters'
 import { toast } from '../../stores/toast'
 import { Button, Sheet } from '../ui'
 import { confirmKeyChange } from './EditorSheets'
@@ -31,17 +35,20 @@ const EMPTY_KINDS: AxisKind[] = ['expression', 'outfit', 'situation', 'location'
 export function insertTemplate(p: Project, t: AxisTemplate, opts: { keepExisting?: boolean } = {}): string | null {
   const target = templateTarget(p, t)
   const adds = missingTemplateValues(target, t)
-  if (!adds.length) {
+  const per = perCharacterUpdates(target, t).length
+  if (!adds.length && !per) {
     toast(`"${target?.name ?? t.axisName}" 축에 ${t.title}의 값이 이미 모두 있습니다`)
     return target?.id ?? null
   }
   const next = applyAxisTemplate(p, t, opts).project
   if (!confirmKeyChange(p, next, `${t.title}을(를) 넣으면`, true)) return null
-  const id = useProjects.getState().applyAxisTemplate(p.id, t.id, opts)
+  // 빠른 시작 세트는 id로, 변형 그룹 세트는 그대로 넘긴다 (저장소가 같은 applyAxisTemplate로 넣는다)
+  const id = useProjects.getState().applyAxisTemplate(p.id, t.fromGroup ? t : t.id, opts)
   const keep = opts.keepExisting ? ` · 지금까지의 그림은 "${keepValueFor(t).label}"에` : ''
+  const perText = per && t.fromGroup ? ` · 같은 이름 ${per}개는 ${t.fromGroup.characterName} 전용 프롬프트로` : ''
   toast(
     target
-      ? `"${target.name}" 축에 ${adds.length}개를 더했습니다 (있던 값은 그대로)${keep}`
+      ? `"${target.name}" 축에 ${adds.length}개를 더했습니다 (있던 값은 그대로)${perText}${keep}`
       : `${t.title} ${adds.length}개를 넣었습니다${keep || ' — 눌러서 고칠 수 있습니다'}`
   )
   return id
@@ -54,8 +61,11 @@ function templateNote(p: Project, t: AxisTemplate): { text: string; full: boolea
   const carryText = carry ? `지금까지의 그림 ${carry.images}장을 어느 값에 둘지 먼저 묻습니다` : null
   if (!target) return { text: `새 "${t.axisName}" 축으로 ${t.values.length}개`, full: false, carry: carryText }
   const n = missingTemplateValues(target, t).length
-  return n
-    ? { text: `"${target.name}" 축에 없는 ${n}개만 더함`, full: false, carry: carryText }
+  const per = perCharacterUpdates(target, t).length
+  const perText = per && t.fromGroup ? `같은 이름 ${per}개는 ${t.fromGroup.characterName} 전용 프롬프트로` : ''
+  if (n) return { text: `"${target.name}" 축에 없는 ${n}개만 더함${perText ? ` · ${perText}` : ''}`, full: false, carry: carryText }
+  return per
+    ? { text: `"${target.name}" 축에 모두 있음 · ${perText}`, full: false, carry: null }
     : { text: `"${target.name}" 축에 이미 모두 있음`, full: true, carry: null }
 }
 
@@ -93,8 +103,35 @@ export function CarryChoice(props: { project: Project; template: AxisTemplate; o
   )
 }
 
+/** 세트 한 줄 (빠른 시작 세트·변형 그룹 공용) */
+function TemplateRow(props: { project: Project; template: AxisTemplate; onPick: (t: AxisTemplate) => void }): ReactNode {
+  const t = props.template
+  const note = templateNote(props.project, t)
+  return (
+    <li>
+      <button
+        type="button"
+        disabled={note.full}
+        onClick={() => props.onPick(t)}
+        className="flex w-full items-center gap-2 rounded-lg border border-line bg-field px-3 py-2.5 text-left active:bg-raised disabled:opacity-60"
+      >
+        <span className="min-w-0 flex-1">
+          <span className="block text-sm">{t.title}</span>
+          <span className="block truncate text-[11px] text-dim">{t.values.map((v) => v.label).join(' · ')}</span>
+          <span className="block text-[11px] text-accent">{note.text}</span>
+          {note.carry && <span className="block text-[11px] text-tag-meta">{note.carry}</span>}
+        </span>
+        <Plus size={18} className="shrink-0 text-dim" />
+      </button>
+    </li>
+  )
+}
+
 export function AxisAddSheet(props: { project: Project; onAdded: (axisId: string) => void; onClose: () => void }): ReactNode {
   const p = props.project
+  const library = useCharacters((s) => s.characters)
+  // 프로젝트 캐릭터의 라이브러리 변형 그룹 (의상·표정 …) — 축 값으로 바로 가져온다
+  const groups = useMemo(() => groupSources(p, library).map(groupTemplate), [p, library])
   /** 지금까지의 그림을 어디에 둘지 묻는 중인 세트 */
   const [asking, setAsking] = useState<AxisTemplate | null>(null)
   const done = (id: string | null): void => {
@@ -125,30 +162,29 @@ export function AxisAddSheet(props: { project: Project; onAdded: (axisId: string
             빠른 시작 세트
           </h3>
           <ul className="flex flex-col gap-1.5">
-            {AXIS_TEMPLATES.map((t) => {
-              const note = templateNote(p, t)
-              return (
-                <li key={t.id}>
-                  <button
-                    type="button"
-                    disabled={note.full}
-                    onClick={() => pick(t)}
-                    className="flex w-full items-center gap-2 rounded-lg border border-line bg-field px-3 py-2.5 text-left active:bg-raised"
-                  >
-                    <span className="min-w-0 flex-1">
-                      <span className="block text-sm">{t.title}</span>
-                      <span className="block truncate text-[11px] text-dim">{t.values.map((v) => v.label).join(' · ')}</span>
-                      <span className="block text-[11px] text-accent">{note.text}</span>
-                      {note.carry && <span className="block text-[11px] text-tag-meta">{note.carry}</span>}
-                    </span>
-                    <Plus size={18} className="shrink-0 text-dim" />
-                  </button>
-                </li>
-              )
-            })}
+            {AXIS_TEMPLATES.map((t) => (
+              <TemplateRow key={t.id} project={p} template={t} onPick={pick} />
+            ))}
           </ul>
           <p className="mt-1.5 text-[11px] text-dim">넣은 뒤 값 이름·파일 이름·태그를 고치거나 지울 수 있습니다.</p>
         </section>
+        {groups.length > 0 && (
+          <section>
+            <h3 className="mb-1.5 flex items-center gap-1 text-xs font-semibold">
+              <UserRound size={14} className="text-accent" />
+              캐릭터 변형 그룹에서
+            </h3>
+            <ul className="flex flex-col gap-1.5" aria-label="캐릭터 변형 그룹">
+              {groups.map((t) => (
+                <TemplateRow key={t.id} project={p} template={t} onPick={pick} />
+              ))}
+            </ul>
+            <p className="mt-1.5 text-[11px] text-dim">
+              라이브러리 캐릭터에 만들어 둔 그룹의 항목을 값(이름·파일 이름·태그)으로 가져옵니다. 축에 같은 이름의 값이 이미 있고 태그가 다르면 이
+              캐릭터 전용 태그로 넣습니다.
+            </p>
+          </section>
+        )}
         <section>
           <h3 className="mb-1.5 text-xs font-semibold">빈 축</h3>
           <div className="grid grid-cols-3 gap-1.5">
@@ -174,6 +210,8 @@ export function AxisAddSheet(props: { project: Project; onAdded: (axisId: string
 export function AxisQuickStart(props: { project: Project; onAdded: (axisId: string) => void; onMore: () => void }): ReactNode {
   const p = props.project
   const quick = AXIS_TEMPLATES.filter((t) => t.id === 'expression-basic' || t.id === 'outfit-basic')
+  const library = useCharacters((s) => s.characters)
+  const hasGroups = useMemo(() => groupSources(p, library).length > 0, [p, library])
   const [asking, setAsking] = useState<AxisTemplate | null>(null)
   const put = (t: AxisTemplate, opts?: { keepExisting?: boolean }): void => {
     setAsking(null)
@@ -201,7 +239,7 @@ export function AxisQuickStart(props: { project: Project; onAdded: (axisId: stri
       </div>
       <Button variant="ghost" className="text-xs" onClick={props.onMore}>
         <Plus size={14} />
-        다른 세트 · 빈 축 만들기
+        {hasGroups ? '다른 세트 · 변형 그룹 · 빈 축 만들기' : '다른 세트 · 빈 축 만들기'}
       </Button>
     </div>
   )

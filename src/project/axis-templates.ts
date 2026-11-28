@@ -8,7 +8,8 @@ import type { Axis, AxisKind, AxisValue, Project } from './types'
 
 export interface AxisTemplateValue {
   label: string
-  slug: string
+  /** 파일 이름 (없으면 표시 이름 — 변형 그룹에서 가져온 값은 없을 수 있다) */
+  slug?: string
   prompt: string
 }
 
@@ -20,6 +21,11 @@ export interface AxisTemplate {
   /** 새 축으로 만들 때 축 이름 */
   axisName: string
   values: AxisTemplateValue[]
+  /**
+   * 캐릭터 변형 그룹에서 만든 세트 (axis-from-group.ts) — 이미 있는 같은 이름의 값이 다른 프롬프트면 그 캐릭터 전용 프롬프트
+   * (perCharacter)로 넣는다. strictName이면 같은 종류여도 이름이 같은 축에만 넣는다 (아니면 새 축)
+   */
+  fromGroup?: { characterId: string; characterName: string; strictName: boolean }
 }
 
 export const AXIS_TEMPLATES: readonly AxisTemplate[] = [
@@ -81,12 +87,36 @@ export function missingTemplateValues(
     have.add(norm(v.label))
     if (v.slug) have.add(norm(v.slug))
   }
-  return t.values.filter((v) => !have.has(norm(v.label)) && !have.has(norm(v.slug)))
+  return t.values.filter((v) => !have.has(norm(v.label)) && !(v.slug && have.has(norm(v.slug))))
+}
+
+/** 세트 값과 같은 것으로 보는 축의 값 — missingTemplateValues와 같은 기준 (표시 이름·파일 이름 중 하나가 겹치면) */
+function sameValue(axis: Axis, v: AxisTemplateValue): AxisValue | undefined {
+  const names = [norm(v.label), ...(v.slug ? [norm(v.slug)] : [])]
+  return axis.values.find((x) => names.includes(norm(x.label)) || (!!x.slug && names.includes(norm(x.slug))))
+}
+
+/**
+ * 변형 그룹 세트를 넣을 때 이미 있는 값 중 이 캐릭터 전용 프롬프트를 새로 적을 것 (값 id → 프롬프트).
+ * 값의 공용 프롬프트·이미 적힌 전용 프롬프트와 같으면 넣지 않는다
+ */
+export function perCharacterUpdates(axis: Axis | undefined, t: AxisTemplate): { valueId: string; prompt: string }[] {
+  const who = t.fromGroup?.characterId
+  if (!axis || !who) return []
+  const out: { valueId: string; prompt: string }[] = []
+  for (const v of t.values) {
+    const prompt = v.prompt.trim()
+    const x = sameValue(axis, v)
+    if (!x || !prompt) continue
+    const now = x.perCharacter?.[who] ?? x.prompt
+    if (now.trim() !== prompt && !out.some((o) => o.valueId === x.id)) out.push({ valueId: x.id, prompt })
+  }
+  return out
 }
 
 /** 여러 줄 붙여넣기 칸에 넣을 글 ("웃음 (smile): smile, open mouth") — model.parseValueLines가 그대로 읽는다 */
 export function templateLines(values: readonly AxisTemplateValue[]): string {
-  return values.map((v) => `${v.label} (${v.slug}): ${v.prompt}`).join('\n')
+  return values.map((v) => `${v.label}${v.slug ? ` (${v.slug})` : ''}: ${v.prompt}`).join('\n')
 }
 
 /**
@@ -100,9 +130,16 @@ export function appendTemplateLines(text: string, axis: { values: readonly { lab
   return text.trim() ? `${text.replace(/\s+$/, '')}\n${lines}` : lines
 }
 
-/** 세트를 넣을 축 — axisId를 주면 그 축, 아니면 같은 종류의 첫 축 (없으면 새 축) */
+/**
+ * 세트를 넣을 축 — axisId를 주면 그 축, 아니면 같은 종류의 첫 축 (없으면 새 축).
+ * 변형 그룹 세트는 같은 종류·같은 이름의 축이 먼저이고, strictName이면 그런 축만 (사용자 정의·동작 그룹이 엉뚱한 축에 섞이지 않게)
+ */
 export function templateTarget(project: Pick<Project, 'axes'>, t: AxisTemplate, axisId?: string): Axis | undefined {
   if (axisId) return project.axes.find((a) => a.id === axisId)
+  if (t.fromGroup) {
+    const named = project.axes.find((a) => a.kind === t.kind && norm(a.name) === norm(t.axisName))
+    if (named || t.fromGroup.strictName) return named
+  }
   return project.axes.find((a) => a.kind === t.kind)
 }
 
@@ -130,7 +167,7 @@ export function applyAxisTemplate(
   project: Project,
   t: AxisTemplate,
   opts: TemplateOptions = {}
-): { project: Project; axisId: string; added: AxisValue['id'][] } {
+): { project: Project; axisId: string; added: AxisValue['id'][]; perCharacter: number } {
   let p = project
   let target = opts.newAxis ? undefined : templateTarget(p, t, opts.axisId)
   if (!target) {
@@ -146,12 +183,32 @@ export function applyAxisTemplate(
     p = r.project
     added.push(r.id)
   }
+  // 변형 그룹: 이미 있는 같은 값이 이 캐릭터에게는 다른 프롬프트면 그 캐릭터 전용으로 (공용 프롬프트는 그대로)
+  const per = perCharacterUpdates(target, t)
+  const who = t.fromGroup?.characterId
+  if (per.length && who) {
+    const axisId = target.id
+    p = {
+      ...p,
+      axes: p.axes.map((a) =>
+        a.id !== axisId
+          ? a
+          : {
+              ...a,
+              values: a.values.map((x) => {
+                const u = per.find((o) => o.valueId === x.id)
+                return u ? { ...x, perCharacter: { ...(x.perCharacter ?? {}), [who]: u.prompt } } : x
+              })
+            }
+      )
+    }
+  }
   for (const v of missing) {
-    const r = addValue(p, target.id, { label: v.label, slug: v.slug, prompt: v.prompt })
+    const r = addValue(p, target.id, { label: v.label, ...(v.slug ? { slug: v.slug } : {}), prompt: v.prompt })
     p = r.project
     added.push(r.id)
   }
-  return { project: p, axisId: target.id, added }
+  return { project: p, axisId: target.id, added, perCharacter: per.length }
 }
 
 /** 세트를 넣으면 첫 값의 조합으로 옮겨질 지금까지의 그림 (장수 · 그중 채택 · 받을 값 이름). 옮겨질 그림이 없으면 null */

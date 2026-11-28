@@ -9,6 +9,7 @@ import {
   ASSET_STATUS_LABEL,
   curationCounts,
   expandMatrix,
+  heldOnlyCombos,
   itemStatus,
   matrixTotals,
   orphanItems,
@@ -18,6 +19,7 @@ import {
   projectGuide,
   representativeOf,
   reviewQueue,
+  useProjects,
   type AssetItem,
   type AssetStatus,
   type Combination,
@@ -26,9 +28,10 @@ import {
   type PlanMode,
   type Project
 } from '../../project'
+import { useSettings } from '../../stores/settings'
 import { Button, Empty, Select } from '../ui'
-import { ProgressBar, StatusBadge, STATUS_STYLE, Thumb, useMetas } from './common'
-import { CurationSheet } from './CurationSheet'
+import { ProgressBar, StatusBadge, STATUS_STYLE, Thumb, useKept, useKeptScroll, useMetas } from './common'
+import { CurationSheet, toastMarkUndo } from './CurationSheet'
 import { NextStepCard } from './Guide'
 import { PlanSheet } from './PlanSheet'
 import { ClassifySheet } from './ClassifySheet'
@@ -49,9 +52,16 @@ export function MatrixView(props: { project: Project; onEdit: () => void; onExpo
   const orphans = useMemo(() => orphanItems(p, matrix), [p, matrix])
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const axes = useMemo(() => projectAxes(p), [characters, projectAxisList])
-  const [filter, setFilter] = useState<Record<string, string>>({})
-  const [status, setStatus] = useState<AssetStatus | ''>('')
-  const [grid, setGrid] = useState(true)
+  // 거르기·보기 방식·더 보기·내려 본 자리는 다른 탭에 다녀와도 그대로 (프로젝트마다)
+  const [keptFilter, setFilter] = useKept<Record<string, string>>(`project:${p.id}:filter`, {})
+  const [status, setStatus] = useKept<AssetStatus | ''>(`project:${p.id}:status`, '')
+  const [grid, setGrid] = useKept(`project:${p.id}:grid`, true)
+  const scrollRef = useKeptScroll(`project:${p.id}:matrix`)
+  // 그 사이 지운 축·값으로 거른 것은 뺀다 (남겨 두면 아무 조합도 안 보인다)
+  const filter = useMemo(
+    () => Object.fromEntries(Object.entries(keptFilter).filter(([a, v]) => !v || axes.some((x) => x.id === a && x.values.some((y) => y.id === v)))),
+    [keptFilter, axes]
+  )
   /** 연 조합 — review: 열자마자 한 장씩 고르기 (선별하기·다음 조합) */
   const [open, setOpen] = useState<{ key: string; review: boolean } | null>(null)
   /**
@@ -60,7 +70,7 @@ export function MatrixView(props: { project: Project; onEdit: () => void; onExpo
    */
   const [planning, setPlanning] = useState<{ mode: PlanMode; fill?: boolean; whole?: boolean } | null>(null)
   const [classifying, setClassifying] = useState(false)
-  const [limit, setLimit] = useState(PAGE)
+  const [limit, setLimit] = useKept(`project:${p.id}:limit`, PAGE)
   const pickStatus = (s: AssetStatus | ''): void => {
     setStatus(s)
     setLimit(PAGE)
@@ -89,6 +99,20 @@ export function MatrixView(props: { project: Project; onEdit: () => void; onExpo
     else groups.push({ id, combos: [c] })
   }
   const openCell = useCallback((key: string) => setOpen({ key, review: false }), [])
+  // 보류만 남아 "선별 필요"에 머문 조합 (보이는 것 중) — 한 번에 탈락 (묻고, 알림에서 되돌림)
+  const held = heldOnlyCombos(p, shown)
+  const rejectAllHeld = (): void => {
+    const limit = useSettings.getState().historyLimit
+    const lines = [
+      `보류만 남은 조합 ${held.keys.length}개의 보류 ${held.holds}장을 모두 탈락으로 바꿀까요?`,
+      '그림은 지우지 않고 표시만 바꿉니다. 바꾼 뒤 알림의 "되돌리기"로 되돌릴 수 있습니다.',
+      '이 조합들은 채택 목표를 못 채워 "재생성 필요"가 됩니다 ("부족한 것만" 생성에 들어감).',
+      ...(limit > 0 ? [`히스토리 보관 한도(${limit.toLocaleString('ko-KR')}장)가 켜져 있어, 탈락한 그림은 한도를 넘을 때 오래된 것부터 정리될 수 있습니다.`] : [])
+    ]
+    if (!window.confirm(lines.join('\n'))) return
+    const undos = useProjects.getState().rejectHeld(p.id, held.keys)
+    toastMarkUndo(p.id, undos, `조합 ${undos.length}개의 보류 ${held.holds}장을 탈락으로 바꿨습니다`)
+  }
   // 지금 연 조합 다음에 고를 조합 (지금 상태로 — 고르는 사이 바뀐다)
   const queue = open ? reviewQueue(p, matrix.combos, open.key) : []
 
@@ -123,7 +147,7 @@ export function MatrixView(props: { project: Project; onEdit: () => void; onExpo
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <div className="scroll-thin min-h-0 flex-1 overflow-y-auto">
+      <div ref={scrollRef} className="scroll-thin min-h-0 flex-1 overflow-y-auto">
         <div className="mx-auto max-w-5xl px-3 pt-3">
           {/* 다음에 할 일 + 합계 · 상태로 거르기 */}
           <NextStepCard guide={guide} onAction={act}>
@@ -159,6 +183,17 @@ export function MatrixView(props: { project: Project; onEdit: () => void; onExpo
                   </button>
                 ))}
               </div>
+              {held.keys.length > 0 && (
+                <button
+                  type="button"
+                  aria-label={`보류만 남은 조합 ${held.keys.length}개 — 보류 모두 탈락`}
+                  onClick={rejectAllHeld}
+                  className="mt-2 flex min-h-9 w-full items-center gap-1.5 rounded-lg border border-line px-2.5 py-1 text-left text-[11px] text-dim active:bg-raised"
+                >
+                  <span className="min-w-0 flex-1">보류만 남은 조합 {held.keys.length}개</span>
+                  <span className="shrink-0 font-medium text-danger">보류 모두 탈락</span>
+                </button>
+              )}
               {matrix.warnings
                 .filter((w) => w.code !== 'emptyAxis' || matrix.tooMany)
                 .map((w) => (
@@ -259,7 +294,7 @@ export function MatrixView(props: { project: Project; onEdit: () => void; onExpo
                         {prog.review > 0 && <span className="shrink-0 text-[11px] text-tag-meta">선별 {prog.review}</span>}
                       </div>
                     )}
-                    <ul className={cx(grid ? 'grid grid-cols-[repeat(auto-fill,minmax(110px,1fr))] gap-2' : 'flex flex-col gap-1.5')}>
+                    <ul className={cx(grid ? 'grid grid-cols-[repeat(auto-fill,minmax(96px,1fr))] gap-2' : 'flex flex-col gap-1.5')}>
                       {g.combos.map((c) => (
                         <ComboCell
                           key={c.key}
@@ -279,7 +314,7 @@ export function MatrixView(props: { project: Project; onEdit: () => void; onExpo
             </ul>
           )}
           {shown.length > visible.length && (
-            <Button variant="ghost" className="mt-2 w-full" onClick={() => setLimit((n) => n + PAGE)}>
+            <Button variant="ghost" className="mt-2 w-full" onClick={() => setLimit(limit + PAGE)}>
               조합 {Math.min(PAGE, shown.length - visible.length)}개 더 보기 ({visible.length}/{shown.length})
             </Button>
           )}
