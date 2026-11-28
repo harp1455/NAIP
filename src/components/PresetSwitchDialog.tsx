@@ -3,6 +3,7 @@ import { useBackClose } from '../lib/back'
 import {
   autoPresetName,
   UNSAVED_PART_LABEL,
+  undoChangesCast,
   undoPromptReplace,
   unsavedParts,
   usePrompt,
@@ -16,9 +17,14 @@ import { Button, TextInput } from './ui'
 
 /** 바뀌기 전 프롬프트로 되돌리고 알린다. 되돌리며 바뀐 내용도 저장하지 않은 것이면 다시 되돌릴 수 있다 */
 export function undoPromptWithToast(): void {
+  const cast = undoChangesCast()
   if (!undoPromptReplace()) return
   const again = !!usePromptUndo.getState().snap
-  toast('이전 프롬프트로 되돌렸습니다', false, again ? { label: '되돌리기 취소', run: undoPromptWithToast } : undefined)
+  toast(
+    cast ? '이전 프롬프트·출연 슬롯으로 되돌렸습니다' : '이전 프롬프트로 되돌렸습니다',
+    false,
+    again ? { label: '되돌리기 취소', run: undoPromptWithToast } : undefined
+  )
 }
 
 /** 프롬프트를 바꾼 뒤 알림 — 되돌릴 수 있으면 "되돌리기" 버튼을 붙인다 */
@@ -65,7 +71,7 @@ export function PresetSwitchDialog(props: {
         <h2 id="preset-switch-title" className="text-base font-semibold">
           저장하지 않은 내용이 있습니다
         </h2>
-        <p className="mt-1.5 text-sm leading-relaxed">
+        <p className="mt-1.5 break-words text-sm leading-relaxed">
           {active ? `「${active.name}」에서 고친 내용이 저장되지 않았습니다.` : '지금 적은 프롬프트가 프리셋에 저장되지 않았습니다.'}{' '}
           {same
             ? `「${props.target.name}」 프리셋을 다시 불러오면 고친 내용은 사라집니다.`
@@ -79,7 +85,11 @@ export function PresetSwitchDialog(props: {
           <div className="mt-4 flex flex-col gap-2">
             {active && (
               <Button variant="primary" onClick={() => props.onChoose('saveActive')}>
-                <span className="truncate">「{active.name}」에 저장{same ? '' : '하고 이동'}</span>
+                {/* 긴 이름은 이름만 줄이고 무엇을 하는지(…에 저장하고 이동)는 늘 보이게 */}
+                <span className="flex min-w-0 items-center">
+                  <span className="truncate">「{active.name}</span>
+                  <span className="shrink-0">」에 저장{same ? '' : '하고 이동'}</span>
+                </span>
               </Button>
             )}
             <Button

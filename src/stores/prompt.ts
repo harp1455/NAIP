@@ -2,7 +2,9 @@ import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
 import type { UcPresetIndex } from '../nai/types'
 import { generationDefaultsForModel, isV5Model } from '../nai/models'
+import type { CastCursors, CastSlot } from '../nai/cast'
 import { uid } from '../lib/util'
+import { useCharacters } from './characters'
 
 export interface Params {
   model: string
@@ -289,13 +291,19 @@ export function autoPresetName(now: Date, taken: readonly string[] = []): string
   for (let i = 2; ; i++) if (!taken.includes(`${name} (${i})`)) return `${name} (${i})`
 }
 
-/** 설정대로 묻지 않고 고를 것 (물어보기면 null). 지금 프리셋이 없으면 새 프리셋에 저장한다 */
+/**
+ * 설정대로 묻지 않고 고를 것 (물어보기면 null). 지금 프리셋이 없으면 새 프리셋에 저장한다.
+ * target이 지금 프리셋이면(고친 프리셋을 다시 누름) 저장할지 다시 불러올지 알 수 없으므로 늘 묻는다 (null) —
+ * 자동으로 덮어쓰면 저장해 둔 내용이 되돌릴 수 없이 사라진다
+ */
 export function autoSwitchChoice(
   s: WorkState & { presetSwitch?: unknown },
-  now: Date = new Date()
+  now: Date = new Date(),
+  target?: number
 ): PresetSwitchChoice | null {
   const mode = presetSwitchMode(s.presetSwitch)
   if (mode === 'ask') return null
+  if (target !== undefined && target === s.activePresetId && s.presets.some((p) => p.id === target)) return null
   if (mode === 'saveActive' && s.presets.some((p) => p.id === s.activePresetId)) return 'saveActive'
   return { saveNew: autoPresetName(now, s.presets.map((p) => p.name)) }
 }
@@ -310,6 +318,30 @@ export interface PromptSnapshot {
   /** 가변·시드는 그것까지 바꾸는 작업(설정 불러오기)에서만 잡는다 */
   additional?: string
   seed?: string
+  /** 출연 슬롯과 그 순서 자리 — 설정 불러오기가 슬롯을 바꿨을 때만 (슬롯은 프리셋에 저장되지 않는다) */
+  cast?: PromptUndoCast
+}
+
+export interface PromptUndoCast {
+  slots: CastSlot[]
+  cursors: CastCursors
+}
+
+/** 지금 출연 슬롯 (순서 자리는 슬롯 것만 — 변형 그룹의 자리는 되돌리지 않는다) */
+export function castNow(): PromptUndoCast {
+  const s = useCharacters.getState()
+  const cursors: CastCursors = {}
+  for (const [k, v] of Object.entries(s.cursors ?? {})) if (k.startsWith('slot:')) cursors[k] = v
+  return { slots: JSON.parse(JSON.stringify(s.slots)) as CastSlot[], cursors }
+}
+
+function sameCast(a: PromptUndoCast, b: PromptUndoCast): boolean {
+  return JSON.stringify(a.slots) === JSON.stringify(b.slots)
+}
+
+/** 잡아 둔 것을 되돌리면 출연 슬롯도 바뀌는지 (알림·프리셋 목록 문구용) */
+export function undoChangesCast(snap: PromptSnapshot | null = usePromptUndo.getState().snap): boolean {
+  return !!snap?.cast && !sameCast(snap.cast, castNow())
 }
 
 export function snapshotOf(
@@ -358,6 +390,7 @@ export function undoPromptReplace(): boolean {
   const s = usePrompt.getState()
   const extra = snap.additional !== undefined || snap.seed !== undefined
   const current = snapshotOf(s, extra)
+  const castBefore = snap.cast ? castNow() : null
   const activePresetId =
     snap.activePresetId !== null && s.presets.some((p) => p.id === snap.activePresetId) ? snap.activePresetId : null
   usePrompt.setState({
@@ -369,10 +402,28 @@ export function undoPromptReplace(): boolean {
     ...(snap.additional !== undefined ? { additional: snap.additional } : {}),
     ...(snap.seed !== undefined ? { seed: snap.seed } : {})
   })
+  if (snap.cast) {
+    const cast = snap.cast
+    // 슬롯의 순서 자리만 그때 것으로 (변형 그룹의 자리는 그사이 나아간 그대로).
+    // 그사이 지운 캐릭터는 되살리지 않는다 — 그 캐릭터의 고정 슬롯·후보는 뺀다 (지울 때와 같게)
+    useCharacters.setState((c) => {
+      const ids = new Set(c.characters.map((x) => x.id))
+      const slots = cast.slots.flatMap((sl) =>
+        sl.mode === 'fixed' && sl.charId !== null && !ids.has(sl.charId)
+          ? []
+          : [{ ...sl, candidates: sl.candidates.filter((x) => x.kind !== 'char' || x.id === null || ids.has(x.id)) }]
+      )
+      const cursors: CastCursors = {}
+      for (const [k, v] of Object.entries(c.cursors ?? {})) if (!k.startsWith('slot:')) cursors[k] = v
+      return { slots, cursors: { ...cursors, ...cast.cursors } }
+    })
+  }
+  const castKeep = !!castBefore && !!snap.cast && !sameCast(castBefore, snap.cast)
   const keep =
     hasUnsavedPrompt({ ...current, presets: s.presets }) ||
-    (current.additional !== undefined && normText(current.additional) !== '' && current.additional !== snap.additional)
-  usePromptUndo.setState({ snap: keep ? current : null })
+    (current.additional !== undefined && normText(current.additional) !== '' && current.additional !== snap.additional) ||
+    castKeep
+  usePromptUndo.setState({ snap: keep ? { ...current, ...(castKeep && castBefore ? { cast: castBefore } : {}) } : null })
   return true
 }
 
