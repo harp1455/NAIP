@@ -47,6 +47,9 @@ import { useRefs, vibeKey, type CharRef, type Vibe } from './refs'
 import { toast } from './toast'
 import { useSettings } from './settings'
 import { useSource } from './source'
+// 실패한 장 다시 생성 (src/stores/retry.ts) · 최근 가변 프롬프트 (src/stores/recentPrompts.ts)
+import { failedItemsOf, useRetry, type FailedItem } from './retry'
+import { rememberGeneratedAdditional } from './recentPrompts'
 // ── Phase 5: 에셋 프로젝트 장의 진행을 프로젝트 조합에 알린다 (src/project/queue.ts)
 import {
   projectItemFailed,
@@ -161,6 +164,8 @@ export interface PlanItem {
   size?: { width: number; height: number }
   /** 고정 시드일 때 더할 오프셋 (씬마다 0부터) */
   offset: number
+  /** 이 장에 쓸 시드 — 실패한 장을 다시 돌릴 때 그때의 시드 그대로 (없으면 고정 시드 + offset, 아니면 무작위) */
+  seed?: number
   /** ── Phase 5: 에셋 프로젝트 장 — 이 장의 프롬프트(화면 프롬프트 대신)·캐릭터·분류 표시 */
   project?: ProjectPlanItem
 }
@@ -472,6 +477,8 @@ export const useGeneration = create<GenerationState>()((set, get) => {
     const caps = modelCapabilities(base.model)
     const count = plan.length
     const generated = new Set<number>()
+    /** 실패한 장 (계획 위치 → 그때의 시드·뽑기 상태) — 끝난 뒤 "실패 N장 다시 생성"에 남긴다 */
+    const failedAt = new Map<number, Omit<FailedItem, 'item' | 'sent'>>()
     set({ phase: 'preparing', total: count, done: 0, failed: 0, error: null, startedAt: Date.now(), currentLabel: batch.label })
     if (settings.background) job.update(`${batch.label} · 준비 중`, 0, count)
     const timing = { count: 0, gaps: 0, waitMs: 0, downloadMs: 0, processMs: 0, gapMs: 0, sentBytes: 0, receivedBytes: 0 }
@@ -562,9 +569,11 @@ export const useGeneration = create<GenerationState>()((set, get) => {
         // ── Phase 5: 프로젝트 장은 그 조합의 프롬프트·캐릭터로 (화면 프롬프트를 통째로 대신) — 아래 base·snap은 이 장의 것
         const { base, snap } = item.project ? projectItemRequest(batch, item.project, item.size) : batch
         const seed =
-          fixedSeed === null || !Number.isFinite(fixedSeed)
-            ? randomSeed()
-            : (fixedSeed + item.offset) % 4294967296
+          typeof item.seed === 'number' && Number.isFinite(item.seed)
+            ? item.seed
+            : fixedSeed === null || !Number.isFinite(fixedSeed)
+              ? randomSeed()
+              : (fixedSeed + item.offset) % 4294967296
         // 조각(와일드카드)은 장마다 새로 뽑는다. 다시 생성은 이미 치환이 끝난 문장을 그대로 보낸다
         const wild = (text: string): string => (batch.verbatim ? text : processWildcards(text, batch.fragments))
         // ── Phase 2: 출연 슬롯·변형을 장마다 뽑는다 (캡션을 합친 뒤 조각 치환). 씬 출연은 그 씬의 고정 슬롯
@@ -664,6 +673,7 @@ export const useGeneration = create<GenerationState>()((set, get) => {
             if (e instanceof StreamInterruptedError) {
               // 생성이 시작된 뒤 끊겼다 — 서버가 이미 그렸을(과금했을) 수 있어 같은 장을 다시 요청하지 않는다
               queueStore.failed(batch.id, key, reqId)
+              failedAt.set(i, { seed, draw: drawBefore, interrupted: true })
               set((s) => ({
                 failed: s.failed + 1,
                 error: `${e.message} — 이미 과금됐을 수 있어 이 장은 다시 요청하지 않았습니다`
@@ -690,6 +700,7 @@ export const useGeneration = create<GenerationState>()((set, get) => {
             }
             set((s) => ({ failed: s.failed + 1, error: (e as Error).message }))
             queueStore.failed(batch.id, key, reqId)
+            failedAt.set(i, { seed, draw: drawBefore })
             projectItemFailed(item) // ── Phase 5
             // 영구 오류(토큰·Anlas 부족·잘못된 요청)는 남은 장과 대기열도 같은 이유로 실패하므로 모두 멈춘다
             if (!transient) {
@@ -706,6 +717,7 @@ export const useGeneration = create<GenerationState>()((set, get) => {
         if (result) {
           const { image, payload } = result
           generated.add(i)
+          if (!item.project) rememberGeneratedAdditional(snap.additional)
           // 그림이 나왔다 — 이 장이 쓴 "배치에 한 번" 순차를 다음 배치는 다음 차례부터 (그림이 하나도 안 나온 배치는 넘기지 않는다)
           if (sequence && castRes) useCharacters.getState().commitCursors(castRes.advance, sequence.epoch)
           if (item.scene?.reserved) claim(item.scene.id, -1)
@@ -815,6 +827,8 @@ export const useGeneration = create<GenerationState>()((set, get) => {
       clearPreview()
       // 못 뽑은 씬 장(중지·실패)은 예약으로 돌려준다
       release(plan.filter((_, i) => !generated.has(i)))
+      // 실패한 장(오류로 멈췄으면 보내지 못한 장도)을 "다시 생성"할 수 있게 남긴다 — 중지한 뒤의 장은 넣지 않는다
+      useRetry.getState().note({ batch, items: failedItemsOf(plan, generated, failedAt, outcome === 'fatal') })
       if (timing.count > 0 && loopStarted) {
         const n = timing.count
         set({
@@ -845,6 +859,8 @@ export const useGeneration = create<GenerationState>()((set, get) => {
     let batches = 0
     let last: BatchOutcome = 'done'
     skipCurrent = false
+    // 지난 실행의 "실패 N장 다시 생성"은 새 실행이 시작되면 닫는다 (다시 생성 자체도 새 실행이다)
+    useRetry.getState().reset()
     for (let batch: Batch | undefined = first; batch; batch = pendingBatches.shift()) {
       syncQueue()
       controller = new AbortController()

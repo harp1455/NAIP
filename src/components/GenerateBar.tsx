@@ -1,9 +1,12 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { cx } from '../lib/util'
-import { ListPlus, SlidersHorizontal, Square, X } from 'lucide-react'
+import { Lock, ListPlus, RotateCcw, SlidersHorizontal, Square, X } from 'lucide-react'
 import { useGeneration } from '../stores/generation'
 import { usePrompt } from '../stores/prompt'
+import { retryLabel, useRetry } from '../stores/retry'
 import { useSettings } from '../stores/settings'
+import { toast } from '../stores/toast'
+import { uid } from '../lib/util'
 import { Button, Empty, IconButton, Sheet, Stepper } from './ui'
 
 const PHASE_LABEL = {
@@ -89,6 +92,72 @@ function QueueSheet(props: { onClose: () => void }): ReactNode {
   )
 }
 
+/** 시드를 고정해 두었으면 생성 단추 위에 보인다 — 잊고 같은 시드로 계속 뽑지 않게. ✕는 무작위로 (되돌리기 가능) */
+function SeedChip(): ReactNode {
+  const seed = usePrompt((s) => String(s.seed ?? '').trim())
+  if (!seed) return null
+  return (
+    <div className="mb-1.5 flex">
+      <span className="flex h-7 min-w-0 items-center gap-1 rounded-full border border-accent/40 bg-accent/10 pl-2.5 text-xs text-accent">
+        <Lock size={12} className="shrink-0" />
+        <span className="shrink-0">시드 고정</span>
+        <span className="min-w-0 truncate font-mono tabular-nums">{seed}</span>
+        <button
+          type="button"
+          aria-label="시드 고정 풀기"
+          title="시드를 무작위로"
+          onClick={() => {
+            usePrompt.getState().set({ seed: '' })
+            toast('시드를 무작위로 바꿨습니다', false, {
+              label: '되돌리기',
+              run: () => usePrompt.getState().set({ seed })
+            })
+          }}
+          className="flex h-7 w-8 shrink-0 items-center justify-center rounded-full active:bg-accent/20"
+        >
+          <X size={14} />
+        </button>
+      </span>
+    </div>
+  )
+}
+
+/** 지난 실행에서 그림이 나오지 않은 장을 같은 설정·시드로 다시 (src/stores/retry.ts) */
+function RetryRow(): ReactNode {
+  const summary = useRetry((s) => s.summary)
+  const running = useGeneration((s) => s.running)
+  if (!summary || running) return null
+  const label = retryLabel(summary)
+  const retry = (): void => {
+    if (
+      summary.interrupted &&
+      !window.confirm(
+        `이 중 ${summary.interrupted}장은 생성 도중 연결이 끊겨 이미 Anlas가 빠졌을 수 있습니다. 그래도 함께 다시 생성할까요?`
+      )
+    )
+      return
+    // 꺼내면서 비운다 — 두 번 눌러도 한 번만 돈다
+    const batches = useRetry.getState().take(uid)
+    if (batches.length) void useGeneration.getState().enqueueBatches(batches)
+  }
+  return (
+    <div className="mt-1.5 flex items-center gap-1">
+      <button
+        type="button"
+        onClick={retry}
+        className="flex h-9 min-w-0 flex-1 items-center justify-center gap-1.5 rounded-md bg-danger/15 text-xs font-medium text-danger active:bg-danger/25"
+      >
+        <RotateCcw size={14} className="shrink-0" />
+        <span className="truncate">{label}</span>
+        <span className="shrink-0 text-[11px] font-normal opacity-80">· 같은 시드</span>
+      </button>
+      <IconButton label="다시 생성 닫기" onClick={() => useRetry.getState().reset()} className="h-9 w-9">
+        <X size={16} />
+      </IconButton>
+    </div>
+  )
+}
+
 export function GenerateBar(props: {
   openParams: () => void
   /** 씬 탭에서는 장수 대신 예약분을 생성한다 */
@@ -101,6 +170,7 @@ export function GenerateBar(props: {
   const left = useTimeLeft()
   const settled = g.done + g.failed
   const pct = g.total ? Math.round((settled / g.total) * 100) : 0
+  const progress = `${Math.min(settled + 1, g.total)}/${g.total}`
   const scene = props.scene
   const batch = scene ? scene.count : count
   const [queueOpen, setQueueOpen] = useState(false)
@@ -112,6 +182,7 @@ export function GenerateBar(props: {
           {g.error}
         </p>
       )}
+      <SeedChip />
       <div className="flex items-center gap-2">
         <IconButton label="생성 설정" onClick={props.openParams} className="h-11 w-11">
           <SlidersHorizontal size={18} />
@@ -123,20 +194,21 @@ export function GenerateBar(props: {
           <>
           <button
             type="button"
+            aria-label={`중지 — ${PHASE_LABEL[g.phase]} ${progress}`}
             onClick={() => {
               if (g.queue.length && !window.confirm(`지금 배치를 멈추고 대기 중인 ${g.queue.length}개도 취소할까요?`)) return
               g.stop()
             }}
-            className="relative flex h-11 min-w-0 flex-1 items-center justify-center gap-2 overflow-hidden rounded-lg bg-raised text-sm font-semibold"
+            className="relative flex h-11 min-w-0 flex-1 items-center justify-center gap-1 overflow-hidden rounded-lg bg-raised px-1.5 text-sm font-semibold"
           >
             <span
               className="absolute inset-y-0 left-0 bg-accent/30 transition-[width]"
               style={{ width: `${pct}%` }}
             />
-            <Square size={14} className="relative fill-current" />
-            <span className="relative truncate">
-              중지 · {PHASE_LABEL[g.phase]} {Math.min(settled + 1, g.total)}/{g.total}
-            </span>
+            <Square size={14} className="relative shrink-0 fill-current" />
+            {/* 진행 수가 먼저, 잘리지 않게 — 좁으면 "중지"가 줄어든다. 단계(생성 중·대기)는 아래 줄에 */}
+            <span className="relative shrink-0 font-mono tabular-nums">{progress}</span>
+            <span className="relative min-w-0 truncate">중지</span>
           </button>
           {/* 생성 중에 지금 화면의 설정으로 다음 배치를 예약한다 */}
           <button
@@ -182,10 +254,12 @@ export function GenerateBar(props: {
         </button>
       )}
       {queueOpen && <QueueSheet onClose={() => setQueueOpen(false)} />}
+      <RetryRow />
       <p className="mt-1.5 text-center text-[11px] text-dim">
+        {g.running && PHASE_LABEL[g.phase] ? `${PHASE_LABEL[g.phase]} · ` : ''}
         {g.running && left
           ? `남은 시간 약 ${left} · `
-          : batch > 1
+          : !g.running && batch > 1
             ? `1장씩 ${batch}번 요청 · `
             : ''}
         장 사이 간격 {delayMin.toFixed(1)}~{delayMax.toFixed(1)}초

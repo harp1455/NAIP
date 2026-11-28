@@ -304,14 +304,21 @@ export function Stepper(props: {
   min: number
   max: number
   onChange: (v: number) => void
+  /** 바꿀 수 없는 값(모델이 고정하는 등) — 흐리게 보이고 누르거나 입력해도 바뀌지 않는다 */
+  disabled?: boolean
 }): ReactNode {
-  const set = (v: number): void => props.onChange(clamp(Math.round(v) || props.min, props.min, props.max))
+  const set = (v: number): void => {
+    if (props.disabled) return
+    props.onChange(clamp(Math.round(v) || props.min, props.min, props.max))
+  }
+  const step = 'flex h-full w-10 items-center justify-center text-dim active:text-fg disabled:opacity-40 disabled:active:text-dim'
   return (
-    <div className="flex h-11 items-center rounded-lg border border-line bg-field">
+    <div className={cx('flex h-11 items-center rounded-lg border border-line bg-field', props.disabled && 'opacity-60')}>
       <button
         type="button"
         aria-label={`${props.label} 줄이기`}
-        className="flex h-full w-10 items-center justify-center text-dim active:text-fg"
+        disabled={props.disabled}
+        className={step}
         onClick={() => set(props.value - 1)}
       >
         <Minus size={16} />
@@ -319,14 +326,16 @@ export function Stepper(props: {
       <input
         aria-label={props.label}
         inputMode="numeric"
-        className="w-10 bg-transparent text-center font-mono text-sm tabular-nums outline-none"
+        disabled={props.disabled}
+        className="w-10 bg-transparent text-center font-mono text-sm tabular-nums outline-none disabled:text-dim"
         value={props.value}
         onChange={(e) => set(Number(e.target.value.replace(/\D/g, '')))}
       />
       <button
         type="button"
         aria-label={`${props.label} 늘리기`}
-        className="flex h-full w-10 items-center justify-center text-dim active:text-fg"
+        disabled={props.disabled}
+        className={step}
         onClick={() => set(props.value + 1)}
       >
         <Plus size={16} />

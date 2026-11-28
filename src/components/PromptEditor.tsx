@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import { ClipboardPaste, Eraser, Undo2, X } from 'lucide-react'
+import { ArrowDown, ArrowUp, ClipboardPaste, Eraser, Undo2, X } from 'lucide-react'
 import { readClipboard } from '../lib/native'
+import { adjustEmphasis, detectEmphasis, formatWeight } from '../nai/emphasis'
 import { highlightRanges } from '../nai/weights'
 import { formatCount, searchTags, type TagCategory, type TagHit, type TagSourceSetting } from '../lib/tags'
 import { cx } from '../lib/util'
@@ -155,6 +156,10 @@ export function PromptEditor(props: {
   const area = useRef<HTMLTextAreaElement>(null)
   const backdrop = useRef<HTMLDivElement>(null)
   const pendingCaret = useRef<number | null>(null)
+  /** 강조·약화 뒤에 다시 고를 범위 (값이 바뀐 뒤에 고른다) */
+  const pendingSel = useRef<{ start: number; end: number } | null>(null)
+  /** 고른 글자 (강조·약화 단추는 고른 것이 있을 때만 보인다) */
+  const [sel, setSel] = useState<{ start: number; end: number } | null>(null)
   /** 마지막 커서 위치 — 붙여넣기 버튼은 포커스가 없어도 여기에 넣는다 (없으면 맨 끝) */
   const lastCaret = useRef<number | null>(null)
   /** 비우기 직전 내용 — 값이 그대로 비어 있는 동안 되돌릴 수 있다 */
@@ -170,12 +175,37 @@ export function PromptEditor(props: {
   const syncToken = (): void => {
     const el = area.current
     if (el) lastCaret.current = el.selectionEnd
-    if (!el || el.selectionStart !== el.selectionEnd) return setToken(null)
+    const picked = !!el && el.selectionStart !== el.selectionEnd
+    setSel((prev) =>
+      !picked || !el
+        ? null
+        : prev?.start === el.selectionStart && prev.end === el.selectionEnd
+          ? prev
+          : { start: el.selectionStart, end: el.selectionEnd }
+    )
+    if (!el || picked) return setToken(null)
     setToken(currentToken(el.value, el.selectionStart))
   }
 
-  // 값이 바뀐 뒤 커서를 삽입 위치로
+  // 손잡이로 고른 범위를 넓히는 것처럼 키·마우스 없이 바뀐 선택도 따라간다 (React onSelect가 놓치는 경우)
   useEffect(() => {
+    const onChange = (): void => {
+      if (document.activeElement === area.current) syncToken()
+    }
+    document.addEventListener('selectionchange', onChange)
+    return () => document.removeEventListener('selectionchange', onChange)
+    // syncToken은 ref와 setState만 쓴다 — 처음 것으로 충분하다
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  // 값이 바뀐 뒤 커서를 삽입 위치로 (강조·약화 뒤에는 바뀐 글자를 다시 고른다)
+  useEffect(() => {
+    if (pendingSel.current && area.current) {
+      area.current.setSelectionRange(pendingSel.current.start, pendingSel.current.end)
+      pendingSel.current = null
+      syncToken()
+      return
+    }
     if (pendingCaret.current === null || !area.current) return
     area.current.setSelectionRange(pendingCaret.current, pendingCaret.current)
     pendingCaret.current = null
@@ -233,6 +263,19 @@ export function PromptEditor(props: {
     lastCaret.current = 0
     props.onChange('')
   }
+  /** 고른 글자를 한 단계 강조(1)·약화(-1) — 1.1::글자:: (이미 감싼 것은 0.1씩, {}·[]는 한 겹씩) */
+  const weigh = (dir: 1 | -1): void => {
+    const el = area.current
+    if (!el) return
+    const r = adjustEmphasis(props.value, el.selectionStart, el.selectionEnd, dir)
+    if (!r) return
+    pendingSel.current = { start: r.start, end: r.end }
+    setCleared(null)
+    props.onChange(r.text)
+  }
+  const emphasis = focused && sel ? detectEmphasis(props.value, sel.start, sel.end) : null
+  // 단추를 눌러도 textarea의 포커스·고른 범위를 잃지 않게 한다
+  const keepFocus = (e: React.SyntheticEvent): void => e.preventDefault()
   const tool = 'flex h-8 items-center gap-1 rounded-md px-2 text-xs text-dim active:bg-raised disabled:opacity-40'
 
   const text = 'p-2.5 font-mono text-[13px] leading-relaxed whitespace-pre-wrap break-words'
@@ -271,6 +314,7 @@ export function PromptEditor(props: {
         autoComplete="off"
         onChange={(e) => {
           setCleared(null)
+          setSel(null)
           props.onChange(e.target.value)
           setToken(currentToken(e.target.value, e.target.selectionStart))
         }}
@@ -290,7 +334,25 @@ export function PromptEditor(props: {
       />
       </div>
       <div className="relative flex items-center justify-end gap-0.5 border-t border-line/60 px-1">
-        {pasteError && <span className="mr-auto pl-1.5 text-xs text-danger">클립보드를 읽지 못했습니다</span>}
+        {emphasis ? (
+          <div className="mr-auto flex min-w-0 items-center gap-0.5" onPointerDown={keepFocus} onMouseDown={keepFocus}>
+            <button type="button" className={cx(tool, 'text-fg')} aria-label={`${props.label} 강조`} onClick={() => weigh(1)}>
+              <ArrowUp size={14} />
+              강조
+            </button>
+            <button type="button" className={cx(tool, 'text-fg')} aria-label={`${props.label} 약화`} onClick={() => weigh(-1)}>
+              <ArrowDown size={14} />
+              약화
+            </button>
+            {emphasis.kind && (
+              <span className="shrink-0 font-mono text-[11px] tabular-nums text-accent" title="고른 글자의 가중치">
+                ×{formatWeight(emphasis.weight)}
+              </span>
+            )}
+          </div>
+        ) : (
+          pasteError && <span className="mr-auto pl-1.5 text-xs text-danger">클립보드를 읽지 못했습니다</span>
+        )}
         <button type="button" className={tool} aria-label={`${props.label} 붙여넣기`} onClick={() => void paste()}>
           <ClipboardPaste size={14} />
           붙여넣기

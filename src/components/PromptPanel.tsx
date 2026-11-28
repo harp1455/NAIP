@@ -16,6 +16,7 @@ import { useImporter } from '../stores/importer'
 import { hasUnsavedPrompt, mergePromptParts, usePrompt } from '../stores/prompt'
 import { useRefs } from '../stores/refs'
 import { useSource } from '../stores/source'
+import { RecentAdditionalButton } from './RecentPromptSheet'
 import { ResolutionSelect } from './ResolutionSelect'
 import { Section, Stepper, TextArea } from './ui'
 
@@ -130,7 +131,7 @@ export function PromptPanel(props: { open: (s: SheetName) => void }): ReactNode 
               placeholder="작가·화풍 등 매번 유지할 프롬프트"
             />
           </Section>
-          <Section title="가변" persistKey="prompt.additional">
+          <Section title="가변" persistKey="prompt.additional" right={<RecentAdditionalButton />}>
             <TextArea
               label="가변 프롬프트"
               rows={3}
@@ -225,13 +226,15 @@ export function PromptPanel(props: { open: (s: SheetName) => void }): ReactNode 
           onPick={(size) => p.patchParams(size)}
           onCustom={() => props.open('params')}
         />
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2" title={medium ? 'V5 Medium은 스텝이 14로 고정됩니다' : undefined}>
           <span className="text-xs text-dim">스텝</span>
+          {/* Medium은 14로 고정 — 눌러도 숨은 High 스텝 값이 바뀌지 않게 막는다 (생성 설정의 슬라이더와 같게) */}
           <Stepper
             label="스텝"
             value={medium ? MEDIUM_EFFORT_FIXED.steps : p.params.steps}
             min={1}
             max={50}
+            disabled={medium}
             onChange={(steps) => p.patchParams({ steps })}
           />
         </div>
