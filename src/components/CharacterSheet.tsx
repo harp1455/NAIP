@@ -1,11 +1,13 @@
 import { useMemo, useState, type ReactNode } from 'react'
 import {
   ArrowDown,
+  ArrowDownAZ,
   ArrowUp,
   Check,
   Copy,
   Dices,
   FolderPlus,
+  Layers,
   MapPin,
   Pencil,
   Plus,
@@ -36,9 +38,19 @@ import { useSectionOpen, type SectionEntry } from '../lib/sections'
 import { cx } from '../lib/util'
 import { snapshotCastPlan, useCharacters, type Character } from '../stores/characters'
 import { mergePromptParts, usePrompt } from '../stores/prompt'
+import { toast } from '../stores/toast'
+import { CastSetSheet } from './CastSetSheet'
 import { CharacterEditor } from './CharacterEditor'
 import { PositionCanvas } from './PositionCanvas'
-import { chipClass, SearchBox, Segmented, slotSummary, SlotEditor, useLibraryFilter } from './SlotEditor'
+import {
+  chipClass,
+  SearchBox,
+  Segmented,
+  slotSummary,
+  SlotEditor,
+  toastRemovedSlots,
+  useLibraryFilter
+} from './SlotEditor'
 import { Button, Empty, FoldAllButton, IconButton, Row, Section, Sheet, Toggle } from './ui'
 
 /** 캐릭터 시트의 접는 구역 (열쇠는 'naip-sections'에 기억) — 뽑기 설정·위치는 처음에 접어 둔다 (예전과 같게) */
@@ -159,7 +171,7 @@ function CastPreview(props: { max: number }): ReactNode {
 
 function CastOptionsPanel(): ReactNode {
   const { options, setOptions, cursors, resetCursors } = useCharacters()
-  // 배치에 한 번 뽑는 순차가 첫 차례를 지났으면 되돌리기를 보여 준다
+  // 순차 슬롯·변형 그룹이 첫 차례를 지났으면 되돌리기를 보여 준다
   const moved = Object.values(cursors ?? {}).some((v) => v > 0)
   return (
     <Section
@@ -168,7 +180,7 @@ function CastOptionsPanel(): ReactNode {
       defaultOpen={SHEET_SECTIONS.options.defaultOpen}
       icon={<SlidersHorizontal size={16} className="shrink-0 text-accent" />}
       title="뽑기 설정"
-      summary={castOptionsSummary(options)}
+      summary={`${castOptionsSummary(options)}${moved ? ' · 순서 이어 가는 중' : ''}`}
     >
       <h4 className="mb-1 text-xs text-dim">무작위·순차·확률 슬롯을 뽑는 때</h4>
       <Segmented
@@ -183,13 +195,13 @@ function CastOptionsPanel(): ReactNode {
       <p className="mt-1.5 text-xs text-dim">
         {options.scope === 'batch'
           ? '배치 안에서는 처음 뽑은 결과를 계속 씁니다. 순차 슬롯은 새 배치마다 다음 후보로 넘어갑니다. 변형은 그룹 설정대로 뽑습니다.'
-          : '장마다 새로 뽑습니다. 순차 슬롯은 배치마다 첫 후보부터 씁니다. 변형은 그룹 설정대로 뽑습니다.'}
+          : '장마다 새로 뽑습니다. 순차 슬롯은 장마다 다음 후보로 — 1장씩 생성해도 이어 갑니다. 변형은 그룹 설정대로 뽑습니다.'}
       </p>
       {moved && (
-        <Row label="배치 순서 처음부터" hint="배치에 한 번 뽑는 순차 슬롯·변형을 다음 배치부터 첫 후보로 되돌립니다">
+        <Row label="순서 처음부터" hint="순차 슬롯·변형 그룹을 모두 다음 생성부터 첫 후보·항목으로 되돌립니다">
           <Button
             onClick={() => {
-              if (window.confirm('배치에 한 번 뽑는 순차를 다음 배치부터 처음으로 되돌릴까요?')) resetCursors()
+              if (window.confirm('순차 슬롯·변형 그룹을 모두 다음 생성부터 처음으로 되돌릴까요?')) resetCursors()
             }}
           >
             <RotateCcw size={16} />
@@ -224,11 +236,24 @@ export function CharacterSheet(props: { onClose: () => void }): ReactNode {
   const max = modelCapabilities(model).maxCharacters
   const lib = useLibraryFilter(s.characters)
   const [editing, setEditing] = useState<Partial<Character> | null>(null)
-  const [slotOpen, setSlotOpen] = useState<number | null>(null)
+  const [slotOpen, setSlotOpen] = useState<{ id: number; fresh: boolean } | null>(null)
+  const [setsOpen, setSetsOpen] = useState(false)
+  /** 라이브러리 순서 바꾸기 (켜면 줄마다 ↑↓, 누르기로 출연시키지 않는다) */
+  const [ordering, setOrdering] = useState(false)
   const [slotsOpen] = useSectionOpen(SHEET_SECTIONS.slots.key, SHEET_SECTIONS.slots.defaultOpen)
+  const [libraryOpen] = useSectionOpen(SHEET_SECTIONS.library.key, SHEET_SECTIONS.library.defaultOpen)
   const { width, height } = usePrompt((p) => p.params)
 
-  const fixedChars = new Set(s.slots.filter((x) => x.mode === 'fixed' && x.charId !== null).map((x) => x.charId))
+  // 라이브러리 체크: 켜진 고정 슬롯이 있으면 출연, 꺼 둔 고정 슬롯만 있으면 "꺼짐" (누르면 다시 켠다)
+  const fixedOn = new Set(s.slots.filter((x) => x.mode === 'fixed' && x.enabled && x.charId !== null).map((x) => x.charId))
+  const fixedOff = new Set(s.slots.filter((x) => x.mode === 'fixed' && !x.enabled && x.charId !== null).map((x) => x.charId))
+  const tapLibrary = (c: Character): void => {
+    const mine = s.slots.filter((x) => x.mode === 'fixed' && x.charId === c.id)
+    if (!mine.some((x) => x.enabled)) return s.toggleFixed(c.id)
+    const r = s.takeSlots(mine.map((x) => x.id))
+    // 정해 둔 위치가 있던 슬롯은 다시 눌러도 위치가 돌아오지 않으니 되돌리기를 준다
+    if (r?.removed.some((x) => x.slot.center)) toastRemovedSlots(r, `${c.name}을(를) 내렸습니다 (정한 위치 포함)`)
+  }
   const enabled = s.slots.filter((x) => x.enabled)
   const placed = enabled.filter((x) => x.center).length
   const folder = typeof lib.folder === 'number' ? s.folders.find((f) => f.id === lib.folder) : undefined
@@ -271,11 +296,26 @@ export function CharacterSheet(props: { onClose: () => void }): ReactNode {
           summary={castSlotsSummary(s.slots, s.characters)}
           warn={castSlotsWarning(s.slots, s.characters, max)}
           right={
-            slotsOpen &&
-            s.slots.length > 0 && (
-              <button type="button" className="h-8 px-2 text-xs text-dim" onClick={s.clearSlots}>
-                모두 내리기
-              </button>
+            slotsOpen && (
+              <>
+                <button
+                  type="button"
+                  className="flex h-8 items-center gap-1 px-1.5 text-xs text-accent"
+                  onClick={() => setSetsOpen(true)}
+                >
+                  <Layers size={13} />
+                  출연 세트{s.castSets.length ? ` ${s.castSets.length}` : ''}
+                </button>
+                {s.slots.length > 0 && (
+                  <button
+                    type="button"
+                    className="h-8 px-1.5 text-xs text-dim"
+                    onClick={() => toastRemovedSlots(s.takeSlots(s.slots.map((x) => x.id)))}
+                  >
+                    모두 내리기
+                  </button>
+                )}
+              </>
             )
           }
         >
@@ -289,7 +329,7 @@ export function CharacterSheet(props: { onClose: () => void }): ReactNode {
           ) : (
             <ul className="flex flex-col gap-1.5">
               {s.slots.map((slot, i) => {
-                const sum = slotSummary(slot, s.characters, s.folders)
+                const sum = slotSummary(slot, s.characters, s.folders, s.cursors)
                 const problem = slotProblem(slot, s.characters)
                 return (
                   <li key={slot.id} className={cx('rounded-lg border bg-field', problem ? 'border-danger/50' : 'border-line')}>
@@ -303,7 +343,7 @@ export function CharacterSheet(props: { onClose: () => void }): ReactNode {
                         type="button"
                         aria-label={`슬롯 ${i + 1} 편집`}
                         className="ml-2 flex min-w-0 flex-1 flex-col py-1 text-left"
-                        onClick={() => setSlotOpen(slot.id)}
+                        onClick={() => setSlotOpen({ id: slot.id, fresh: false })}
                       >
                         <span className={cx('truncate', !slot.enabled && 'text-dim')}>{sum.title}</span>
                         <span
@@ -325,7 +365,10 @@ export function CharacterSheet(props: { onClose: () => void }): ReactNode {
                       <IconButton label="아래로" disabled={i === s.slots.length - 1} onClick={() => s.moveSlot(slot.id, 1)}>
                         <ArrowDown size={17} />
                       </IconButton>
-                      <IconButton label={`슬롯 ${i + 1} 내리기`} onClick={() => s.removeSlot(slot.id)}>
+                      <IconButton
+                        label={`슬롯 ${i + 1} 내리기`}
+                        onClick={() => toastRemovedSlots(s.takeSlots([slot.id]), `슬롯 ${i + 1}을(를) 내렸습니다`)}
+                      >
                         <X size={17} />
                       </IconButton>
                     </div>
@@ -334,7 +377,7 @@ export function CharacterSheet(props: { onClose: () => void }): ReactNode {
               })}
             </ul>
           )}
-          <Button className="mt-1.5 w-full" onClick={() => setSlotOpen(s.addSlot({ mode: 'random' }))}>
+          <Button className="mt-1.5 w-full" onClick={() => setSlotOpen({ id: s.addSlot({ mode: 'random' }), fresh: true })}>
             <Plus size={16} />
             슬롯 추가 (무작위·순차·확률)
           </Button>
@@ -376,9 +419,51 @@ export function CharacterSheet(props: { onClose: () => void }): ReactNode {
             persistKey={SHEET_SECTIONS.library.key}
             defaultOpen={SHEET_SECTIONS.library.defaultOpen}
             title="라이브러리"
-            hint="누르면 고정 슬롯으로 출연"
+            hint={ordering ? '↑↓로 순서를 바꿉니다' : '누르면 고정 슬롯으로 출연'}
             summary={librarySummary(s.characters, s.folders.length)}
+            right={
+              libraryOpen &&
+              s.characters.length > 1 &&
+              (ordering ? (
+                <button
+                  type="button"
+                  aria-label="순서 바꾸기 끝"
+                  className="h-8 rounded-md bg-accent px-2.5 text-xs font-medium text-accent-fg"
+                  onClick={() => setOrdering(false)}
+                >
+                  끝
+                </button>
+              ) : (
+                <button type="button" className="h-8 px-1.5 text-xs text-dim" onClick={() => setOrdering(true)}>
+                  순서 바꾸기
+                </button>
+              ))
+            }
           >
+            {ordering && (
+              <div className="mb-2 flex items-center gap-2 rounded-lg border border-line bg-field px-2.5 py-1.5">
+                <p className="min-w-0 flex-1 text-[11px] text-dim">
+                  {typeof lib.folder === 'number' || lib.folder === null || lib.query
+                    ? '보이는 캐릭터끼리 자리를 바꿉니다'
+                    : '이 순서가 폴더 후보를 순차로 뽑는 순서가 됩니다'}
+                </p>
+                <button
+                  type="button"
+                  className="flex h-9 shrink-0 items-center gap-1 rounded-md px-2 text-xs text-accent active:bg-raised"
+                  disabled={lib.shown.length < 2}
+                  onClick={() => {
+                    const before = s.sortCharactersByName(lib.shown.map((c) => c.id))
+                    toast('이름순으로 정렬했습니다', false, {
+                      label: '되돌리기',
+                      run: () => useCharacters.getState().setCharacterOrder(before)
+                    })
+                  }}
+                >
+                  <ArrowDownAZ size={15} />
+                  이름순
+                </button>
+              </div>
+            )}
             {s.characters.length > 6 && <SearchBox label="라이브러리 찾기" value={lib.query} onChange={lib.setQuery} />}
             <div className="scroll-thin -mx-3 mt-2 flex gap-1.5 overflow-x-auto px-3 pb-2">
               <button type="button" className={chipClass(lib.folder === 'all')} onClick={() => lib.setFolder('all')}>
@@ -440,8 +525,9 @@ export function CharacterSheet(props: { onClose: () => void }): ReactNode {
               <Empty>{lib.query ? '찾는 캐릭터가 없습니다' : '이 폴더에 캐릭터가 없습니다'}</Empty>
             ) : (
               <ul className="flex flex-col gap-1.5">
-                {lib.shown.map((c) => {
-                  const on = fixedChars.has(c.id)
+                {lib.shown.map((c, i) => {
+                  const on = fixedOn.has(c.id)
+                  const off = !on && fixedOff.has(c.id)
                   const groups = c.variations.filter((g) => g.mode !== 'off' && g.items.length).length
                   return (
                     <li
@@ -454,20 +540,29 @@ export function CharacterSheet(props: { onClose: () => void }): ReactNode {
                       <button
                         type="button"
                         aria-pressed={on}
+                        aria-disabled={ordering || undefined}
                         className="flex min-w-0 flex-1 items-center gap-3 px-3 py-2.5 text-left"
-                        onClick={() => s.toggleFixed(c.id)}
+                        // 순서 바꾸는 동안은 눌러도 출연시키지 않는다 (↑↓만)
+                        onClick={() => !ordering && tapLibrary(c)}
                       >
-                        <span
-                          className={cx(
-                            'flex h-5 w-5 shrink-0 items-center justify-center rounded border',
-                            on ? 'border-accent bg-accent text-accent-fg' : 'border-dim'
-                          )}
-                        >
-                          {on && <Check size={14} strokeWidth={3} />}
-                        </span>
+                        {!ordering && (
+                          <span
+                            className={cx(
+                              'flex h-5 w-5 shrink-0 items-center justify-center rounded border',
+                              on ? 'border-accent bg-accent text-accent-fg' : off ? 'border-dashed border-accent' : 'border-dim'
+                            )}
+                          >
+                            {on && <Check size={14} strokeWidth={3} />}
+                          </span>
+                        )}
                         <span className="min-w-0 flex-1">
                           <span className="flex items-center gap-1.5">
                             <span className="truncate font-medium">{c.name}</span>
+                            {off && (
+                              <span className="shrink-0 rounded-full border border-dashed border-line px-1.5 text-[10px] text-dim">
+                                꺼짐
+                              </span>
+                            )}
                             {groups > 0 && (
                               <span className="shrink-0 rounded-full bg-raised px-1.5 text-[10px] text-accent">변형 {groups}</span>
                             )}
@@ -477,12 +572,33 @@ export function CharacterSheet(props: { onClose: () => void }): ReactNode {
                           </span>
                         </span>
                       </button>
-                      <IconButton label={`${c.name} 복제`} onClick={() => s.duplicateCharacter(c.id)}>
-                        <Copy size={17} />
-                      </IconButton>
-                      <IconButton label={`${c.name} 편집`} onClick={() => setEditing(c)}>
-                        <Pencil size={17} />
-                      </IconButton>
+                      {ordering ? (
+                        <>
+                          <IconButton
+                            label={`${c.name} 위로`}
+                            disabled={i === 0}
+                            onClick={() => s.shiftCharacter(c.id, -1, lib.shown.map((x) => x.id))}
+                          >
+                            <ArrowUp size={17} />
+                          </IconButton>
+                          <IconButton
+                            label={`${c.name} 아래로`}
+                            disabled={i === lib.shown.length - 1}
+                            onClick={() => s.shiftCharacter(c.id, 1, lib.shown.map((x) => x.id))}
+                          >
+                            <ArrowDown size={17} />
+                          </IconButton>
+                        </>
+                      ) : (
+                        <>
+                          <IconButton label={`${c.name} 복제`} onClick={() => s.duplicateCharacter(c.id)}>
+                            <Copy size={17} />
+                          </IconButton>
+                          <IconButton label={`${c.name} 편집`} onClick={() => setEditing(c)}>
+                            <Pencil size={17} />
+                          </IconButton>
+                        </>
+                      )}
                     </li>
                   )
                 })}
@@ -491,8 +607,11 @@ export function CharacterSheet(props: { onClose: () => void }): ReactNode {
           </Section>
         </div>
       </Sheet>
-      {slotOpen !== null && <SlotEditor slotId={slotOpen} onClose={() => setSlotOpen(null)} />}
+      {slotOpen !== null && (
+        <SlotEditor key={slotOpen.id} slotId={slotOpen.id} fresh={slotOpen.fresh} onClose={() => setSlotOpen(null)} />
+      )}
       {editing && <CharacterEditor initial={editing} onClose={() => setEditing(null)} />}
+      {setsOpen && <CastSetSheet onClose={() => setSetsOpen(false)} />}
     </>
   )
 }

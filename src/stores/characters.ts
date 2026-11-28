@@ -27,6 +27,38 @@ export type Character = CastCharacter
 /** 저장 형식 버전 — 0: 캐릭터 prompt 한 칸 + cast 목록, 1: 3분할 + 변형 그룹 + 출연 슬롯 */
 export const CHARACTERS_VERSION = 1
 
+/**
+ * 출연 세트 — 이름을 붙여 저장해 둔 슬롯 설정 (모드·후보·비중·위치·확률·순서 + 뽑기 설정).
+ * 캐릭터를 지워도 세트는 그대로 두고, 불러올 때 지워진 캐릭터·폴더를 뺀다.
+ * 0.14에 더한 칸이라 예전 저장분·백업에는 없다 (없으면 세트 없음 — 백업을 덮어써도 지금 세트는 그대로)
+ */
+export interface CastSet {
+  id: number
+  name: string
+  slots: CastSlot[]
+  options: CastOptions
+  /** 저장한 때 (ms) */
+  savedAt: number
+}
+
+/** 슬롯을 내리기 전 — 토스트 "되돌리기"가 그 자리에 되돌린다 */
+export interface RemovedSlots {
+  /** 내린 슬롯과 원래 자리 (앞에서부터) */
+  removed: { slot: CastSlot; index: number }[]
+  /** 내린 순차 슬롯의 순서 자리 */
+  cursors: CastCursors
+  /** 내릴 때의 cursorEpoch — 그사이 순서를 처음부터로 되돌렸으면 자리는 되살리지 않는다 */
+  epoch: number
+}
+
+/** 세트를 불러오기 전의 출연 설정 — "되돌리기"가 통째로 되돌린다 */
+export interface SlotSetup {
+  slots: CastSlot[]
+  options: CastOptions
+  cursors: CastCursors
+  epoch: number
+}
+
 interface CharactersData {
   folders: CharFolder[]
   characters: Character[]
@@ -34,14 +66,17 @@ interface CharactersData {
   slots: CastSlot[]
   options: CastOptions
   /**
-   * "배치에 한 번" 순차 슬롯·변형 그룹의 다음 차례 (src/nai/cast.ts CastCursors) — 새 배치마다 한 칸씩 나아간다.
+   * 순차 슬롯·변형 그룹의 다음 차례 (src/nai/cast.ts CastCursors) — 그림이 나온 장·배치만큼 나아간다 (0.14부터 장마다 뽑는 순차도).
    * 나중에 더한 칸이라 예전 저장분·백업에는 없다 (없으면 처음부터)
    */
   cursors?: CastCursors
+  /** 출연 세트 (0.14 — 없으면 세트 없음) */
+  castSets?: CastSet[]
 }
 
 interface CharactersState extends CharactersData {
   cursors: CastCursors
+  castSets: CastSet[]
   /**
    * 순서 자리를 처음으로 되돌리거나 백업으로 바꿀 때마다 하나씩 는다 (이 기기에만 — 백업에 넣지 않는다).
    * 배치는 시작할 때의 값을 들고 있다가 값이 바뀌었으면 그 배치의 그림으로 자리를 넘기지 않는다 —
@@ -55,14 +90,41 @@ interface CharactersState extends CharactersData {
   duplicateCharacter: (id: number) => void
   deleteCharacter: (id: number) => void
   moveCharacter: (id: number, folderId: number | null) => void
+  /** 라이브러리 순서: 지금 보이는 목록(visible, 폴더·검색으로 거른 것)에서 앞뒤 캐릭터와 자리를 바꾼다 */
+  shiftCharacter: (id: number, dir: -1 | 1, visible: readonly number[]) => void
+  /** 라이브러리 순서: 고른 캐릭터들(없으면 전부)이 차지한 자리 안에서 이름순으로 — 바꾸기 전 순서를 돌려준다 */
+  sortCharactersByName: (ids?: readonly number[]) => number[]
+  /** 라이브러리 순서를 id 목록대로 (이름순 되돌리기용 — 목록에 없는 캐릭터는 뒤에 그대로) */
+  setCharacterOrder: (ids: readonly number[]) => void
   addSlot: (slot?: Partial<Omit<CastSlot, 'id'>>) => number
   patchSlot: (id: number, p: Partial<Omit<CastSlot, 'id'>>) => void
   removeSlot: (id: number) => void
+  /** 슬롯 여러 개를 내리고 되돌릴 것을 돌려준다 (없는 id만이면 null) */
+  takeSlots: (ids: readonly number[]) => RemovedSlots | null
+  /** takeSlots로 내린 슬롯을 원래 자리에 되돌린다 (이미 있는 슬롯은 건너뛰고, 지워진 캐릭터·폴더는 뺀다) */
+  restoreSlots: (r: RemovedSlots) => void
   moveSlot: (id: number, dir: -1 | 1) => void
   duplicateSlot: (id: number) => void
-  /** 라이브러리에서 누르기: 그 캐릭터의 고정 슬롯이 있으면 내리고, 없으면 고정 슬롯으로 올린다 */
+  /**
+   * 라이브러리에서 누르기: 켜진 고정 슬롯이 있으면 내리고, 꺼 둔 고정 슬롯만 있으면 켜고(위치 그대로),
+   * 없으면 고정 슬롯으로 올린다
+   */
   toggleFixed: (charId: number) => void
   clearSlots: () => void
+  /** 지금 슬롯·뽑기 설정을 세트로 저장 (id를 주면 그 세트를 덮어쓴다) — 세트 id */
+  saveCastSet: (name: string, id?: number) => number
+  renameCastSet: (id: number, name: string) => void
+  /** 세트를 지우고 되돌릴 것(세트와 자리)을 돌려준다 */
+  deleteCastSet: (id: number) => { set: CastSet; index: number } | null
+  /** 지웠거나 덮어쓴 세트를 그대로 되돌린다 (같은 id가 있으면 바꾸고, 없으면 원래 자리에) */
+  putCastSet: (set: CastSet, index?: number) => void
+  /**
+   * 세트를 불러온다 — 지금 슬롯·뽑기 설정을 세트 것으로 바꾼다 (슬롯 id는 새로, 순차는 첫 차례부터).
+   * 지워진 캐릭터·폴더는 빼고 뺀 수(dropped)를 알린다. 되돌릴 것(before)을 돌려준다
+   */
+  loadCastSet: (id: number) => { before: SlotSetup; dropped: number; name: string } | null
+  /** loadCastSet 전으로 되돌린다 */
+  restoreSlotSetup: (before: SlotSetup) => void
   setOptions: (p: Partial<CastOptions>) => void
   /**
    * 그림이 나온 장이 쓴 순서 자리를 넘긴다 (resolveCast의 advance — 같은 배치를 다시 넘겨도 한 번만).
@@ -70,8 +132,8 @@ interface CharactersState extends CharactersData {
    * 지운 슬롯·캐릭터·변형 그룹의 자리는 다시 만들지 않는다
    */
   commitCursors: (advance: CastCursors, epoch: number) => void
-  /** 배치에 한 번 순차를 다음 배치에 첫 후보·항목부터 (지금 도는 배치가 끝나도 그대로) */
-  resetCursors: () => void
+  /** 순차 슬롯·변형 그룹을 다음 배치에 첫 후보·항목부터 (keys를 주면 그 열쇠만 — 지금 도는 배치가 끝나도 그대로) */
+  resetCursors: (keys?: readonly string[]) => void
 }
 
 export function newSlot(p: Partial<Omit<CastSlot, 'id'>> = {}): CastSlot {
@@ -159,6 +221,28 @@ function normalizeSlot(raw: unknown): CastSlot {
   }
 }
 
+function normalizeOptions(raw: unknown): CastOptions {
+  const o = (raw ?? {}) as Partial<CastOptions>
+  return {
+    allowDuplicates: typeof o.allowDuplicates === 'boolean' ? o.allowDuplicates : DEFAULT_CAST_OPTIONS.allowDuplicates,
+    scope: o.scope === 'batch' ? 'batch' : 'image',
+    perScene: o.perScene === true,
+    autoCountTags: o.autoCountTags === true
+  }
+}
+
+/** 출연 세트 목록을 믿을 수 있는 모양으로 (객체가 아닌 항목은 빼고, 슬롯·뽑기 설정은 지금 형식으로) */
+export function normalizeCastSets(raw: unknown): CastSet[] {
+  if (!Array.isArray(raw)) return []
+  return objects(raw).map((r) => ({
+    id: num(r.id, uid()),
+    name: str(r.name).trim() || '이름 없는 세트',
+    slots: Array.isArray(r.slots) ? objects(r.slots).map(normalizeSlot) : [],
+    options: normalizeOptions(r.options),
+    savedAt: num(r.savedAt, 0)
+  }))
+}
+
 /**
  * 저장된(또는 백업의) 캐릭터 데이터를 지금 형식으로 바꾼다. 잃는 내용 없음:
  * - 캐릭터의 prompt 한 칸 → 고정(base), 가변·디테일은 빈 칸, 변형 그룹 없음
@@ -177,16 +261,19 @@ export function migrateCharacters(raw: unknown): CharactersData {
       newSlot({ mode: 'fixed', charId: idOrNull(e.charId), enabled: e.enabled !== false, center: center(e.center) })
     )
   } else slots = []
-  const o = (r.options ?? {}) as Partial<CastOptions>
-  const options: CastOptions = {
-    allowDuplicates: typeof o.allowDuplicates === 'boolean' ? o.allowDuplicates : DEFAULT_CAST_OPTIONS.allowDuplicates,
-    scope: o.scope === 'batch' ? 'batch' : 'image',
-    perScene: o.perScene === true,
-    autoCountTags: o.autoCountTags === true
-  }
+  const options = normalizeOptions(r.options)
   // 순서 자리는 있을 때만 (없는 예전 데이터를 불러와도 지금 자리를 지우지 않게) — 깨진 값은 버린다
   const hasCursors = !!r.cursors && typeof r.cursors === 'object' && !Array.isArray(r.cursors)
-  return { folders, characters, slots, options, ...(hasCursors ? { cursors: cleanCursors(r.cursors) } : {}) }
+  // 출연 세트도 목록이 있을 때만 (세트가 없던 예전 백업을 덮어써도 지금 세트를 지우지 않게)
+  const hasSets = Array.isArray(r.castSets)
+  return {
+    folders,
+    characters,
+    slots,
+    options,
+    ...(hasCursors ? { cursors: cleanCursors(r.cursors) } : {}),
+    ...(hasSets ? { castSets: normalizeCastSets(r.castSets) } : {})
+  }
 }
 
 /** 백업용 — 지금 형식 그대로 (불러올 때는 migrateCharacters를 거친다) */
@@ -198,7 +285,8 @@ export function exportCharacters(): CharactersData & { version: number } {
     characters: s.characters,
     slots: s.slots,
     options: s.options,
-    cursors: s.cursors
+    cursors: s.cursors,
+    castSets: s.castSets
   }
 }
 
@@ -248,6 +336,58 @@ function pruneCursors(cursors: CastCursors | undefined, keep: (key: string) => b
 }
 const varOf = (key: string): number => Number(/^var:(-?\d+):/.exec(key)?.[1] ?? NaN)
 
+/**
+ * 슬롯에서 지금 없는 캐릭터·폴더를 뺀다 (세트 불러오기·되돌리기용) — 고정 슬롯은 캐릭터가 없으면 슬롯째,
+ * 후보는 그 후보만 뺀다. 미분류 폴더(null)는 늘 있다. 뺀 슬롯·후보 수를 함께 돌려준다
+ */
+export function dropMissing(
+  slots: readonly CastSlot[],
+  characters: readonly Pick<CastCharacter, 'id'>[],
+  folders: readonly Pick<CharFolder, 'id'>[]
+): { slots: CastSlot[]; dropped: number } {
+  const chars = new Set(characters.map((c) => c.id))
+  const dirs = new Set(folders.map((f) => f.id))
+  let dropped = 0
+  const out = slots.flatMap((s) => {
+    if (s.mode === 'fixed' && s.charId !== null && !chars.has(s.charId)) {
+      dropped++
+      return []
+    }
+    const candidates = s.candidates.filter((c) =>
+      c.kind === 'char' ? c.id !== null && chars.has(c.id) : c.id === null || dirs.has(c.id)
+    )
+    dropped += s.candidates.length - candidates.length
+    const charId = s.charId !== null && !chars.has(s.charId) ? null : s.charId
+    return [candidates.length === s.candidates.length && charId === s.charId ? s : { ...s, candidates, charId }]
+  })
+  return { slots: out, dropped }
+}
+
+/** 세트가 가리키는 지워진 캐릭터·폴더 수 (목록에 "지워진 캐릭터 n" 표시용) */
+export function missingInSet(cs: Pick<CastSet, 'slots'>, characters: readonly Pick<CastCharacter, 'id'>[], folders: readonly Pick<CharFolder, 'id'>[]): number {
+  return dropMissing(cs.slots, characters, folders).dropped
+}
+
+/** 지금 슬롯·뽑기 설정의 깊은 복사 (세트 저장용 — 슬롯 id도 그대로) */
+function setupOf(s: Pick<CharactersData, 'slots' | 'options'>): { slots: CastSlot[]; options: CastOptions } {
+  return clone({ slots: s.slots, options: s.options })
+}
+
+/** 슬롯 열쇠(slot:<id>)의 순서 자리만 */
+function slotCursors(cursors: CastCursors, ids: Iterable<number>): CastCursors {
+  const out: CastCursors = {}
+  for (const id of ids) {
+    const v = cursors[`slot:${id}`]
+    if (v !== undefined) out[`slot:${id}`] = v
+  }
+  return out
+}
+
+/** 라이브러리 이름순 (한글 가나다, 숫자는 크기대로) */
+export function compareNames(a: string, b: string): number {
+  return a.localeCompare(b, 'ko', { numeric: true, sensitivity: 'base' })
+}
+
 /** 후보·고정 캐릭터에서 지워진 캐릭터·폴더를 걷어 낸다 (고정 슬롯이 비면 슬롯째 내린다) */
 function pruneSlots(slots: CastSlot[], goneChars: Set<number>, goneFolder?: number): CastSlot[] {
   return slots.flatMap((s) => {
@@ -262,12 +402,13 @@ function pruneSlots(slots: CastSlot[], goneChars: Set<number>, goneFolder?: numb
 
 export const useCharacters = create<CharactersState>()(
   persist(
-    (set) => ({
+    (set, get) => ({
       folders: [],
       characters: [],
       slots: [],
       options: DEFAULT_CAST_OPTIONS,
       cursors: {},
+      castSets: [],
       cursorEpoch: 0,
       addFolder: (name) => {
         const id = uid()
@@ -330,14 +471,80 @@ export const useCharacters = create<CharactersState>()(
         set((s) => ({
           characters: s.characters.map((c) => (c.id === id ? { ...c, folderId } : c))
         })),
+      shiftCharacter: (id, dir, visible) =>
+        set((s) => {
+          const i = visible.indexOf(id)
+          const other = visible[i + dir]
+          if (i < 0 || other === undefined) return s
+          const a = s.characters.findIndex((c) => c.id === id)
+          const b = s.characters.findIndex((c) => c.id === other)
+          if (a < 0 || b < 0) return s
+          const characters = [...s.characters]
+          ;[characters[a], characters[b]] = [characters[b], characters[a]]
+          return { characters }
+        }),
+      sortCharactersByName: (ids) => {
+        const before = get().characters.map((c) => c.id)
+        set((s) => {
+          const pick = ids ? new Set(ids) : null
+          const places: number[] = []
+          s.characters.forEach((c, i) => {
+            if (!pick || pick.has(c.id)) places.push(i)
+          })
+          const sorted = places.map((i) => s.characters[i]).sort((a, b) => compareNames(a.name, b.name))
+          if (sorted.every((c, k) => c === s.characters[places[k]])) return s
+          const characters = [...s.characters]
+          places.forEach((i, k) => (characters[i] = sorted[k]))
+          return { characters }
+        })
+        return before
+      },
+      setCharacterOrder: (ids) =>
+        set((s) => {
+          const rank = new Map(ids.map((id, i) => [id, i]))
+          const known = s.characters.filter((c) => rank.has(c.id)).sort((a, b) => rank.get(a.id)! - rank.get(b.id)!)
+          const rest = s.characters.filter((c) => !rank.has(c.id))
+          return { characters: [...known, ...rest] }
+        }),
       addSlot: (p) => {
         const slot = newSlot(p)
         set((s) => ({ slots: [...s.slots, slot] }))
         return slot.id
       },
       patchSlot: (id, p) => set((s) => ({ slots: s.slots.map((x) => (x.id === id ? { ...x, ...p } : x)) })),
-      removeSlot: (id) =>
-        set((s) => ({ slots: s.slots.filter((x) => x.id !== id), cursors: pruneCursors(s.cursors, (k) => k !== `slot:${id}`) })),
+      removeSlot: (id) => void get().takeSlots([id]),
+      takeSlots: (ids) => {
+        const s = get()
+        const gone = new Set(ids)
+        const removed = s.slots.flatMap((slot, index) => (gone.has(slot.id) ? [{ slot, index }] : []))
+        if (!removed.length) return null
+        const keys = new Set(removed.map((r) => `slot:${r.slot.id}`))
+        const record: RemovedSlots = {
+          removed: clone(removed),
+          cursors: slotCursors(cleanCursors(s.cursors), removed.map((r) => r.slot.id)),
+          epoch: cursorEpochOf(s)
+        }
+        set((st) => ({ slots: st.slots.filter((x) => !gone.has(x.id)), cursors: pruneCursors(st.cursors, (k) => !keys.has(k)) }))
+        return record
+      },
+      restoreSlots: (r) =>
+        set((s) => {
+          const have = new Set(s.slots.map((x) => x.id))
+          const back = dropMissing(
+            r.removed.filter((x) => !have.has(x.slot.id)).map((x) => x.slot),
+            s.characters,
+            s.folders
+          ).slots
+          if (!back.length) return s
+          const slots = [...s.slots]
+          for (const { slot, index } of [...r.removed].sort((a, b) => a.index - b.index)) {
+            const keep = back.find((x) => x.id === slot.id)
+            if (keep) slots.splice(Math.min(index, slots.length), 0, keep)
+          }
+          // 그사이 순서를 처음부터로 되돌리지 않았으면 내린 순차 슬롯의 자리도 되살린다
+          const restore = cursorEpochOf(s) === r.epoch ? slotCursors(r.cursors, back.map((x) => x.id)) : {}
+          return { slots, ...(Object.keys(restore).length ? { cursors: { ...s.cursors, ...restore } } : {}) }
+        }),
       moveSlot: (id, dir) =>
         set((s) => {
           const i = s.slots.findIndex((x) => x.id === id)
@@ -355,12 +562,74 @@ export const useCharacters = create<CharactersState>()(
           return { slots: [...s.slots.slice(0, i + 1), copy, ...s.slots.slice(i + 1)] }
         }),
       toggleFixed: (charId) =>
-        set((s) =>
-          s.slots.some((x) => x.mode === 'fixed' && x.charId === charId)
-            ? { slots: s.slots.filter((x) => !(x.mode === 'fixed' && x.charId === charId)) }
-            : { slots: [...s.slots, newSlot({ mode: 'fixed', charId })] }
-        ),
-      clearSlots: () => set((s) => ({ slots: [], cursors: pruneCursors(s.cursors, (k) => !k.startsWith('slot:')) })),
+        set((s) => {
+          const mine = s.slots.filter((x) => x.mode === 'fixed' && x.charId === charId)
+          if (mine.some((x) => x.enabled)) return { slots: s.slots.filter((x) => !mine.includes(x)) }
+          // 꺼 둔 고정 슬롯만 있으면 내리지 않고 다시 켠다 (위치 등 그 슬롯 설정 그대로)
+          if (mine.length) return { slots: s.slots.map((x) => (x === mine[0] ? { ...x, enabled: true } : x)) }
+          return { slots: [...s.slots, newSlot({ mode: 'fixed', charId })] }
+        }),
+      clearSlots: () => void get().takeSlots(get().slots.map((x) => x.id)),
+      saveCastSet: (name, id) => {
+        const setId = id ?? uid()
+        set((s) => {
+          const prev = id === undefined ? undefined : s.castSets.find((x) => x.id === id)
+          const next: CastSet = {
+            id: setId,
+            name: name.trim() || prev?.name || '이름 없는 세트',
+            ...setupOf(s),
+            savedAt: Date.now()
+          }
+          return { castSets: prev ? s.castSets.map((x) => (x.id === setId ? next : x)) : [...s.castSets, next] }
+        })
+        return setId
+      },
+      renameCastSet: (id, name) =>
+        set((s) => ({ castSets: s.castSets.map((x) => (x.id === id ? { ...x, name: name.trim() || x.name } : x)) })),
+      deleteCastSet: (id) => {
+        const s = get()
+        const index = s.castSets.findIndex((x) => x.id === id)
+        if (index < 0) return null
+        const removed = s.castSets[index]
+        set((st) => ({ castSets: st.castSets.filter((x) => x.id !== id) }))
+        return { set: removed, index }
+      },
+      putCastSet: (cs, index) =>
+        set((s) => {
+          if (s.castSets.some((x) => x.id === cs.id)) return { castSets: s.castSets.map((x) => (x.id === cs.id ? cs : x)) }
+          const castSets = [...s.castSets]
+          castSets.splice(Math.min(index ?? castSets.length, castSets.length), 0, cs)
+          return { castSets }
+        }),
+      loadCastSet: (id) => {
+        const s = get()
+        const cs = s.castSets.find((x) => x.id === id)
+        if (!cs) return null
+        const before: SlotSetup = {
+          ...setupOf(s),
+          cursors: slotCursors(cleanCursors(s.cursors), s.slots.map((x) => x.id)),
+          epoch: cursorEpochOf(s)
+        }
+        const { slots, dropped } = dropMissing(clone(cs.slots), s.characters, s.folders)
+        // 슬롯 id는 새로 — 세트를 다시 불러와도 예전 슬롯의 순서 자리를 물려받지 않고 첫 차례부터
+        const fresh = slots.map((x) => ({ ...x, id: uid() }))
+        set((st) => ({
+          slots: fresh,
+          options: clone(cs.options),
+          cursors: pruneCursors(st.cursors, (k) => !k.startsWith('slot:'))
+        }))
+        return { before, dropped, name: cs.name }
+      },
+      restoreSlotSetup: (before) =>
+        set((s) => {
+          const { slots } = dropMissing(clone(before.slots), s.characters, s.folders)
+          const restore = cursorEpochOf(s) === before.epoch ? slotCursors(before.cursors, slots.map((x) => x.id)) : {}
+          return {
+            slots,
+            options: clone(before.options),
+            cursors: { ...pruneCursors(s.cursors, (k) => !k.startsWith('slot:')), ...restore }
+          }
+        }),
       setOptions: (p) => set((s) => ({ options: { ...s.options, ...p } })),
       commitCursors: (advance, epoch) =>
         set((s) => {
@@ -370,13 +639,23 @@ export const useCharacters = create<CharactersState>()(
           const cursors = advanceCursors(s.cursors, live)
           return cursors ? { cursors } : s
         }),
-      resetCursors: () => set((s) => ({ cursors: {}, cursorEpoch: cursorEpochOf(s) + 1 }))
+      resetCursors: (keys) =>
+        set((s) => {
+          if (!keys) return { cursors: {}, cursorEpoch: cursorEpochOf(s) + 1 }
+          const drop = new Set(keys)
+          return { cursors: pruneCursors(s.cursors, (k) => !drop.has(k)), cursorEpoch: cursorEpochOf(s) + 1 }
+        })
     }),
     {
       name: 'naip-characters',
       version: CHARACTERS_VERSION,
       // 예전 저장분(prompt 한 칸 + cast)을 3분할 + 슬롯으로 — 내용은 그대로 옮긴다
-      migrate: (persisted) => migrateCharacters(persisted) as unknown as CharactersState
+      migrate: (persisted) => migrateCharacters(persisted) as unknown as CharactersState,
+      // 기본 합치기와 같다 — 출연 세트만 깨진 값이 들어오지 않게 다듬는다 (세트가 없던 저장분은 빈 목록)
+      merge: (persisted, current) => {
+        const p = (persisted ?? {}) as Partial<CharactersState>
+        return { ...current, ...p, castSets: 'castSets' in p ? normalizeCastSets(p.castSets) : current.castSets }
+      }
     }
   )
 )

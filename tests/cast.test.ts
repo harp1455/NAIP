@@ -299,16 +299,43 @@ describe('cast: slots', () => {
       const { out, cursors } = batches(p, [undefined, undefined], 3)
       expect(out).toEqual([['Ax', 'Ax'], ['Ay', 'Ay'], ['Ax', 'Ax']])
       expect(cursors).toEqual({ 'var:1:8': 3 })
-      // 배치마다 한 번이 아니면 장마다 처음부터 — 커서를 읽지도 넘기지도 않는다
+      // 배치마다 한 번이 아니면 장마다 다음 항목 — 배치를 넘어서도 이어 간다 (0.14)
       const each = batches(plan(fixedSlots([1]), [char(1, 'A', { variations: [{ ...g, perBatch: false }] })]), [undefined, undefined], 2, { 'var:1:8': 1 })
-      expect(each.out).toEqual([['Ax', 'Ay'], ['Ax', 'Ay']])
-      expect(each.cursors).toEqual({ 'var:1:8': 1 })
+      expect(each.out).toEqual([['Ay', 'Ax'], ['Ay', 'Ax']])
+      expect(each.cursors).toEqual({ 'var:1:8': 5 })
     })
 
-    it('per-image sequences ignore the saved position and never move it', () => {
+    it('per-image sequences start at the saved position and move it on with every image (0.14)', () => {
       const { out, cursors } = batches(plan([seq()], LIB, { scope: 'image' }), [undefined, undefined, undefined], 2, { 'slot:500': 2 })
-      expect(out).toEqual([['A', 'B', 'C'], ['A', 'B', 'C']])
-      expect(cursors).toEqual({ 'slot:500': 2 })
+      expect(out).toEqual([['C', 'A', 'B'], ['C', 'A', 'B']])
+      expect(cursors).toEqual({ 'slot:500': 8 })
+      // 자리를 주지 않은 뽑기(다시 생성·재추첨·프로젝트)는 지금처럼 첫 후보부터
+      const states = new Map<string, DrawState>()
+      const p = plan([seq()], LIB, { scope: 'image' })
+      expect([0, 1].map(() => resolveCast(p, drawStateFor(states, p.options)).chars[0].name)).toEqual(['A', 'B'])
+    })
+
+    it('one image per tap rotates sequential slots and groups: 웃음 → 울음 → 화남 (0.14)', () => {
+      const face: VariationGroup = {
+        id: 9,
+        kind: 'expression',
+        name: '',
+        mode: 'sequential',
+        fixedId: null,
+        items: [
+          { id: 1, label: '웃음', prompt: 'smile', weight: 1 },
+          { id: 2, label: '울음', prompt: 'crying', weight: 1 },
+          { id: 3, label: '화남', prompt: 'angry', weight: 1 }
+        ]
+      }
+      const p = plan([seq()], [char(1, 'A', { variations: [face] }), char(2, 'B', { variations: [face] }), char(3, 'C')], { scope: 'image' })
+      const { out, cursors } = batches(p, [undefined], 4)
+      // 슬롯은 A → B → C → A, A의 표정은 A가 나올 때마다 다음 것 (B의 표정은 따로 센다)
+      expect(out).toEqual([['A웃음'], ['B웃음'], ['C'], ['A울음']])
+      expect(cursors).toEqual({ 'slot:500': 4, 'var:1:9': 2, 'var:2:9': 1 })
+      // 같은 캐릭터가 한 장에 두 번 나오면(중복 허용) 그 장이 두 칸을 쓴다
+      const twice = plan([slot({ charId: 1 }), slot({ charId: 1 })], [char(1, 'A', { variations: [face] })], { allowDuplicates: true })
+      expect(batches(twice, [undefined], 2).cursors).toEqual({ 'var:1:9': 4 })
     })
 
     it('per-scene draws restart each scene at the batch turn, and the next batch moves every scene on', () => {
@@ -324,8 +351,11 @@ describe('cast: slots', () => {
       expect(advanceCursors({ 'slot:1': 3 }, { 'slot:1': 2, 'slot:2': 1 })).toEqual({ 'slot:1': 3, 'slot:2': 1 })
       expect(advanceCursors({ 'slot:1': 3 }, { 'slot:1': 3 })).toBeNull()
       expect(advanceCursors({ 'slot:1': 3 }, {})).toBeNull()
-      // 배치가 도는 사이 처음으로 되돌렸으면(3번째 차례에서 시작한 배치가 끝나도) 되돌린 자리를 지킨다
-      expect(advanceCursors({}, { 'slot:1': 3 })).toBeNull()
+      // 앞으로만 — 장마다 뽑는 순차는 실패한 장을 건너 그림이 나온 장까지 넘긴다
+      expect(advanceCursors({ 'slot:1': 1 }, { 'slot:1': 3 })).toEqual({ 'slot:1': 3 })
+      expect(advanceCursors({ 'slot:1': 5 }, { 'slot:1': 3 })).toBeNull()
+      // 배치가 도는 사이 처음으로 되돌린 자리는 값만으로는 알 수 없다 — characters 스토어의 cursorEpoch가 지킨다
+      // (tests/queue-cast-cursor.test.ts "a reset ... is kept")
       // 깨진 값(손상된 저장분·백업)은 처음부터로 친다
       expect(advanceCursors({ 'slot:1': Number.NaN }, { 'slot:1': 1 })).toEqual({ 'slot:1': 1 })
       expect(resolveCast(plan([seq()], LIB, { scope: 'batch' }), createDrawState({ 'slot:500': -4 })).chars[0].name).toBe('A')

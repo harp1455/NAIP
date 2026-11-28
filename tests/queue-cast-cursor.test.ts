@@ -4,7 +4,7 @@
  * - 이미지가 한 장이라도 나온 배치만 다음 차례로 넘긴다 (보내기 전에 멈춘 배치·실패한 배치는 차례를 쓰지 않는다)
  * - 앱을 다시 열어도 이어 간다 (캐릭터 스토어에 저장)
  * - 이어서 생성은 처음 돌 때의 자리로 뽑고, 두 번 넘기지 않는다
- * - 장마다 뽑는 순차는 지금처럼 배치마다 처음부터
+ * - 장마다 뽑는 순차도 (0.14부터) 그림이 나온 장마다 한 칸씩 — 1장씩 눌러도 다음 차례로
  * 네트워크는 흉내 낸다 — 실제 NovelAI API는 부르지 않는다.
  */
 import 'fake-indexeddb/auto'
@@ -175,11 +175,38 @@ describe('once-per-batch sequences continue across batches', () => {
     expect(await press(1)).toEqual(['char A, uniform'])
   }, 20000)
 
-  it('per-image sequences still start every batch from the first candidate', async () => {
+  it('per-image sequences continue from where the last batch left off (0.14)', async () => {
     cast([seqSlot()], { scope: 'image' }, [char(1, 'A', [{ ...outfit, perBatch: false }]), char(2, 'B'), char(3, 'C')])
     expect(await press(3)).toEqual(['char A, uniform', 'char B', 'char C'])
-    expect(await press(2)).toEqual(['char A, uniform', 'char B'])
-    expect(useCharacters.getState().cursors).toEqual({})
+    expect(await press(2)).toEqual(['char A, swimsuit', 'char B'])
+    expect(useCharacters.getState().cursors).toEqual({ [`slot:${SLOT}`]: 5, 'var:1:5': 2 })
+  }, 20000)
+
+  it('one image per tap rotates a sequential group 웃음 → 울음 → 화남, a failed tap keeps its turn, and 처음부터 restarts it', async () => {
+    const face: VariationGroup = {
+      id: 9,
+      kind: 'expression',
+      name: '',
+      mode: 'sequential',
+      fixedId: null,
+      items: [
+        { id: 91, label: '웃음', prompt: 'smile', weight: 1 },
+        { id: 92, label: '울음', prompt: 'crying', weight: 1 },
+        { id: 93, label: '화남', prompt: 'angry', weight: 1 }
+      ]
+    }
+    cast([{ ...seqSlot(), mode: 'fixed', charId: 1, candidates: [] }], { scope: 'image' }, [char(1, 'A', [face])])
+    expect(await press(1)).toEqual(['char A, smile'])
+    fail = () => new (NaiHttpError as unknown as new (status: number, message: string) => Error)(402, 'Anlas 부족')
+    expect(await press(1)).toEqual(['char A, crying'])
+    fail = null
+    expect(await press(1)).toEqual(['char A, crying'])
+    expect(await press(1)).toEqual(['char A, angry'])
+    expect(await press(1)).toEqual(['char A, smile'])
+    // 그 그룹만 처음부터 (변형 그룹 카드의 "처음부터")
+    useCharacters.getState().resetCursors(['var:1:9'])
+    expect(await press(1)).toEqual(['char A, smile'])
+    expect(await press(1)).toEqual(['char A, crying'])
   }, 20000)
 
   it('batches queued behind a running one each take the next turn', async () => {
