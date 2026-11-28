@@ -3,7 +3,7 @@ import { Dices, FolderPlus, Pencil, Plus, Trash2 } from 'lucide-react'
 import { processWildcards } from '../nai/fragments'
 import { cx } from '../lib/util'
 import { fragmentPath, fragmentSource, useFragments, type Fragment } from '../stores/fragments'
-import { mergePromptParts, usePrompt } from '../stores/prompt'
+import { appendTagToField, mergePromptParts, usePrompt } from '../stores/prompt'
 import { Button, Empty, IconButton, Select, Sheet, TextArea, TextInput } from './ui'
 
 type Target = 'base' | 'additional' | 'detail' | 'negative'
@@ -101,8 +101,7 @@ export function FragmentSheet(props: { onClose: () => void }): ReactNode {
     )
   const insert = (f: Fragment): void => {
     const tag = `<${fragmentPath(f, s.folders)}>`
-    const cur = p[target].trim().replace(/,\s*$/, '')
-    p.set({ [target]: cur ? `${cur}, ${tag}` : tag })
+    p.set({ [target]: appendTagToField(p[target], tag) })
     setInserted(tag)
   }
 

@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from 'react'
 import { Copy, Plus, Trash2 } from 'lucide-react'
 import { REF_TYPES } from '../nai/constants'
-import { modelCapabilities } from '../nai/models'
+import { modelCapabilities, sentModelFor } from '../nai/models'
 import { effectiveSameOutfit, referenceBlockReason, referenceCaption, referencesForModel } from '../nai/reference'
 import { pickImageFiles } from '../lib/image'
 import { cx } from '../lib/util'
@@ -158,6 +158,9 @@ export function CharRefSheet(props: { onClose: () => void }): ReactNode {
   const [busy, error, add] = useAdder(addCharRefs)
   const blocked = referenceBlockReason(model, inpaint)
   const sent = referencesForModel(charRefs, model, inpaint)
+  // 실제로 보낼 모델의 규칙 — V5 Curated 인페인트는 V4.5 인페인트 모델이라 V4.5 방식으로 보낸다
+  const sentCaps = modelCapabilities(sentModelFor(model, inpaint))
+  const asV45 = caps.outfitReference && !sentCaps.outfitReference
   const anyOn = charRefs.some((r) => r.enabled)
   return (
     <Sheet
@@ -189,16 +192,18 @@ export function CharRefSheet(props: { onClose: () => void }): ReactNode {
         </p>
       )}
       <p className="mb-2 text-xs text-dim">
-        {caps.outfitReference
-          ? 'V5: 캐릭터·스타일·의상을 자유롭게 섞을 수 있습니다. 강도는 5까지 올릴 수 있고, 스타일이 잘 안 묻으면 강도를 먼저 올려 보세요.'
-          : 'V4.5: 캐릭터·스타일 레퍼런스. 의상 레퍼런스와 1을 넘는 강도는 V5 Full·Curated에서 쓸 수 있습니다.'}
+        {asV45
+          ? 'V5 Curated 인페인트는 V4.5 인페인트 모델로 그려서 레퍼런스도 V4.5 방식으로 보냅니다 — 강도는 1까지, 의상 레퍼런스와 같은 의상 선호는 빼고, 충실도를 씁니다.'
+          : caps.outfitReference
+            ? 'V5: 캐릭터·스타일·의상을 자유롭게 섞을 수 있습니다. 강도는 5까지 올릴 수 있고, 스타일이 잘 안 묻으면 강도를 먼저 올려 보세요.'
+            : 'V4.5: 캐릭터·스타일 레퍼런스. 의상 레퍼런스와 1을 넘는 강도는 V5 Full·Curated에서 쓸 수 있습니다.'}
       </p>
       {error && <p className="mb-2 text-xs text-danger">{error}</p>}
       {charRefs.length === 0 && <Empty>추가된 레퍼런스가 없습니다</Empty>}
       <ul className="flex flex-col gap-2">
         {charRefs.map((r) => {
           const sameOutfit = effectiveSameOutfit(r.type, r.sameOutfit)
-          const unsent = r.enabled && !blocked && referenceCaption(r.type, r.sameOutfit, caps) === null
+          const unsent = r.enabled && !blocked && referenceCaption(r.type, r.sameOutfit, sentCaps) === null
           return (
             <li key={r.id} className={cx('rounded-lg border bg-field p-2.5', r.enabled ? 'border-line' : 'border-line opacity-70')}>
               <div className="flex items-center gap-2">
@@ -231,7 +236,7 @@ export function CharRefSheet(props: { onClose: () => void }): ReactNode {
               {unsent && (
                 <p className="mt-1.5 text-xs text-danger">의상 레퍼런스는 V5 전용이라 이 모델에는 보내지 않습니다.</p>
               )}
-              {caps.outfitReference && sameOutfit !== undefined && (
+              {sentCaps.outfitReference && sameOutfit !== undefined && (
                 <Row label="같은 의상 선호" hint="켜면 레퍼런스 캐릭터의 옷차림을 더 가깝게 따릅니다">
                   <Toggle
                     label={`${r.name} 같은 의상 선호`}
@@ -245,7 +250,7 @@ export function CharRefSheet(props: { onClose: () => void }): ReactNode {
                 max={caps.referenceStrengthMax}
                 onChange={(strength) => patchCharRef(r.id, { strength })}
               />
-              {caps.referenceFidelity && (
+              {sentCaps.referenceFidelity && (
                 <SliderRow
                   label="충실도 (Fidelity)"
                   value={r.fidelity}

@@ -5,10 +5,13 @@
  *
  * - V4.5: 캐릭터 / 스타일 / 캐릭터+스타일, Strength 0~1 + Fidelity, 검정 여백 캔버스
  * - V5 Full·Curated: + 의상(costume), 캐릭터 계열에 "같은 의상 선호", Strength 0~5, Fidelity 없음,
- *   이미지는 종횡비가 가장 가까운 칸에 맞춰 가운데를 잘라 보냄. 인페인트와는 함께 못 쓴다
+ *   이미지는 종횡비가 가장 가까운 칸에 맞춰 가운데를 잘라 보냄. V5 Full 인페인트와는 함께 못 쓴다
  * - V4, V5 Medium: 지원하지 않음
+ *
+ * 규칙은 실제로 요청할 모델 기준이다 (NAIS3 1.0.33 referenceModel과 같음) — V5 Curated 인페인트는
+ * V4.5 Curated 인페인트 모델로 가므로 레퍼런스도 V4.5 규칙(강도 1까지, Fidelity, 의상 제외, 검정 여백)으로 보낸다
  */
-import { isMediumEffortModel, modelCapabilities, type NaiModelCapabilities } from './models'
+import { isMediumEffortModel, modelCapabilities, sentModelFor, type NaiModelCapabilities } from './models'
 
 export type ReferenceType = 'character' | 'style' | 'character&style' | 'costume'
 
@@ -36,26 +39,27 @@ export function clampReferenceStrength(strength: number, caps: Pick<NaiModelCapa
   return Math.min(Math.max(strength, 0), caps.referenceStrengthMax)
 }
 
-/** 레퍼런스를 못 쓰는 이유 (쓸 수 있으면 null) */
+/** 레퍼런스를 못 쓰는 이유 (쓸 수 있으면 null). model은 화면의 모델이어도 된다 — 인페인트면 보낼 모델로 바꿔 본다 */
 export function referenceBlockReason(model: string, inpaint = false): string | null {
-  const caps = modelCapabilities(model)
+  const sent = sentModelFor(model, inpaint)
+  const caps = modelCapabilities(sent)
   if (!caps.characterReferences) {
-    return isMediumEffortModel(model)
+    return isMediumEffortModel(sent)
       ? 'V5 Medium에서는 레퍼런스를 쓸 수 없습니다 (V5 Full로 바꾸세요)'
       : '이 모델은 레퍼런스를 지원하지 않습니다 (V4.5 또는 V5 Full·Curated)'
   }
-  if (inpaint && !caps.referenceWithInpaint) return 'V5 인페인트에는 아직 레퍼런스가 적용되지 않습니다'
+  if (inpaint && !caps.referenceWithInpaint) return 'V5 Full 인페인트에는 아직 레퍼런스가 적용되지 않습니다'
   return null
 }
 
-/** 이 모델·요청으로 실제 보낼 레퍼런스만 고른다 (생성·비용 계산·배지 표시 공용) */
+/** 이 모델·요청으로 실제 보낼 레퍼런스만 고른다 (생성·비용 계산·배지 표시 공용). 규칙은 보낼 모델 기준 */
 export function referencesForModel<T extends { enabled: boolean; type: ReferenceType; sameOutfit?: boolean }>(
   refs: readonly T[],
   model: string,
   inpaint = false
 ): T[] {
   if (referenceBlockReason(model, inpaint)) return []
-  const caps = modelCapabilities(model)
+  const caps = modelCapabilities(sentModelFor(model, inpaint))
   return refs.filter((r) => r.enabled && referenceCaption(r.type, r.sameOutfit, caps) !== null)
 }
 

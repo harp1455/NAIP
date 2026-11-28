@@ -31,6 +31,7 @@ import { SettingsPane } from './components/SettingsPane'
 import { SourceSheet } from './components/SourceSheet'
 import { V5Gauge } from './components/V5Gauge'
 import { Toast } from './components/Toast'
+import { TokenLimitDialog } from './components/SendPreviewSheet'
 import { FolderKanban } from 'lucide-react' // ── Phase 5
 import { ProjectPane } from './components/project/ProjectPane' // ── Phase 5
 import { StorageScreens } from './components/StorageScreens'
@@ -275,6 +276,7 @@ export default function App(): ReactNode {
       {saving && <SaveSheet />}
       <StorageScreens />
       <Toast />
+      <TokenLimitDialog />
     </div>
   )
 }

@@ -14,11 +14,22 @@ export interface StreamHandlers {
   signal?: AbortSignal
 }
 
-/** 스트림 응답을 받기 시작한 뒤에 끊긴 경우 — 서버가 이미 생성했을 수 있어 자동 재시도하지 않는다 */
+/**
+ * 응답을 받기 시작한 뒤에 실패한 경우 — 서버가 이미 생성했을(과금했을) 수 있어 자동 재시도하지 않는다.
+ * 스트림이 끊김·스트림 안의 서버 오류·읽을 수 없는 메시지, zip 응답을 내려받다 끊김이 모두 이것이다
+ */
 export class StreamInterruptedError extends Error {
   constructor(message: string) {
     super(message)
     this.name = 'StreamInterruptedError'
+  }
+}
+
+/** 생성 중에 서버가 스트림으로 보낸 오류 이벤트 ({error} / {message}) — 역시 다시 요청하지 않는다 */
+export class StreamServerError extends StreamInterruptedError {
+  constructor(message: string) {
+    super(message)
+    this.name = 'StreamServerError'
   }
 }
 
@@ -71,14 +82,28 @@ export async function readImageStream(
           // decode 결과의 image는 버퍼를 가리킬 수 있으므로 메시지를 떼어 복사해 둔다
           const message = buf.slice(start + 4, start + 4 + length)
           start += 4 + length
-          const decoded = msgpackDecode(message) as Record<string, unknown>
+          let raw: unknown
+          try {
+            raw = msgpackDecode(message)
+          } catch (e) {
+            throw new StreamInterruptedError(`스트림 메시지를 읽지 못했습니다 (${(e as Error).message})`)
+          }
+          // 객체가 아닌 메시지는 알 수 없는 이벤트로 보고 건너뛴다 (예전과 같이)
+          if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue
+          const decoded = raw as Record<string, unknown>
           const eventType = decoded.event_type ?? decoded.event
           if (decoded.error || (decoded.message && eventType !== 'intermediate' && eventType !== 'final')) {
-            throw new Error(`NovelAI 스트림 오류: ${String(decoded.error ?? decoded.message)}`)
+            // 본문이 온 뒤의 오류는 생성이 시작된 뒤다 — 재시도하면 같은 장이 두 번 과금될 수 있다
+            throw new StreamServerError(`NovelAI 스트림 오류: ${String(decoded.error ?? decoded.message).slice(0, 300)}`)
           }
           const image = decoded.image instanceof Uint8Array ? decoded.image : undefined
           if (eventType === 'intermediate' && typeof decoded.step_ix === 'number') {
-            handlers.onProgress?.(decoded.step_ix, image)
+            // 미리보기를 그리다 난 오류로 생성 전체를 실패(→ 재시도)시키지 않는다
+            try {
+              handlers.onProgress?.(decoded.step_ix, image)
+            } catch {
+              // 미리보기만 건너뛴다
+            }
           } else if (eventType === 'final' && image) {
             finalImage = image
           }

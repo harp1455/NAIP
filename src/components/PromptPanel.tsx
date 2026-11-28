@@ -1,5 +1,5 @@
-import { useMemo, type ReactNode } from 'react'
-import { ChevronDown, FileSearch, Image as ImageIcon, Layers, Puzzle, ScanFace, Users, Wand2 } from 'lucide-react'
+import { useMemo, useState, type ReactNode } from 'react'
+import { ChevronDown, FileSearch, Image as ImageIcon, Layers, Puzzle, ScanFace, ScanText, Users, Wand2 } from 'lucide-react'
 import { modelCapabilities, promptTokenLimit, isMediumEffortModel, MEDIUM_EFFORT_FIXED } from '../nai/models'
 import { mergeQualityTags, mergeUcPresetForModel, removeComments } from '../nai/presets'
 import { fromMetadata } from '../lib/apply'
@@ -17,6 +17,7 @@ import { hasUnsavedPrompt, mergePromptParts, usePrompt } from '../stores/prompt'
 import { useRefs } from '../stores/refs'
 import { useSource } from '../stores/source'
 import { ResolutionSelect } from './ResolutionSelect'
+import { SendPreviewSheet } from './SendPreviewSheet'
 import { Section, Stepper, TextArea } from './ui'
 
 export type SheetName = 'characters' | 'source' | 'vibes' | 'refs' | 'params' | 'presets' | 'fragments'
@@ -102,6 +103,7 @@ export function PromptPanel(props: { open: (s: SheetName) => void }): ReactNode 
 
   const preset = p.presets.find((x) => x.id === p.activePresetId)
   const edited = !!preset && hasUnsavedPrompt(p)
+  const [sendOpen, setSendOpen] = useState(false)
   return (
     <div className="flex flex-col gap-1 p-3">
       <button
@@ -118,7 +120,21 @@ export function PromptPanel(props: { open: (s: SheetName) => void }): ReactNode 
       <Section
         title="프롬프트"
         persistKey="prompt"
-        right={<TokenBadge count={posCount} limit={limit} />}
+        right={
+          <>
+            <button
+              type="button"
+              aria-label="보낼 문장 보기"
+              title="보낼 문장 보기"
+              onClick={() => setSendOpen(true)}
+              className="flex h-8 items-center gap-1 rounded-md px-1.5 text-dim active:bg-raised"
+            >
+              <ScanText size={14} />
+              보낼 문장
+            </button>
+            <TokenBadge count={posCount} limit={limit} />
+          </>
+        }
       >
         <div className="flex flex-col gap-1 pl-0.5">
           <Section title="고정" persistKey="prompt.base">
@@ -236,6 +252,7 @@ export function PromptPanel(props: { open: (s: SheetName) => void }): ReactNode 
           />
         </div>
       </div>
+      {sendOpen && <SendPreviewSheet onClose={() => setSendOpen(false)} />}
     </div>
   )
 }

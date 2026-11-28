@@ -4,6 +4,7 @@
  * 진행(시작·완료·실패·되돌림)은 stores/generation.ts가 queue.ts 갈고리로 알린다.
  */
 import { referencesForModel } from '../nai/reference'
+import { isOpusUsageDepleted } from '../nai/subscription'
 import { useCharacters } from '../stores/characters'
 import { fragmentLibrary, fragmentSourceFrom } from '../stores/fragments'
 import { useGeneration } from '../stores/generation'
@@ -86,7 +87,8 @@ export function estimateContext(project: Project): EstimateContext {
   const model = project.params.model
   return {
     isOpus: sub?.tier === 'opus',
-    ...(sub?.usage ? { opusUsageExhausted: sub.usage.isNegative } : {}),
+    // 0%여도 소진 (부스트가 남았으면 아님) — 상단 비용 칩과 같은 판정
+    ...(sub?.usage ? { opusUsageExhausted: isOpusUsageDepleted(sub.usage) } : {}),
     secondsPerImage: secondsPerImageFrom(useGeneration.getState().lastBatch),
     references: refs.charRefs.map((r) => ({ id: r.id, type: r.type, ...(r.sameOutfit !== undefined ? { sameOutfit: r.sameOutfit } : {}) })),
     unencodedVibeIds: refs.vibes.filter((v) => !v.encodings[vibeKey(model, v.infoExtracted)]).map((v) => v.id)

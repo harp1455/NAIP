@@ -1,4 +1,4 @@
-import type { GenerationRequest } from './types'
+import type { CharacterPromptInput, GenerationRequest } from './types'
 
 /**
  * NAI 웹과 바이트 단위로 동일한 payload를 만드는 것이 이 모듈의 존재 이유다 (P1).
@@ -160,6 +160,23 @@ export function localPromptMetadata(
   }
 }
 
+/**
+ * 실제로 보낼 캐릭터 프롬프트 (순서대로) — 주석(#) 줄을 빼고, 켜져 있고 내용이 있는 것만 모델 한도까지.
+ * Medium effort는 캐릭터 UC를 비운다. payload와 "보낼 문장 보기"(이름 표시)가 같이 쓴다
+ */
+export function sentCharacters(req: GenerationRequest): CharacterPromptInput[] {
+  const medium = isMediumEffortModel(req.model)
+  // 캐릭터 프롬프트도 주석(#) 제거 — 기본/네거만 걸러지고 캐릭터 칸은 그대로 전송되던 버그 수정
+  return req.characterPrompts
+    .map((c) => ({
+      ...c,
+      prompt: removeComments(c.prompt),
+      negativePrompt: medium ? '' : removeComments(c.negativePrompt)
+    }))
+    .filter((c) => c.enabled && c.prompt.trim())
+    .slice(0, modelCapabilities(req.model).maxCharacters)
+}
+
 export function buildGenerateImagePayload(
   req: GenerationRequest,
   opts: BuildOptions = {}
@@ -192,15 +209,7 @@ export function buildGenerateImagePayload(
     ? mergeUcPresetForModel(removeComments(req.negativePrompt), req.ucPreset, req.model, userPrompt)
     : mergeUcPreset(removeComments(req.negativePrompt), req.ucPreset)
 
-  // 캐릭터 프롬프트도 주석(#) 제거 — 기본/네거만 걸러지고 캐릭터 칸은 그대로 전송되던 버그 수정
-  const activeChars = req.characterPrompts
-    .map((c) => ({
-      ...c,
-      prompt: removeComments(c.prompt),
-      negativePrompt: removeComments(c.negativePrompt)
-    }))
-    .filter((c) => c.enabled && c.prompt.trim())
-    .slice(0, capabilities.maxCharacters)
+  const activeChars = sentCharacters(req)
   const useCoords = req.useCoords && activeChars.length >= 2
   // Auto Text must use the same effective positioning mode as the payload centers.
   const prompt = v5 ? applyAutoText(promptWithQuality, activeChars, useCoords) : promptWithQuality
@@ -308,7 +317,10 @@ export function buildGenerateImagePayload(
         center: center(c),
         enabled: true
       })),
-      ...(capabilities.characterReferences && opts.characterReferences?.length
+      // NAIS3 referencesSentFor(req.model, hasMask)와 같이 — 보낼 모델이 인페인트와 함께 받지 못하면(V5 Full) 싣지 않는다
+      ...(capabilities.characterReferences &&
+      (!opts.i2i?.maskBase64 || capabilities.referenceWithInpaint) &&
+      opts.characterReferences?.length
         ? {
             director_reference_descriptions: opts.characterReferences.map((r) => ({
               caption: { base_caption: r.referenceType, char_captions: [] },

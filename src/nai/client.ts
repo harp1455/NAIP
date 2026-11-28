@@ -1,7 +1,7 @@
 import JSZip from 'jszip'
 import { ENDPOINTS } from './endpoints'
 import { buildGenerateImagePayload, type BuildOptions } from './payload'
-import { readImageStream } from './stream'
+import { readImageStream, StreamInterruptedError } from './stream'
 import { parseSubscriptionResponse, type NaiSubscriptionResponse } from './subscription'
 import type { GenerationRequest, SubscriptionInfo } from './types'
 
@@ -80,12 +80,24 @@ export async function generateImage(
   if (!res.ok) await fail('생성 실패', res)
   // 여기까지가 "올려 보내기 + 서버가 그리는 시간", 이후가 결과 내려받기
   const t1 = performance.now()
-  const buffer = await res.arrayBuffer()
+  // 200 응답이 왔으면 서버는 이미 그렸다(과금했다) — 내려받기·압축 풀기가 실패해도 다시 요청하지 않게 한다
+  const afterCharge = (what: string, e: unknown): unknown =>
+    signal?.aborted || (e instanceof DOMException && e.name === 'AbortError')
+      ? e
+      : new StreamInterruptedError(`${what} (${e instanceof Error ? e.message : String(e)})`)
+  const buffer = await res.arrayBuffer().catch((e: unknown) => {
+    throw afterCharge('결과를 내려받다 끊겼습니다', e)
+  })
   const t2 = performance.now()
-  const zip = await JSZip.loadAsync(buffer)
-  const entryName = Object.keys(zip.files)[0]
-  if (!entryName) throw new Error('응답 zip에 이미지가 없습니다')
-  const bytes = await zip.file(entryName)!.async('uint8array')
+  let bytes: Uint8Array
+  try {
+    const zip = await JSZip.loadAsync(buffer)
+    const entryName = Object.keys(zip.files)[0]
+    if (!entryName) throw new Error('응답 zip에 이미지가 없습니다')
+    bytes = await zip.file(entryName)!.async('uint8array')
+  } catch (e) {
+    throw afterCharge('결과 zip을 읽지 못했습니다', e)
+  }
   const type = (buildOpts.imageFormat ?? 'png') === 'webp' ? 'image/webp' : 'image/png'
   return {
     image: new Blob([bytes as BlobPart], { type }),
@@ -121,7 +133,8 @@ export async function generateImageStream(
     signal
   })
   if (!res.ok) await fail('생성 실패', res)
-  if (!res.body) throw new Error('스트리밍 응답이 없습니다')
+  // 200이 온 뒤라 생성이 시작됐을 수 있다 — 다시 요청하지 않는 오류로
+  if (!res.body) throw new StreamInterruptedError('스트리밍 응답 본문이 없습니다')
   const t1 = performance.now()
   let received = 0
   // 받은 바이트 수를 세기 위해 한 번 거친다 (속도 보고용)

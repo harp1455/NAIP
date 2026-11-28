@@ -47,3 +47,11 @@ export function parseSubscriptionResponse(
     ...(!active && (data.tier ?? 0) > 0 ? { expired: true } : {})
   }
 }
+
+/**
+ * V5 게이지를 더 쓸 수 없는지 (NAIS3 isOpusUsageDepleted와 같음) — 기본 게이지를 다 쓰면 부스트(Extra Usage)를
+ * 이어서 쓰므로 둘 다 바닥나야 소진이다. 소진이면 V5 생성은 Anlas로 차감된다 (비용 표시·예상이 같이 쓴다)
+ */
+export function isOpusUsageDepleted(usage: OpusUsageStatus): boolean {
+  return usage.isNegative || Math.max(0, usage.percent) + Math.max(0, usage.purchasedPercent ?? 0) <= 0
+}

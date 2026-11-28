@@ -129,7 +129,27 @@ export function modelCapabilities(model: string): NaiModelCapabilities {
  * (V5 Curated 인페인트는 V4.5 Curated 인페인트 모델로 가서 실리지 않는다)
  */
 export function sendsTransparentBackground(model: string, inpaint = false): boolean {
-  return modelCapabilities(inpaint ? inpaintingModelFor(model) : model).transparency
+  return modelCapabilities(sentModelFor(model, inpaint)).transparency
+}
+
+/**
+ * 실제로 요청할 모델 — 인페인트면 그 모델의 인페인트 버전 (V5 Curated 인페인트는 V4.5 Curated 인페인트 모델).
+ * 레퍼런스 규칙·캐릭터 위치·비용은 화면에서 고른 모델이 아니라 이것을 따른다
+ */
+export function sentModelFor(model: string, inpaint = false): string {
+  return inpaint ? inpaintingModelFor(model) : model
+}
+
+/**
+ * 화면이 이 모델에서 감추는 설정은 기본값으로 보낸다. V5 화면은 Variety+·노이즈 스케줄을 보여 주지 않는데,
+ * V5 Curated 인페인트는 V4.5 인페인트 모델로 가서 감춰진 예전 값(V4.5에서 켠 Variety+ 등)이 실리던 것을 막는다
+ */
+export function hiddenParamsFor(screenModel: string): { variety?: false; noiseSchedule?: 'karras' } {
+  const caps = modelCapabilities(screenModel)
+  return {
+    ...(caps.variety ? {} : { variety: false as const }),
+    ...(caps.noiseScheduleSelection ? {} : { noiseSchedule: 'karras' as const })
+  }
 }
 
 export function canEnableAnotherCharacter(model: string, enabledCount: number): boolean {

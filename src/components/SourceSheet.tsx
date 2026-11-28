@@ -1,7 +1,8 @@
 import { useState, type ReactNode } from 'react'
 import { ImagePlus, Paintbrush, Trash2 } from 'lucide-react'
 import { pickImageFiles, pngDataUrl } from '../lib/image'
-import { modelCapabilities } from '../nai/models'
+import { isV5Model, sentModelFor } from '../nai/models'
+import { referenceBlockReason } from '../nai/reference'
 import { usePrompt } from '../stores/prompt'
 import { useRefs } from '../stores/refs'
 import { useSource } from '../stores/source'
@@ -16,10 +17,13 @@ export function SourceSheet(props: { onClose: () => void }): ReactNode {
   const { width, height } = usePrompt((p) => p.params)
   const [editing, setEditing] = useState(false)
   const model = usePrompt((p) => p.params.model)
-  // V5는 인페인트에 레퍼런스를 함께 보낼 수 없다 — 켜 둔 레퍼런스가 있으면 미리 알린다
-  const refNote =
-    !modelCapabilities(model).referenceWithInpaint && useRefs.getState().charRefs.some((r) => r.enabled)
-      ? ' V5 인페인트에는 켜 둔 레퍼런스가 적용되지 않습니다.'
+  // 인페인트는 보낼 모델(인페인트 모델) 기준 — V5 Full은 레퍼런스를 함께 못 보내고, V5 Curated는 V4.5 인페인트 모델로 간다
+  const refsOn = useRefs.getState().charRefs.some((r) => r.enabled)
+  const toV45 = isV5Model(model) && !isV5Model(sentModelFor(model, true))
+  const refNote = toV45
+    ? ` V5 Curated는 V4.5 Curated 인페인트 모델로 요청됩니다.${refsOn ? ' 켜 둔 레퍼런스도 V4.5 방식(강도 1까지, 의상 제외)으로 보냅니다.' : ''}`
+    : refsOn && referenceBlockReason(model, true) && !referenceBlockReason(model)
+      ? ' V5 Full 인페인트에는 켜 둔 레퍼런스가 적용되지 않습니다.'
       : ''
   const [error, setError] = useState<string | null>(null)
   const origin = useHistory((h) => (s.originId !== null ? h.items.find((m) => m.id === s.originId) : undefined))
