@@ -9,23 +9,78 @@ import { forgetAllProjectImages, projectKeptImageIds, useProjects } from '../pro
 
 /** 한 번에 읽는 장수 (최신순 커서 페이지) */
 const PAGE = 90
+/**
+ * 결과 탭의 최근 목록을 이보다 길게 두지 않는다 — 밤새 생성해도 메모리가 계속 늘지 않게.
+ * 넘으면 앞쪽(최신)만 남기고, 더 넘겨 보면 다시 읽는다
+ */
+export const RECENT_MAX = 300
 /** 필터·검색이 바뀔 때마다 늘린다 — 늦게 끝난 이전 조회 결과를 버리는 데 쓴다 */
 let generation = 0
 let loadingMore: Promise<void> | null = null
+/** 최근 목록을 새로 읽거나 줄일 때마다 늘린다 */
+let recentGeneration = 0
+let loadingRecent: Promise<void> | null = null
+
+/**
+ * 메타데이터 고치기(즐겨찾기·저장 표시)는 하나씩 한다 — DB에서 읽어 고쳐 쓰는 사이에 다른 고치기가 끼어들면
+ * 한쪽이 다른 쪽의 표시를 덮어 지운다 (예: 저장하는 중에 누른 즐겨찾기)
+ */
+let writing: Promise<unknown> = Promise.resolve()
+function exclusive<T>(fn: () => Promise<T>): Promise<T> {
+  const run = writing.then(fn, fn)
+  writing = run.catch(() => {})
+  return run
+}
+
+/** 뷰어가 넘겨 보는 목록 — 히스토리 탭(필터 적용)에서 열었는지, 결과 탭(최근 목록)에서 열었는지 */
+export type ViewSource = 'history' | 'recent'
+
+type Lists = { items: HistoryMeta[]; recent: HistoryMeta[] }
+
+/** 두 목록에 들어 있는 같은 그림의 사본을 함께 고친다 (없는 목록은 그대로 둔다) */
+function patchLists(s: Lists, ids: ReadonlySet<number>, fn: (m: HistoryMeta) => HistoryMeta): Lists {
+  const map = (list: HistoryMeta[]): HistoryMeta[] =>
+    list.some((m) => ids.has(m.id)) ? list.map((m) => (ids.has(m.id) ? fn(m) : m)) : list
+  return { items: map(s.items), recent: map(s.recent) }
+}
+
+function withFav(m: HistoryMeta, on: boolean): HistoryMeta {
+  const next = { ...m }
+  if (on) next.fav = 1
+  else delete next.fav
+  return next
+}
+
+function withSaved(m: HistoryMeta, path: string): HistoryMeta {
+  const next = { ...m, saved: path }
+  delete next.unsaved
+  return next
+}
 
 interface HistoryState {
+  /** 히스토리 탭 목록 (필터·검색 적용, 최신순으로 조금씩 읽는다) */
   items: HistoryMeta[]
   total: number
   loaded: boolean
   hasMore: boolean
+  /** 결과 탭 목록 — 히스토리 필터와 상관없이 최신순 (방금 만든 그림이 늘 맨 앞) */
+  recent: HistoryMeta[]
+  recentHasMore: boolean
+  loadMoreRecent: () => Promise<void>
   /** 뷰어에 열린 이미지 id */
   viewing: number | null
+  /** 뷰어가 넘겨 볼 목록 */
+  viewFrom: ViewSource
   /** null = 전체 */
   filter: HistoryFilter
   /** 필터·검색 중이면 맞는 장수 */
   matchCount: number | null
   setFilter: (filter: HistoryFilter) => Promise<void>
+  /** 지금 필터(없으면 전체)에 맞는 id 전부 (최신순) — 읽어 둔 페이지 밖의 것도 */
+  matchingIds: () => Promise<number[]>
   toggleFav: (id: number) => Promise<void>
+  /** 여러 장을 즐겨찾기에 넣거나 뺀다. 실제로 바뀐 장의 id를 돌려준다 (되돌리기용) */
+  setFav: (ids: number[], on: boolean) => Promise<number[]>
   /** 갤러리에 저장했음을 기록 (path는 Pictures/NAIP 아래 경로) */
   markSaved: (id: number, path: string) => Promise<void>
   init: () => Promise<void>
@@ -33,7 +88,8 @@ interface HistoryState {
   add: (meta: HistoryMeta, blob: Blob) => Promise<void>
   remove: (ids: number[]) => Promise<void>
   clear: () => Promise<void>
-  view: (id: number | null) => void
+  /** from을 주지 않으면 지금 넘겨 보는 목록을 그대로 쓴다 */
+  view: (id: number | null, from?: ViewSource) => void
   /** 썸네일 파일이 없거나 깨졌을 때 원본으로 다시 만든다 (한 장에 한 번만) */
   repairThumb: (id: number) => Promise<void>
 }
@@ -70,7 +126,10 @@ export const useHistory = create<HistoryState>()((set, get) => ({
   total: 0,
   loaded: false,
   hasMore: false,
+  recent: [],
+  recentHasMore: false,
   viewing: null,
+  viewFrom: 'history',
   filter: null,
   matchCount: null,
   setFilter: async (filter) => {
@@ -86,46 +145,73 @@ export const useHistory = create<HistoryState>()((set, get) => ({
     if (gen !== generation) return
     set({ filter, items, matchCount: count, hasMore: items.length === PAGE, ...(total !== null ? { total } : {}) })
   },
-  toggleFav: async (id) => {
-    const meta = get().items.find((m) => m.id === id)
-    if (!meta) return
-    const next = { ...meta }
-    if (meta.fav) delete next.fav
-    else next.fav = 1
-    await (await getStorage()).history.put(next)
-    set((s) => ({ items: s.items.map((m) => (m.id === id ? next : m)) }))
-  },
-  markSaved: async (id, path) => {
-    const { history } = await getStorage()
-    // 목록에 없는(필터·페이지 밖) 이미지도 기록되도록 DB에서 읽는다
-    const meta = get().items.find((m) => m.id === id) ?? (await history.get(id))
-    if (!meta) return
-    const next = { ...meta, saved: path }
-    delete next.unsaved
-    await history.put(next)
-    const f = get().filter
-    if (f && 'unsaved' in f) {
-      // 미저장만 보는 중이면 저장한 그림은 목록에서 빠진다. 크게 보고 있었다면 다음 그림으로 넘어간다
+  matchingIds: async () => (await getStorage()).history.ids(filterToQuery(get().filter)),
+  // 화면의 사본이 아니라 DB의 것을 고친다 — 사본에는 없는 표시(프로젝트 분류 등)를 지우지 않게,
+  // 목록 밖(필터·페이지 밖)의 그림도 기록되게
+  toggleFav: (id) =>
+    exclusive(async () => {
+      const { history } = await getStorage()
+      const meta = await history.get(id)
+      if (!meta) return
+      const on = !meta.fav
+      await history.put(withFav(meta, on))
+      set((s) => patchLists(s, new Set([id]), (m) => withFav(m, on)))
+    }),
+  setFav: (ids, on) =>
+    exclusive(async () => {
+      const { history } = await getStorage()
+      const changed: number[] = []
+      // 수천 장이어도 한꺼번에 읽지 않는다
+      for (let i = 0; i < ids.length; i += 200) {
+        const metas = await history.getMany(ids.slice(i, i + 200))
+        const next = metas.filter((m) => !!m.fav !== on).map((m) => withFav(m, on))
+        await history.putMany(next)
+        for (const m of next) changed.push(m.id)
+      }
+      if (changed.length) set((s) => patchLists(s, new Set(changed), (m) => withFav(m, on)))
+      return changed
+    }),
+  markSaved: (id, path) =>
+    exclusive(async () => {
+      const { history } = await getStorage()
+      const meta = await history.get(id)
+      if (!meta) return
+      await history.put(withSaved(meta, path))
+      const f = get().filter
       set((s) => {
+        const lists = patchLists(s, new Set([id]), (m) => withSaved(m, path))
+        if (!(f && 'unsaved' in f)) return lists
+        // 미저장만 보는 중이면 저장한 그림은 히스토리 목록에서 빠진다. 그 목록에서 크게 보고 있었다면 다음 그림으로 넘어간다
+        // (결과 탭의 최근 목록에는 그대로 남는다)
         const i = s.items.findIndex((m) => m.id === id)
-        if (i < 0) return {}
+        if (i < 0) return lists
         const rest = s.items.filter((m) => m.id !== id)
         return {
+          ...lists,
           items: rest,
           matchCount: s.matchCount !== null ? Math.max(0, s.matchCount - 1) : null,
-          viewing: s.viewing === id ? (rest[Math.min(i, rest.length - 1)]?.id ?? null) : s.viewing
+          viewing:
+            s.viewing === id && s.viewFrom === 'history' ? (rest[Math.min(i, rest.length - 1)]?.id ?? null) : s.viewing
         }
       })
-      return
-    }
-    set((s) => ({ items: s.items.map((m) => (m.id === id ? next : m)) }))
-  },
+    }),
   init: async () => {
     const gen = ++generation
+    ++recentGeneration
     const { history } = await getStorage()
     const [items, total] = await Promise.all([history.list({}, PAGE), history.count({})])
     if (gen !== generation) return
-    set({ items, total, loaded: true, hasMore: items.length < total, filter: null, matchCount: null })
+    // 처음에는 필터가 없으니 두 목록이 같은 첫 페이지로 시작한다
+    set({
+      items,
+      total,
+      loaded: true,
+      hasMore: items.length < total,
+      recent: items,
+      recentHasMore: items.length < total,
+      filter: null,
+      matchCount: null
+    })
   },
   loadMore: async () => {
     // 스크롤이 빨라 여러 번 불려도 한 번에 하나씩
@@ -144,6 +230,22 @@ export const useHistory = create<HistoryState>()((set, get) => ({
     })
     return loadingMore
   },
+  loadMoreRecent: async () => {
+    if (loadingRecent) return loadingRecent
+    const { recent, recentHasMore } = get()
+    const last = recent[recent.length - 1]
+    if (!recentHasMore || !last) return
+    const gen = recentGeneration
+    loadingRecent = (async () => {
+      const { history } = await getStorage()
+      const more = await history.list({}, PAGE, last.id)
+      if (gen !== recentGeneration) return
+      set((s) => ({ recent: [...s.recent, ...more], recentHasMore: more.length === PAGE }))
+    })().finally(() => {
+      loadingRecent = null
+    })
+    return loadingRecent
+  },
   add: async (meta, blob) => {
     meta = { ...meta, unsaved: 1 }
     fresh.set(meta.id, meta.project?.projectId ?? null)
@@ -157,11 +259,23 @@ export const useHistory = create<HistoryState>()((set, get) => ({
         'unsaved' in f ||
         ('sceneId' in f && f.sceneId === meta.sceneId) ||
         ('search' in f && matchesSearch(searchText(meta), searchTerms(f.search)))
-      set((s) => ({
-        items: matches ? [meta, ...s.items] : s.items,
-        total: s.total + 1,
-        matchCount: matches && s.matchCount !== null ? s.matchCount + 1 : s.matchCount
-      }))
+      set((s) => {
+        // 결과 탭 목록에는 필터와 상관없이 늘 넣는다. 너무 길어지면 앞쪽만 남긴다 (그 목록을 뷰어로 넘겨 보는 중이면 그대로)
+        let recent = [meta, ...s.recent]
+        let recentHasMore = s.recentHasMore
+        if (recent.length > RECENT_MAX && !(s.viewing !== null && s.viewFrom === 'recent')) {
+          recent = recent.slice(0, RECENT_MAX - PAGE)
+          recentHasMore = true
+          recentGeneration++ // 줄이기 전의 끝에서 이어 읽던 결과는 버린다
+        }
+        return {
+          items: matches ? [meta, ...s.items] : s.items,
+          recent,
+          recentHasMore,
+          total: s.total + 1,
+          matchCount: matches && s.matchCount !== null ? s.matchCount + 1 : s.matchCount
+        }
+      })
       // 보관 한도를 넘으면 즐겨찾기를 뺀 오래된 것부터 정리.
       // ── Phase 5: 프로젝트 그림(탈락 제외)·내보낸 그림은 자동으로 지우지 않는다 — 사용자가 직접 지울 때만
       const limit = useSettings.getState().historyLimit
@@ -191,6 +305,7 @@ export const useHistory = create<HistoryState>()((set, get) => ({
       const removed = s.items.filter((m) => gone.has(m.id)).length
       return {
         items: s.items.filter((m) => !gone.has(m.id)),
+        recent: s.recent.some((m) => gone.has(m.id)) ? s.recent.filter((m) => !gone.has(m.id)) : s.recent,
         total: Math.max(0, s.total - ids.length),
         matchCount: s.matchCount !== null ? Math.max(0, s.matchCount - removed) : null,
         viewing: s.viewing !== null && gone.has(s.viewing) ? null : s.viewing
@@ -204,13 +319,14 @@ export const useHistory = create<HistoryState>()((set, get) => ({
     await history.clear()
     if (moved.length) await forgetLegacy(moved).catch((e: unknown) => console.warn('이전 히스토리에서 지우지 못했습니다', e))
     forgetAllProjectImages() // ── Phase 5
-    set({ items: [], total: 0, hasMore: false, viewing: null, matchCount: get().filter ? 0 : null })
+    recentGeneration++
+    set({ items: [], recent: [], recentHasMore: false, total: 0, hasMore: false, viewing: null, matchCount: get().filter ? 0 : null })
   },
-  view: (id) => set({ viewing: id }),
+  view: (id, from) => set((s) => ({ viewing: id, viewFrom: from ?? s.viewFrom })),
   repairThumb: async (id) => {
     if (repaired.has(id)) return
     repaired.add(id)
-    const meta = get().items.find((m) => m.id === id)
+    const meta = get().items.find((m) => m.id === id) ?? get().recent.find((m) => m.id === id)
     if (!meta) return
     try {
       const { history, files } = await getStorage()
@@ -222,7 +338,7 @@ export const useHistory = create<HistoryState>()((set, get) => ({
       const url = await history.setThumb(meta.id, path)
       // 같은 주소면 웹뷰가 깨진 그림을 기억하고 있을 수 있어 덧붙인다
       const shown = url.startsWith('blob:') ? url : `${url}?v=${Date.now()}`
-      set((s) => ({ items: s.items.map((m) => (m.id === id ? { ...m, thumb: shown } : m)) }))
+      set((s) => patchLists(s, new Set([id]), (m) => ({ ...m, thumb: shown })))
     } catch {
       /* 원본도 없으면 그대로 둔다 */
     }

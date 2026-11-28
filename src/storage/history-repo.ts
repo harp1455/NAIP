@@ -155,6 +155,18 @@ export function insertStatements(meta: HistoryMeta, file: string | null, bytes: 
   ]
 }
 
+/** 메타데이터만 고치는 문장 (파일 경로·썸네일은 그대로). 지워진 장이면 아무것도 남기지 않는다 */
+function putStatements(meta: HistoryMeta): SqlStatement[] {
+  return [
+    { sql: `UPDATE images SET ${META_SET} WHERE id = ?`, params: [...metaColumns(meta), meta.id] },
+    {
+      // 행이 없으면(지우는 사이에 늦게 온 저장 표시 등) 검색 글만 남아 검색 장수가 부풀지 않게
+      sql: 'INSERT OR REPLACE INTO image_text (id, body) SELECT ?, ? WHERE EXISTS (SELECT 1 FROM images WHERE id = ?)',
+      params: [meta.id, searchText(meta), meta.id]
+    }
+  ]
+}
+
 /** 행 → HistoryMeta (thumb는 화면에 띄울 주소) */
 export function rowToMeta(row: ImageRow, thumbUrl: string): HistoryMeta {
   const extra = parseJson<Record<string, unknown>>(row.extra) ?? {}
@@ -269,14 +281,12 @@ export function createHistoryRepo(driver: SqlDriver, files: FileStore) {
 
     /** 메타데이터만 고친다 (즐겨찾기·저장 표시 등). 파일 경로·썸네일은 그대로. 지워진 장이면 아무것도 남기지 않는다 */
     async put(meta: HistoryMeta): Promise<void> {
-      await driver.batch([
-        { sql: `UPDATE images SET ${META_SET} WHERE id = ?`, params: [...metaColumns(meta), meta.id] },
-        {
-          // 행이 없으면(지우는 사이에 늦게 온 저장 표시 등) 검색 글만 남아 검색 장수가 부풀지 않게
-          sql: 'INSERT OR REPLACE INTO image_text (id, body) SELECT ?, ? WHERE EXISTS (SELECT 1 FROM images WHERE id = ?)',
-          params: [meta.id, searchText(meta), meta.id]
-        }
-      ])
+      await driver.batch(putStatements(meta))
+    },
+
+    /** 여러 장의 메타데이터를 고친다 (여러 장 즐겨찾기 등) — put과 같고, 100장씩 한 트랜잭션 */
+    async putMany(metas: HistoryMeta[]): Promise<void> {
+      for (const part of chunk(metas, 100)) await driver.batch(part.flatMap(putStatements))
     },
 
     async get(id: number): Promise<HistoryMeta | null> {

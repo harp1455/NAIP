@@ -21,8 +21,10 @@ import * as db from '../lib/db'
 import { checkerStyle, generatedTransparent, hasAlphaBackground } from '../lib/alpha'
 import { fromMetadata, fromSnapshot } from '../lib/apply'
 import { useBackClose } from '../lib/back'
+import { useLongPress } from '../lib/longpress'
 import { readImageSettings } from '../lib/metadata'
 import { fileNameFor } from '../lib/native'
+import { quickSaveOrOpen, useQuickSaveReady } from '../lib/save'
 import { copyImage, copyTextWithToast, describeImage, shareHistoryImages } from '../lib/share'
 import { cx } from '../lib/util'
 import { imageUrl, useHistory } from '../stores/history'
@@ -33,7 +35,6 @@ import { useRefs, type RefType } from '../stores/refs'
 import { Sheet } from './ui'
 import { ZoomImage } from './ZoomImage'
 import { usePrompt } from '../stores/prompt'
-import { useSaver } from '../stores/saver'
 import { useSource } from '../stores/source'
 
 function Action(props: {
@@ -42,14 +43,23 @@ function Action(props: {
   children: ReactNode
   danger?: boolean
   pressed?: boolean
+  /** 꾹 눌렀을 때 (주면 길게 누르기를 받는다) */
+  onLongPress?: () => void
+  /** 화면 읽기 프로그램용 이름 (기본은 label) */
+  ariaLabel?: string
+  disabled?: boolean
 }): ReactNode {
+  const press = useLongPress(() => props.onLongPress?.())
   return (
     <button
       type="button"
       aria-pressed={props.pressed}
+      aria-label={props.ariaLabel}
+      disabled={props.disabled}
       onClick={props.onClick}
+      {...(props.onLongPress ? press : {})}
       className={cx(
-        'flex h-14 min-w-[68px] shrink-0 grow flex-col items-center justify-center gap-1 whitespace-nowrap px-2 text-[11px] active:bg-white/10',
+        'no-callout flex h-14 min-w-[68px] shrink-0 grow flex-col items-center justify-center gap-1 whitespace-nowrap px-2 text-[11px] active:bg-white/10 disabled:opacity-50',
         props.danger ? 'text-danger' : 'text-fg'
       )}
     >
@@ -94,10 +104,21 @@ function InfoBlock(props: { label: string; text: string; what: string; copyText?
 }
 
 export function ImageViewer(props: { onUseSource: () => void }): ReactNode {
-  const { items, viewing, view, remove, toggleFav, hasMore, loadMore } = useHistory()
+  const history = useHistory()
+  const { viewing, view, remove, toggleFav } = history
+  // 연 곳의 목록 안에서 넘겨 본다 — 결과 탭에서 열었으면 최근 목록(필터 무관), 히스토리 탭에서 열었으면 거른 목록
+  const fromRecent = history.viewFrom === 'recent'
+  const items = fromRecent ? history.recent : history.items
+  const hasMore = fromRecent ? history.recentHasMore : history.hasMore
+  const loadMore = fromRecent ? history.loadMoreRecent : history.loadMore
   const index = items.findIndex((m) => m.id === viewing)
   const meta = items[index]
-  const [url, setUrl] = useState<string | null>(null)
+  /** undefined = 읽는 중, null = 원본 파일이 없다 */
+  const [url, setUrl] = useState<string | null | undefined>(undefined)
+  /** 원본 주소는 있는데 그림을 읽지 못했다 (휴대폰에서 원본 파일이 없는 기록) */
+  const [broken, setBroken] = useState(false)
+  const [saving, setSaving] = useState(false)
+  const quickReady = useQuickSaveReady()
   const [zoomed, setZoomed] = useState(false)
   const [info, setInfo] = useState(false)
   const [note, setNote] = useState<string | null>(null)
@@ -105,7 +126,8 @@ export function ImageViewer(props: { onUseSource: () => void }): ReactNode {
   useBackClose(() => view(null))
 
   useEffect(() => {
-    setUrl(null)
+    setUrl(undefined)
+    setBroken(false)
     setZoomed(false)
     if (!meta) return
     let live = true
@@ -152,9 +174,11 @@ export function ImageViewer(props: { onUseSource: () => void }): ReactNode {
           type="button"
           title="시드 복사"
           onClick={() => void copyTextWithToast(String(meta.seed), '시드를')}
-          className="min-w-0 flex-1 truncate text-left font-mono text-xs text-dim active:text-fg"
+          className="flex h-10 min-w-0 flex-1 items-center rounded-md px-1 text-left font-mono text-xs text-dim active:bg-white/10 active:text-fg"
         >
-          {meta.width}×{meta.height} · seed {meta.seed}
+          <span className="truncate">
+            {meta.width}×{meta.height} · seed {meta.seed}
+          </span>
         </button>
         {meta.saved && (
           <span className="flex h-6 shrink-0 items-center gap-1 rounded-full bg-ok px-2 text-[11px] font-semibold text-black">
@@ -174,7 +198,7 @@ export function ImageViewer(props: { onUseSource: () => void }): ReactNode {
       </header>
 
       <div className="relative min-h-0 flex-1 overflow-hidden">
-        {url ? (
+        {url && !broken ? (
           // key로 이미지가 바뀔 때마다 확대 상태를 처음으로 되돌린다
           <ZoomImage
             key={meta.id}
@@ -183,10 +207,27 @@ export function ImageViewer(props: { onUseSource: () => void }): ReactNode {
             onSwipe={go}
             onZoomChange={setZoomed}
             onLongPress={() => void copyImage(meta, { haptic: true })}
+            onError={() => setBroken(true)}
             imgStyle={hasAlphaBackground(meta) ? checkerStyle(meta.width, meta.height) : undefined}
           />
-        ) : (
+        ) : url === undefined ? (
           meta.thumb && <img src={meta.thumb} alt="" className="h-full w-full object-contain opacity-60 blur-sm" />
+        ) : (
+          <>
+            {/* 원본 파일이 없는 기록 — 썸네일이라도 보여 주고, 넘겨 보기는 그대로 */}
+            {meta.thumb && (
+              <ZoomImage
+                key={`thumb-${meta.id}`}
+                src={meta.thumb}
+                alt={`생성 이미지 seed ${meta.seed} (썸네일)`}
+                onSwipe={go}
+                onZoomChange={setZoomed}
+              />
+            )}
+            <span className="pointer-events-none absolute inset-x-0 top-2 mx-auto w-fit max-w-[90%] rounded-full bg-black/70 px-3 py-1 text-[11px] text-dim">
+              원본 파일이 없어 썸네일만 보입니다
+            </span>
+          </>
         )}
         {!zoomed && index > 0 && (
           <button
@@ -272,7 +313,17 @@ export function ImageViewer(props: { onUseSource: () => void }): ReactNode {
           <Action label="즐겨찾기" pressed={!!meta.fav} onClick={() => void toggleFav(meta.id)}>
             <Star size={19} className={meta.fav ? 'fill-accent text-accent' : ''} />
           </Action>
-          <Action label={meta.saved ? '다시 저장' : '저장'} onClick={() => useSaver.getState().open([meta])}>
+          {/* 지난 저장 설정으로 바로 저장 (처음·이미 저장한 장은 저장 시트). 꾹 누르면 늘 저장 시트 */}
+          <Action
+            label={meta.saved ? '다시 저장' : quickReady ? '바로 저장' : '저장'}
+            ariaLabel={meta.saved ? '다시 저장' : quickReady ? '바로 저장 (꾹 누르면 저장 설정)' : '저장'}
+            disabled={saving}
+            onClick={() => {
+              setSaving(true)
+              void quickSaveOrOpen(meta).finally(() => setSaving(false))
+            }}
+            onLongPress={() => void quickSaveOrOpen(meta, true)}
+          >
             <Download size={19} className={meta.saved ? 'text-ok' : ''} />
           </Action>
           <Action label="복사" onClick={() => void copyImage(meta)}>
