@@ -125,6 +125,17 @@ body.suggesting .sheet-overlay {
   bottom: 48px;
 }
 
+/* 글을 치는 동안(입력칸 포커스 + 키보드로 화면이 줄었을 때, src/lib/typing.ts) 아래 탭·생성 줄·프로젝트 화면 고르기를 숨겨
+   작은 휴대폰에서도 입력칸이 보이게 한다. 키보드를 내리거나 포커스가 빠지면 바로 다시 보인다 */
+body.typing .typing-hide {
+  display: none;
+}
+
+/* :has 를 모르는 오래된 웹뷰에서 위 규칙까지 버려지지 않게 따로 둔다 */
+body.typing div:has(> [role='radiogroup'][aria-label='프로젝트 화면']) {
+  display: none;
+}
+
 /* 꾹 누르기를 앱이 쓰는 곳 — 브라우저 기본 메뉴(이미지 저장·복사 말풍선)를 띄우지 않는다 */
 .no-callout,
 .no-callout img {

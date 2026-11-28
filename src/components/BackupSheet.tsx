@@ -54,6 +54,7 @@ import {
   type SectionPreview,
   type WriteBackupResult
 } from '../backup'
+import { lastBackupText, MODE_TEXT, recordBackup, useLastBackup } from '../lib/lastBackup'
 import { cx } from '../lib/util'
 import { formatBytes, freeSpace } from '../storage'
 import { useGeneration } from '../stores/generation'
@@ -263,9 +264,14 @@ function CreateGroup(props: { busy: boolean; onCreate: (mode: BackupMode, sectio
   const tooBig = est && est.free !== null && est.estimate.bytes > est.free
   const empty = mode === 'custom' && !picked.size
   const n = est?.historyCount
+  const last = useLastBackup()
 
   return (
     <Group title="백업 만들기" testId="backup-create">
+      <p className="pb-2 text-xs text-fg/80" data-testid="last-backup">
+        {lastBackupText(last)}
+        {last.at && last.mode ? ` · ${MODE_TEXT[last.mode]}` : ''}
+      </p>
       <div role="radiogroup" aria-label="백업 종류" className="flex flex-col gap-1.5 pb-2">
         <ModeCard checked={mode === 'light'} title="가벼운 백업" hint={`${LIGHT_LIST.join('·')} — 히스토리 제외`} onClick={() => setMode('light')} />
         <ModeCard
@@ -763,6 +769,8 @@ export default function BackupSheet(props: { onClose: () => void }): ReactNode {
         }
       )
       if (!r) return setStep({ name: 'home' })
+      // 이 기기의 "마지막 백업" (백업 파일에는 들어가지 않는다)
+      recordBackup(r.result.manifest.createdAt, mode)
       setStep({ name: 'written', fileName: r.fileName, result: r.result, unavailable: r.unavailable })
     } catch (e) {
       setStep({

@@ -5,6 +5,7 @@ import { cx } from '../lib/util'
 import { fragmentPath, fragmentSource, useFragments, type Fragment } from '../stores/fragments'
 import { mergePromptParts, usePrompt } from '../stores/prompt'
 import { Button, Empty, IconButton, Select, Sheet, TextArea, TextInput } from './ui'
+import { UnsavedDialog } from './UnsavedDialog'
 
 type Target = 'base' | 'additional' | 'detail' | 'negative'
 const TARGETS: { value: Target; label: string }[] = [
@@ -14,72 +15,96 @@ const TARGETS: { value: Target; label: string }[] = [
   { value: 'negative', label: '네거티브에 삽입' }
 ]
 
+/** 저장한 조각과 달라졌는가 — 닫을 때 물을지 정한다 */
+export function fragmentDraftDirty(
+  initial: Partial<Fragment>,
+  draft: { name: string; folderId: number | null; content: string }
+): boolean {
+  return (
+    (initial.name ?? '') !== draft.name || (initial.folderId ?? null) !== draft.folderId || (initial.content ?? '') !== draft.content
+  )
+}
+
 function FragmentEditor(props: { initial: Partial<Fragment>; onClose: () => void }): ReactNode {
   const { folders, saveFragment, deleteFragment } = useFragments()
   const [name, setName] = useState(props.initial.name ?? '')
   const [folderId, setFolderId] = useState<number | null>(props.initial.folderId ?? null)
   const [content, setContent] = useState(props.initial.content ?? '')
+  const [asking, setAsking] = useState(false)
   const id = props.initial.id
   const lines = content.split('\n').filter((l) => l.trim() && !l.trim().startsWith('#')).length
+  const dirty = fragmentDraftDirty(props.initial, { name, folderId, content })
+  const save = (): void => {
+    saveFragment({ id, name: name.replace(/[<>|/]/g, ' '), folderId, content })
+    props.onClose()
+  }
+  // ✕·뒤로가기·바깥 누르기 — 저장하지 않은 내용이 있으면 먼저 묻는다
+  const requestClose = (): void => {
+    if (dirty) setAsking(true)
+    else props.onClose()
+  }
   return (
-    <Sheet
-      title={id ? '조각 편집' : '조각 추가'}
-      onClose={props.onClose}
-      footer={
-        <>
-          {id !== undefined && (
-            <Button
-              variant="danger"
-              onClick={() => {
-                if (window.confirm(`"${name}" 조각을 삭제할까요?`)) {
-                  deleteFragment(id)
-                  props.onClose()
-                }
-              }}
-            >
-              <Trash2 size={16} />
-              삭제
+    <>
+      <Sheet
+        title={id ? '조각 편집' : '조각 추가'}
+        onClose={requestClose}
+        footer={
+          <>
+            {id !== undefined && (
+              <Button
+                variant="danger"
+                onClick={() => {
+                  if (window.confirm(`"${name}" 조각을 삭제할까요?`)) {
+                    deleteFragment(id)
+                    props.onClose()
+                  }
+                }}
+              >
+                <Trash2 size={16} />
+                삭제
+              </Button>
+            )}
+            <Button variant="primary" className="flex-1" onClick={save}>
+              저장
             </Button>
-          )}
-          <Button
-            variant="primary"
-            className="flex-1"
-            onClick={() => {
-              saveFragment({ id, name: name.replace(/[<>|/]/g, ' '), folderId, content })
-              props.onClose()
-            }}
-          >
-            저장
-          </Button>
-        </>
-      }
-    >
-      <div className="flex flex-col gap-3">
-        <label className="flex flex-col gap-1 text-xs text-dim">
-          이름 — 프롬프트에서 {'<이름>'} 으로 부릅니다
-          <TextInput label="이름" value={name} onChange={setName} placeholder="예: 머리색" />
-        </label>
-        <label className="flex flex-col gap-1 text-xs text-dim">
-          폴더
-          <Select
-            label="폴더"
-            value={folderId ?? 0}
-            options={[{ value: 0, label: '없음' }, ...folders.map((f) => ({ value: f.id, label: f.name }))]}
-            onChange={(v) => setFolderId(v === 0 ? null : v)}
-          />
-        </label>
-        <label className="flex flex-col gap-1 text-xs text-dim">
-          선택지 — 한 줄에 하나 ({lines}개). #으로 시작하는 줄은 무시합니다
-          <TextArea
-            label="선택지"
-            rows={10}
-            value={content}
-            onChange={setContent}
-            placeholder={'black hair\nblonde hair\nbrown hair'}
-          />
-        </label>
-      </div>
-    </Sheet>
+          </>
+        }
+      >
+        <div className="flex flex-col gap-3">
+          <label className="flex flex-col gap-1 text-xs text-dim">
+            이름 — 프롬프트에서 {'<이름>'} 으로 부릅니다
+            <TextInput label="이름" value={name} onChange={setName} placeholder="예: 머리색" />
+          </label>
+          <label className="flex flex-col gap-1 text-xs text-dim">
+            폴더
+            <Select
+              label="폴더"
+              value={folderId ?? 0}
+              options={[{ value: 0, label: '없음' }, ...folders.map((f) => ({ value: f.id, label: f.name }))]}
+              onChange={(v) => setFolderId(v === 0 ? null : v)}
+            />
+          </label>
+          <label className="flex flex-col gap-1 text-xs text-dim">
+            선택지 — 한 줄에 하나 ({lines}개). #으로 시작하는 줄은 무시합니다
+            <TextArea
+              label="선택지"
+              rows={10}
+              value={content}
+              onChange={setContent}
+              placeholder={'black hair\nblonde hair\nbrown hair'}
+            />
+          </label>
+        </div>
+      </Sheet>
+      {asking && (
+        <UnsavedDialog
+          message={id === undefined ? '새 조각을 아직 저장하지 않았습니다.' : `「${props.initial.name ?? name}」에서 바꾼 내용을 아직 저장하지 않았습니다.`}
+          onSave={save}
+          onDiscard={props.onClose}
+          onCancel={() => setAsking(false)}
+        />
+      )}
+    </>
   )
 }
 

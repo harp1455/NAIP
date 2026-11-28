@@ -1,8 +1,20 @@
-import { type ReactNode } from 'react'
+import { isValidElement, useLayoutEffect, type ReactNode } from 'react'
 import { ChevronDown, ChevronsDownUp, ChevronsUpDown, ChevronUp, Minus, Plus, TriangleAlert, X } from 'lucide-react'
 import { useBackClose } from '../lib/back'
 import { setSectionsOpen, useAnySectionOpen, useSectionOpen, type SectionEntry } from '../lib/sections'
 import { clamp, cx } from '../lib/util'
+
+/**
+ * 자동완성 줄이 막 사라진 뒤 400ms 동안은 body.suggesting 이 남는다 (아래 단추를 누르는 도중 화면이 밀려 탭이 빗나가지 않게).
+ * 그사이 새로 연 시트는 줄이 없는데도 아래 48px 를 비워 검은 띠가 생긴다 — 줄이 없으면 바로 거둔다.
+ * 시트가 화면을 덮은 뒤라 뒤의 화면이 48px 움직여도 누를 것이 밀리지 않는다. 거뒀으면 true
+ */
+export function settleSuggestOffset(doc: Pick<Document, 'body' | 'querySelector'> = document): boolean {
+  if (!doc.body.classList.contains('suggesting')) return false
+  if (doc.querySelector('[role="listbox"][aria-label="태그 자동완성"]')) return false
+  doc.body.classList.remove('suggesting')
+  return true
+}
 
 export function Sheet(props: {
   title: ReactNode
@@ -16,6 +28,7 @@ export function Sheet(props: {
   top?: boolean
 }): ReactNode {
   useBackClose(props.onClose)
+  useLayoutEffect(() => void settleSuggestOffset(), [])
   return (
     <div
       className={cx(
@@ -193,12 +206,18 @@ export function FoldAllButton(props: { sections: readonly SectionEntry[] }): Rea
   )
 }
 
-export function Toggle(props: {
+type ToggleProps = {
   checked: boolean
   onChange: (v: boolean) => void
   label: string
   disabled?: boolean
-}): ReactNode {
+}
+
+/**
+ * 켜고 끄는 스위치. 그림은 44×24 이지만 누르는 곳은 위아래로 넓혀 48px 높이다 (::before).
+ * Row 안에 스위치 하나만 두면 줄 전체(이름·설명)를 눌러도 바뀐다 — rowToggle
+ */
+export function Toggle(props: ToggleProps): ReactNode {
   return (
     <button
       type="button"
@@ -209,6 +228,7 @@ export function Toggle(props: {
       onClick={() => props.onChange(!props.checked)}
       className={cx(
         'relative h-6 w-11 shrink-0 rounded-full transition-colors',
+        "before:absolute before:-inset-x-1.5 before:-inset-y-3 before:content-['']",
         props.checked ? 'bg-accent' : 'bg-raised'
       )}
     >
@@ -222,9 +242,31 @@ export function Toggle(props: {
   )
 }
 
+/** 줄의 내용이 스위치 하나뿐이면 그 스위치 — 줄을 누를 때 바꿀 것 */
+export function rowToggle(children: ReactNode): ToggleProps | null {
+  return isValidElement<ToggleProps>(children) && children.type === Toggle ? children.props : null
+}
+
+/**
+ * 줄을 눌렀을 때 — 스위치나 다른 단추·입력칸을 누른 것이면 그쪽이 처리하므로 건드리지 않는다 (두 번 바뀌지 않게).
+ * 바꿨으면 true
+ */
+export function rowClickToggles(toggle: ToggleProps | null, target: EventTarget | null): boolean {
+  if (!toggle || toggle.disabled) return false
+  const el = target as { closest?: (sel: string) => unknown } | null
+  if (el?.closest?.('button, a, input, select, textarea, label, [role="switch"]')) return false
+  toggle.onChange(!toggle.checked)
+  return true
+}
+
 export function Row(props: { label: ReactNode; hint?: ReactNode; children: ReactNode }): ReactNode {
+  // 스위치 하나뿐인 줄은 줄 전체가 누르는 곳이다. 키보드·화면 읽기는 그대로 스위치(role=switch)를 쓴다
+  const toggle = rowToggle(props.children)
   return (
-    <div className="flex min-h-12 items-center gap-3 py-1.5">
+    <div
+      className={cx('flex min-h-12 items-center gap-3 py-1.5', toggle && !toggle.disabled && 'cursor-pointer')}
+      onClick={toggle ? (e) => rowClickToggles(toggle, e.target) : undefined}
+    >
       <div className="min-w-0 flex-1">
         <div className="text-sm">{props.label}</div>
         {props.hint && <div className="mt-0.5 text-xs text-dim">{props.hint}</div>}

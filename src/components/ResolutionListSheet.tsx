@@ -5,12 +5,14 @@ import {
   addUserResolution,
   BUILTIN_RESOLUTIONS,
   exceedsFreeArea,
+  fitTypedSize,
   FREE_PIXELS,
   RESOLUTION_NAME_MAX,
+  sizeAdjustmentText,
   sizeText,
   userResolutionText
 } from '../nai/resolutionList'
-import { fitNaiGenerationResolution, type ResolutionDimension } from '../nai/resolution'
+import { type ResolutionDimension } from '../nai/resolution'
 import { cx } from '../lib/util'
 import { useSettings } from '../stores/settings'
 import { toast } from '../stores/toast'
@@ -40,8 +42,9 @@ function AddForm(props: { prefill?: { width: number; height: number }; onAdded?:
   const [h, setH] = useState(props.prefill ? String(props.prefill.height) : '')
   const [edited, setEdited] = useState<ResolutionDimension>('height')
   const digits = (v: string): string => v.replace(/\D/g, '').slice(0, 5)
-  const fit = w && h ? fitNaiGenerationResolution(Number(w), Number(h), edited) : null
-  const adjusted = !!fit && (fit.width !== Number(w) || fit.height !== Number(h))
+  const fit = fitTypedSize(w, h, edited)
+  // 바뀐 까닭 (64 배수로 맞춤 / 최대 약 3MP에 맞춰 한 변을 줄임)
+  const adjusted = fit ? sizeAdjustmentText({ width: Number(w), height: Number(h) }, fit) : null
   const check = fit ? addUserResolution({ resolutions, hiddenResolutions }, { name, ...fit }) : null
   const add = (): void => {
     if (!fit) return
@@ -61,7 +64,7 @@ function AddForm(props: { prefill?: { width: number; height: number }; onAdded?:
     const px = fit.width * fit.height
     status = (
       <>
-        {adjusted && <span className="text-fg">64 배수로 맞춰 {sizeText(fit.width, fit.height)}로 더합니다. </span>}
+        {adjusted && <span className="text-fg">{adjusted} </span>}
         {exceedsFreeArea(fit.width, fit.height) ? (
           <span className="text-accent">
             {px.toLocaleString()}픽셀 — Opus 무료 범위(1024×1024)를 넘어 장마다 Anlas가 듭니다

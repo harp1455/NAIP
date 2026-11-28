@@ -4,7 +4,14 @@
  * 여기 있는 함수는 모두 순수 함수다 (스토어·화면이 같은 규칙을 쓴다).
  */
 import { RESOLUTIONS } from './constants'
-import { NAI_MAX_GENERATION_PIXELS, NAI_MIN_RESOLUTION, NAI_RESOLUTION_STEP } from './resolution'
+import {
+  fitNaiGenerationResolution,
+  NAI_MAX_GENERATION_PIXELS,
+  NAI_MIN_RESOLUTION,
+  NAI_RESOLUTION_STEP,
+  snapNaiDimension,
+  type ResolutionDimension
+} from './resolution'
 
 /** 사용자가 목록에 더한 해상도 */
 export interface UserResolution {
@@ -85,6 +92,50 @@ export function sizeProblem(width: number, height: number): string | null {
   if (width < NAI_MIN_RESOLUTION || height < NAI_MIN_RESOLUTION) return `너비와 높이는 ${NAI_MIN_RESOLUTION} 이상이어야 합니다`
   if (width % NAI_RESOLUTION_STEP || height % NAI_RESOLUTION_STEP) return `너비와 높이는 ${NAI_RESOLUTION_STEP}의 배수여야 합니다`
   if (width * height > NAI_MAX_GENERATION_PIXELS) return `너무 큽니다 (최대 ${NAI_MAX_GENERATION_PIXELS.toLocaleString()}픽셀)`
+  return null
+}
+
+/**
+ * 칸에 친 너비·높이(글자)를 NovelAI 규칙에 맞춘 크기. 비었거나 숫자가 아니거나 0이면 null
+ * (빈 칸이 64로 바뀌어 엉뚱한 크기가 되지 않게)
+ */
+export function fitTypedSize(
+  width: string,
+  height: string,
+  preserved: ResolutionDimension = 'height'
+): { width: number; height: number } | null {
+  const w = width.trim()
+  const h = height.trim()
+  if (!/^\d+$/.test(w) || !/^\d+$/.test(h) || !Number(w) || !Number(h)) return null
+  return fitNaiGenerationResolution(Number(w), Number(h), preserved)
+}
+
+/**
+ * 친 크기가 왜 바뀌었는지 — 64 배수로 맞췄는지(snapped), 최대 픽셀(약 3MP)을 넘어 한 변을 줄였는지(capped).
+ * shrunk: 3MP 때문에 줄어든 변 (둘 다면 null)
+ */
+export function sizeAdjustment(
+  input: { width: number; height: number },
+  fit: { width: number; height: number }
+): { snapped: boolean; capped: boolean; shrunk: ResolutionDimension | null } {
+  const sw = snapNaiDimension(input.width)
+  const sh = snapNaiDimension(input.height)
+  const snapped = sw !== input.width || sh !== input.height
+  const capped = sw * sh > NAI_MAX_GENERATION_PIXELS
+  const w = capped && fit.width < sw
+  const h = capped && fit.height < sh
+  return { snapped, capped, shrunk: w === h ? null : w ? 'width' : 'height' }
+}
+
+/** 더할 크기를 알리는 한 줄 — 바뀌지 않았으면 null */
+export function sizeAdjustmentText(input: { width: number; height: number }, fit: { width: number; height: number }): string | null {
+  const a = sizeAdjustment(input, fit)
+  const size = sizeText(fit.width, fit.height)
+  if (a.capped) {
+    const side = a.shrunk === 'width' ? '너비를 줄여 ' : a.shrunk === 'height' ? '높이를 줄여 ' : ''
+    return `${a.snapped ? '64 배수와 ' : ''}최대 약 3MP(${NAI_MAX_GENERATION_PIXELS.toLocaleString()}픽셀)에 맞춰 ${side}${size}로 더합니다.`
+  }
+  if (a.snapped) return `64 배수로 맞춰 ${size}로 더합니다.`
   return null
 }
 

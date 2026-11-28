@@ -3,6 +3,7 @@ import { ArrowDownToLine, Clapperboard, Coins, History, Image as ImageIcon, PenL
 import { App as CapApp } from '@capacitor/app'
 import { closeTop } from './lib/back'
 import { isNative, onStopRequested } from './lib/native'
+import { watchTyping } from './lib/typing'
 import { cx } from './lib/util'
 import { estimateCurrent, useGeneration } from './stores/generation'
 import { useHistory } from './stores/history'
@@ -171,7 +172,15 @@ export default function App(): ReactNode {
     return () => void sub.then((h) => h.remove())
   }, [])
 
-  const bar = <GenerateBar openParams={() => setSheet('params')} />
+  // 글을 치는 동안(키보드가 열려 화면이 줄었을 때) 아래 탭·생성 줄을 숨긴다 (index.css body.typing)
+  useEffect(() => watchTyping(), [])
+
+  // .typing-hide: 글을 치는 동안 숨긴다. contents 라 감싸도 배치는 그대로다
+  const bar = (
+    <div className="typing-hide contents">
+      <GenerateBar openParams={() => setSheet('params')} />
+    </div>
+  )
 
   return (
     <div className="safe-top flex h-full flex-col">
@@ -220,7 +229,9 @@ export default function App(): ReactNode {
             {shown === 'scenes' && (
               <ScenePane
                 bar={(ids, count, cost) => (
-                  <GenerateBar openParams={() => setSheet('params')} scene={{ ids, count, cost }} />
+                  <div className="typing-hide contents">
+                    <GenerateBar openParams={() => setSheet('params')} scene={{ ids, count, cost }} />
+                  </div>
                 )}
               />
             )}
@@ -234,7 +245,7 @@ export default function App(): ReactNode {
       </div>
 
       {!wide && (
-        <nav className="safe-bottom shrink-0 border-t border-line bg-panel" aria-label="화면">
+        <nav className="typing-hide safe-bottom shrink-0 border-t border-line bg-panel" aria-label="화면">
           <div className="flex">
             {TABS.map((t) => (
               <button

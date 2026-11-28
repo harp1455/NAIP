@@ -59,7 +59,8 @@ import java.nio.charset.StandardCharsets;
 public class NaipNativePlugin extends Plugin {
 
     private boolean inForeground = true;
-    private boolean jobRunning = false;
+    /** 생성 서비스가 돌고 있다 (서비스의 시간 한도 처리가 다른 스레드에서 끈다) */
+    private volatile boolean jobRunning = false;
     /** 알림의 "중지" 단추가 웹뷰에 알릴 수 있도록 살아 있는 플러그인을 기억해 둔다 */
     private static NaipNativePlugin instance;
 
@@ -74,6 +75,12 @@ public class NaipNativePlugin extends Plugin {
         if (plugin == null || !plugin.jobRunning) return false;
         plugin.notifyListeners("stopRequested", new JSObject());
         return true;
+    }
+
+    /** 시스템이 시간 한도로 생성 서비스를 멈췄을 때 (GenerationService.onTimeout) — 뒤이은 진행 소식이 진행 알림을 다시 띄우지 않게 */
+    static void jobTimedOut() {
+        NaipNativePlugin plugin = instance;
+        if (plugin != null) plugin.jobRunning = false;
     }
 
     @Override
@@ -120,6 +127,8 @@ public class NaipNativePlugin extends Plugin {
 
     @PluginMethod
     public void updateJob(PluginCall call) {
+        // 진행이 이어지는 동안 wake lock 을 붙잡아 둔다 (소식이 끊기면 저절로 풀린다)
+        if (jobRunning) GenerationService.refreshWakeLock();
         if (jobRunning && canNotify()) {
             getContext()
                 .getSystemService(NotificationManager.class)

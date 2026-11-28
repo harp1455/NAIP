@@ -1,5 +1,7 @@
 import { lazy, Suspense, useEffect, useState, type ReactNode } from 'react'
-import { Eye, EyeOff } from 'lucide-react'
+import { ArchiveRestore, Eye, EyeOff } from 'lucide-react'
+import { daysSince, lastBackupText, needsBackupReminder, snoozeBackupReminder, useLastBackup } from '../lib/lastBackup'
+import { useProjects } from '../project/store'
 import { useTagUsage } from '../stores/tagUsage'
 import { useHistory } from '../stores/history'
 import { anlasOf, DELAY_MAX, DELAY_MIN, useSettings } from '../stores/settings'
@@ -184,6 +186,43 @@ function UpdateGroup(): ReactNode {
   )
 }
 
+/**
+ * 백업한 지 오래됐을 때(14일 넘게, 또는 한 번도 안 함) 설정 화면 맨 위에 한 번 알려 주는 카드.
+ * 잃으면 아까운 것(히스토리 50장 넘게, 또는 프로젝트)이 있을 때만. "나중에"를 누르면 14일 동안 숨긴다. 알림(토스트)은 띄우지 않는다
+ */
+function BackupReminder(props: { historyCount: number; onBackup: () => void }): ReactNode {
+  const last = useLastBackup()
+  const projectCount = useProjects((p) => p.projects.length)
+  if (!needsBackupReminder(last, { historyCount: props.historyCount, projectCount })) return null
+  const what = [
+    props.historyCount ? `히스토리 ${props.historyCount.toLocaleString()}장` : '',
+    projectCount ? `프로젝트 ${projectCount}개` : ''
+  ]
+    .filter(Boolean)
+    .join(' · ')
+  return (
+    <section className="rounded-xl border border-accent/30 bg-accent/5 px-3 py-2.5" aria-label="백업 알림" data-testid="backup-reminder">
+      <div className="flex items-start gap-2">
+        <ArchiveRestore size={18} className="mt-0.5 shrink-0 text-accent" />
+        <div className="min-w-0 flex-1">
+          <p className="text-sm font-medium">{last.at ? `마지막 백업이 ${daysSince(last.at)}일 전입니다` : '아직 백업하지 않았습니다'}</p>
+          <p className="mt-0.5 text-xs leading-relaxed text-dim">
+            이 기기에만 있습니다: {what}. 휴대폰을 바꾸거나 앱을 지우면 함께 사라집니다. "나중에"는 14일 뒤에 다시 알려 줍니다.
+          </p>
+        </div>
+      </div>
+      <div className="mt-1.5 flex justify-end gap-1.5">
+        <Button variant="ghost" className="h-9 px-3" onClick={() => snoozeBackupReminder()}>
+          나중에
+        </Button>
+        <Button className="h-9 px-3 text-accent" onClick={props.onBackup}>
+          백업하기
+        </Button>
+      </div>
+    </section>
+  )
+}
+
 export function SettingsPane(): ReactNode {
   const s = useSettings()
   const history = useHistory()
@@ -195,6 +234,7 @@ export function SettingsPane(): ReactNode {
   const [show, setShow] = useState(false)
   const [checking, setChecking] = useState(false)
   const [backupOpen, setBackupOpen] = useState(false) // ── Phase 4
+  const lastBackup = useLastBackup()
   const anlas = anlasOf(s.subscription)
 
   const verify = (): void => {
@@ -209,6 +249,7 @@ export function SettingsPane(): ReactNode {
   return (
     <div className="scroll-thin min-h-0 flex-1 overflow-y-auto">
       <div className="mx-auto flex max-w-xl flex-col gap-3 p-3">
+        <BackupReminder historyCount={history.total} onBackup={() => setBackupOpen(true)} />
         <Group title="NovelAI 계정">
           <p className="pb-2 text-xs text-dim">
             NovelAI 웹 → 설정 → Account → Get Persistent API Token 에서 발급한 토큰(pst-…)을
@@ -350,7 +391,14 @@ export function SettingsPane(): ReactNode {
           {/* ── Phase 4: 예전 JSON 백업 줄 대신 백업·복원 화면 (예전 JSON 백업·NAIS3 .nais 도 거기서 연다) */}
           <Row
             label="백업·복원"
-            hint="설정·라이브러리·프로젝트·히스토리를 백업 파일로 만들고 복원합니다. NAIS3(.nais)·예전 JSON 백업도 엽니다. 토큰은 넣지 않습니다"
+            hint={
+              <>
+                <span className="block text-fg/80" data-testid="last-backup-row">
+                  {lastBackupText(lastBackup)}
+                </span>
+                설정·라이브러리·프로젝트·히스토리를 백업 파일로 만들고 복원합니다. NAIS3(.nais)·예전 JSON 백업도 엽니다. 토큰은 넣지 않습니다
+              </>
+            }
           >
             <Button onClick={() => setBackupOpen(true)}>열기</Button>
           </Row>
