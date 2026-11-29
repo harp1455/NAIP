@@ -6,6 +6,7 @@
  */
 import { estimateAnlas } from '../nai/anlas'
 import { modelCapabilities } from '../nai/models'
+import { removeComments } from '../nai/presets'
 import { referencesForModel } from '../nai/reference'
 import { curationCounts, itemStatus, progressOf } from './curation'
 import {
@@ -46,11 +47,14 @@ export function parseComboKey(key: string): Record<string, string> {
   return out
 }
 
-/** 쉼표 중복 없이 조각을 잇는다 (scenes.appendPrompt와 같은 규칙, 빈 조각은 건너뜀) */
+/**
+ * 쉼표 중복 없이 조각을 잇는다 (scenes.appendPrompt와 같은 규칙, 빈 조각은 건너뜀).
+ * "#" 주석 줄은 조각마다 먼저 지운다 — 이은 뒤에 지우면 주석 줄 뒤에 붙은 다음 조각까지 함께 지워진다
+ */
 export function joinPrompt(...parts: (string | undefined | null)[]): string {
   let out = ''
   for (const raw of parts) {
-    const a = (raw ?? '').trim().replace(/^,\s*/, '').replace(/,\s*$/, '')
+    const a = removeComments(raw ?? '').trim().replace(/^,\s*/, '').replace(/,\s*$/, '')
     if (!a) continue
     out = out ? `${out}, ${a}` : a
   }

@@ -1,6 +1,6 @@
-import { useMemo, type ReactNode } from 'react'
-import { ChevronDown, FileSearch, Image as ImageIcon, Layers, Puzzle, ScanFace, Users, Wand2 } from 'lucide-react'
-import { modelCapabilities, promptTokenLimit, isMediumEffortModel, MEDIUM_EFFORT_FIXED } from '../nai/models'
+import { useMemo, useState, type ReactNode } from 'react'
+import { ChevronDown, FileSearch, Image as ImageIcon, Layers, Puzzle, ScanFace, ScanText, Users, Wand2 } from 'lucide-react'
+import { modelCapabilities, promptTokenLimit, isMediumEffortModel, MEDIUM_EFFORT_FIXED, sentModelFor } from '../nai/models'
 import { mergeQualityTags, mergeUcPresetForModel, removeComments } from '../nai/presets'
 import { fromMetadata } from '../lib/apply'
 import { pickImageFiles } from '../lib/image'
@@ -17,6 +17,7 @@ import { hasUnsavedPrompt, mergePromptParts, usePrompt } from '../stores/prompt'
 import { useRefs } from '../stores/refs'
 import { useSource } from '../stores/source'
 import { ResolutionSelect } from './ResolutionSelect'
+import { SendPreviewSheet } from './SendPreviewSheet'
 import { Section, Stepper, TextArea } from './ui'
 
 export type SheetName = 'characters' | 'source' | 'vibes' | 'refs' | 'params' | 'presets' | 'fragments'
@@ -78,7 +79,9 @@ export function PromptPanel(props: { open: (s: SheetName) => void }): ReactNode 
     })
   }
   const caps = modelCapabilities(p.params.model)
-  const limit = promptTokenLimit(p.params.model)
+  // 토큰은 실제로 보낼 모델로 센다 (V5 Curated 인페인트는 V4.5 인페인트 모델 — 보낼 문장 보기·생성 전 경고와 같은 한도)
+  const sentModel = sentModelFor(p.params.model, !!(source.image && source.mask))
+  const limit = promptTokenLimit(sentModel)
   const medium = isMediumEffortModel(p.params.model)
 
   // 토큰 수·인원 확인용 예시 — 무작위 슬롯·변형은 첫 후보로 고정해 화면이 흔들리지 않게 한다
@@ -94,14 +97,15 @@ export function PromptPanel(props: { open: (s: SheetName) => void }): ReactNode 
   const mergedUc = mergeUcPresetForModel(
     medium ? '' : removeComments(p.negative),
     medium ? MEDIUM_EFFORT_FIXED.ucPreset : p.params.ucPreset,
-    p.params.model,
+    sentModel,
     merged
   )
-  const posCount = useTokenCount(p.params.model, [merged, ...activeChars.map((c) => c.prompt)])
-  const negCount = useTokenCount(p.params.model, [mergedUc, ...activeChars.map((c) => c.negative)])
+  const posCount = useTokenCount(sentModel, [merged, ...activeChars.map((c) => c.prompt)])
+  const negCount = useTokenCount(sentModel, [mergedUc, ...activeChars.map((c) => c.negative)])
 
   const preset = p.presets.find((x) => x.id === p.activePresetId)
   const edited = !!preset && hasUnsavedPrompt(p)
+  const [sendOpen, setSendOpen] = useState(false)
   return (
     <div className="flex flex-col gap-1 p-3">
       <button
@@ -118,7 +122,21 @@ export function PromptPanel(props: { open: (s: SheetName) => void }): ReactNode 
       <Section
         title="프롬프트"
         persistKey="prompt"
-        right={<TokenBadge count={posCount} limit={limit} />}
+        right={
+          <>
+            <button
+              type="button"
+              aria-label="보낼 문장 보기"
+              title="보낼 문장 보기"
+              onClick={() => setSendOpen(true)}
+              className="flex h-8 items-center gap-1 rounded-md px-1.5 text-dim active:bg-raised"
+            >
+              <ScanText size={14} />
+              보낼 문장
+            </button>
+            <TokenBadge count={posCount} limit={limit} />
+          </>
+        }
       >
         <div className="flex flex-col gap-1 pl-0.5">
           <Section title="고정" persistKey="prompt.base">
@@ -236,6 +254,7 @@ export function PromptPanel(props: { open: (s: SheetName) => void }): ReactNode 
           />
         </div>
       </div>
+      {sendOpen && <SendPreviewSheet onClose={() => setSendOpen(false)} />}
     </div>
   )
 }

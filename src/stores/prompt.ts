@@ -2,6 +2,7 @@ import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
 import type { UcPresetIndex } from '../nai/types'
 import { generationDefaultsForModel, isV5Model } from '../nai/models'
+import { removeComments } from '../nai/presets'
 import { uid } from '../lib/util'
 
 export interface Params {
@@ -376,6 +377,22 @@ export function undoPromptReplace(): boolean {
   return true
 }
 
+/**
+ * 고정·가변·디테일을 ", "로 잇는다 — 칸마다 주석(#) 줄을 먼저 뺀다. 칸의 마지막 줄이 주석이면 뒤 칸이
+ * 그 줄 끝에 붙어 주석과 함께 지워지기 때문이다. 보낼 문장·토큰 수·미리보기가 모두 이것을 쓰고,
+ * 원문(주석 포함)은 칸 그대로 기록(snap)에 남는다
+ */
 export function mergePromptParts(parts: { base: string; additional: string; detail: string }): string {
-  return [parts.base, parts.additional, parts.detail].filter((p) => p.trim()).join(', ')
+  return [parts.base, parts.additional, parts.detail]
+    .map((p) => removeComments(p ?? ''))
+    .filter((p) => p.trim())
+    .join(', ')
+}
+
+/** 칸 끝에 태그를 덧붙인다 (조각 삽입) — 마지막 줄이 주석이면 새 줄에 (주석 줄에 붙으면 함께 지워진다) */
+export function appendTagToField(text: string, tag: string): string {
+  const cur = text.trim().replace(/,\s*$/, '')
+  if (!cur) return tag
+  const last = cur.slice(cur.lastIndexOf('\n') + 1)
+  return last.trimStart().startsWith('#') ? `${cur}\n${tag}` : `${cur}, ${tag}`
 }

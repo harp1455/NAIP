@@ -1,5 +1,6 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import type { OpusUsageStatus } from '../nai/types'
+import { isOpusUsageDepleted } from '../nai/subscription'
 import { cx } from '../lib/util'
 import { useSettings } from '../stores/settings'
 
@@ -64,7 +65,7 @@ export function V5Gauge(props: { compact?: boolean }): ReactNode {
   if (!usage) return null
   const percent = usagePercent(usage)
   const boost = boostPercent(usage)
-  const depleted = percent + boost <= 0
+  const depleted = isOpusUsageDepleted(usage)
   const t = tone(percent)
   const shown = `${Number.isInteger(percent) ? percent : percent.toFixed(1)}%`
   const full = fullAt(usage, fetchedAt)

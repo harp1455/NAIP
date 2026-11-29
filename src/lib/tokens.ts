@@ -48,10 +48,41 @@ function countQwen(texts: string[]): Promise<number[]> {
   })
 }
 
+/** 텍스트마다 센 토큰 수와, 한도와 비교하는 합계 */
+export interface TokenCounts {
+  each: number[]
+  total: number
+}
+
 /**
- * 실제로 보낼 내용 기준의 합산 토큰 수 — 주석 줄은 빼고 조각(<이름>)은 첫 줄로 치환해서 센다
- * (NAIS3와 같은 규칙. 순차 조각의 카운터는 건드리지 않는다).
- * V4/V4.5는 T5, V5는 Qwen 토크나이저. 아직 계산 전이거나 실패하면 null.
+ * 토큰 수 — 프롬프트 칸의 표시와 생성 전 한도 경고가 같이 쓴다.
+ * resolved가 아니면 주석 줄은 빼고 조각(<이름>)은 첫 줄로 치환해서 센다 (NAIS3와 같은 규칙. 순차 조각의 카운터는
+ * 건드리지 않는다). resolved면 이미 보낼 문장이라 그대로 센다.
+ * V4/V4.5는 T5, V5는 Qwen 토크나이저. 셀 수 없으면 null
+ */
+export async function countPromptTokens(model: string, texts: readonly string[], resolved = false): Promise<TokenCounts | null> {
+  const source = resolved ? null : fragmentSource()
+  const parts = texts.map((s) => (source ? processWildcards(removeComments(s), source, () => 0, true) : s))
+  const each = parts.map(() => 0)
+  const live = parts.map((text, i) => ({ text, i })).filter((x) => x.text.trim())
+  if (live.length === 0) return { each, total: 0 }
+  try {
+    if (isV5Model(model)) {
+      const counts = await countQwen(live.map((x) => x.text))
+      live.forEach((x, k) => (each[x.i] = counts[k] ?? 0))
+      return { each, total: counts.reduce((a, b) => a + b, 0) }
+    }
+    const v = await loadTokenizer()
+    // T5는 텍스트마다 EOS(1)가 붙는데, 전체에서 한 번만 센다
+    for (const x of live) each[x.i] = countTokens(x.text, v) - 1
+    return { each, total: each.reduce((a, b) => a + b, 1) }
+  } catch {
+    return null
+  }
+}
+
+/**
+ * 실제로 보낼 내용 기준의 합산 토큰 수 (countPromptTokens의 합계). 아직 계산 전이거나 실패하면 null.
  */
 export function useTokenCount(model: string, texts: string[]): number | null {
   const [count, setCount] = useState<number | null>(null)
@@ -59,25 +90,9 @@ export function useTokenCount(model: string, texts: string[]): number | null {
   useEffect(() => {
     let live = true
     const t = setTimeout(() => {
-      const source = fragmentSource()
-      const parts = key
-        .split('\u0000')
-        .map((s) => processWildcards(removeComments(s), source, () => 0, true))
-        .filter((s) => s.trim())
-      const done = (n: number | null): void => {
-        if (live) setCount(n)
-      }
-      if (parts.length === 0) return done(0)
-      if (isV5Model(model)) {
-        void countQwen(parts)
-          .then((counts) => done(counts.reduce((a, b) => a + b, 0)))
-          .catch(() => done(null))
-        return
-      }
-      void loadTokenizer()
-        // T5는 텍스트마다 EOS(1)가 붙는데, 전체에서 한 번만 센다
-        .then((v) => done(parts.reduce((n, s) => n + countTokens(s, v) - 1, 1)))
-        .catch(() => done(null))
+      void countPromptTokens(model, key.split('\u0000')).then((r) => {
+        if (live) setCount(r ? r.total : null)
+      })
     }, 250)
     return () => {
       live = false

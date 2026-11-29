@@ -2,9 +2,20 @@ import { create } from 'zustand'
 import { encodeVibe, generateImage, generateImageStream, NaiHttpError } from '../nai/client'
 import { StreamInterruptedError } from '../nai/stream'
 import { estimateAnlas, type AnlasEstimate } from '../nai/anlas'
-import { effectiveSteps, inpaintingModelFor, isV5Model, modelCapabilities } from '../nai/models'
+import {
+  effectiveSteps,
+  hiddenParamsFor,
+  inpaintingModelFor,
+  isV5Model,
+  modelCapabilities,
+  promptTokenLimit,
+  sentModelFor
+} from '../nai/models'
 import { clampReferenceStrength, referenceCaption, referencesForModel } from '../nai/reference'
-import type { BuildOptions, CharacterReferenceOptions, VibeOptions } from '../nai/payload'
+import { removeComments } from '../nai/presets'
+import { isOpusUsageDepleted } from '../nai/subscription'
+import { buildGenerateImagePayload, sentCharacters } from '../nai/payload'
+import type { BuildOptions, CharacterReferenceOptions, NaiImagePayload, VibeOptions } from '../nai/payload'
 import type { CharacterPromptInput, GenerationRequest } from '../nai/types'
 import {
   makeThumb,
@@ -43,6 +54,8 @@ import { primeImageUrl, useHistory } from './history'
 import { cancelSavedProject, newRequestId, queueStore, resumeDrawFor, savedBatchCancelled, type ResumeEntry } from './queue-persist'
 import { lowSpaceWarning } from '../storage'
 import { mergePromptParts, usePrompt } from './prompt'
+import { countPromptTokens, type TokenCounts } from '../lib/tokens'
+import { askTokenLimit, useTokenWarn } from './tokenWarn'
 import { useRefs, vibeKey, type CharRef, type Vibe } from './refs'
 import { toast } from './toast'
 import { useSettings } from './settings'
@@ -269,6 +282,222 @@ export function buildRequest(seed: number): GenerationRequest {
   }
 }
 
+/** 한 장을 뽑을 때 쓰는 것 — 실제 생성은 배치가 이어 쓰는 상태를, "보낼 문장 보기"·토큰 경고는 새 상태를 준다 */
+export interface ItemDraw {
+  /** 슬롯·변형·조각 무작위 뽑기 */
+  rng: () => number
+  /** true면 순차 조각(<*이름>)의 차례를 넘기지 않는다 (미리보기) */
+  peek: boolean
+  drawStates: Map<string, DrawState>
+  /** "배치에 한 번" 순차가 이 배치에서 시작할 자리 */
+  cursors?: CastCursors
+}
+
+/** 한 장의 요청 — 보낼 모델·문장·캐릭터가 모두 정해진 것 */
+export interface ComposedItem {
+  request: GenerationRequest
+  /** 기록에 남길 설정 (원문 — 주석 포함) */
+  snap: SettingsSnapshot
+  castPlan: CastPlan | null
+  castRes: CastResolution | null
+  countFix?: CastSent['countFix']
+  /** 이 장에서 알릴 참고 문구 (뽑기·인원 태그) */
+  notes: string[]
+}
+
+/**
+ * 배치의 한 장을 요청으로 만든다 — 실제 생성(runBatch)과 "보낼 문장 보기"·토큰 한도 경고가 같이 쓴다.
+ * - model: 실제로 보낼 모델 (인페인트면 인페인트 모델) — 캐릭터 수 한도·위치 형식도 이 모델 기준
+ * - 주석(#) 줄은 칸마다 먼저 뺀다: 앞 칸의 마지막 줄이 주석이면 뒤에 붙는 씬 프롬프트가 함께 지워지고,
+ *   주석 속 순차 조각이 차례를 넘기기 때문이다 (NAIS3 preprocessRequest와 같은 순서: 주석 → 조각)
+ * - 화면이 이 모델에서 감추는 설정(Variety+·노이즈 스케줄)은 기본값으로 (hiddenParamsFor)
+ */
+export function composeItem(batch: Batch, item: PlanItem, model: string, seed: number, draw: ItemDraw): ComposedItem {
+  // ── Phase 5: 프로젝트 장은 그 조합의 프롬프트·캐릭터로 (화면 프롬프트를 통째로 대신) — 아래 base·snap은 이 장의 것
+  const { base, snap } = item.project ? projectItemRequest(batch, item.project, item.size) : batch
+  const caps = modelCapabilities(model)
+  // 조각(와일드카드)은 장마다 새로 뽑는다. 다시 생성은 이미 치환이 끝난 문장을 그대로 보낸다
+  const wild = (text: string): string => {
+    const clean = removeComments(text)
+    return batch.verbatim ? clean : processWildcards(clean, batch.fragments, draw.rng, draw.peek)
+  }
+  // ── Phase 2: 출연 슬롯·변형을 장마다 뽑는다 (캡션을 합친 뒤 조각 치환). 씬 출연은 그 씬의 고정 슬롯
+  const castPlan = item.cast ?? batch.cast
+  const castRes: CastResolution | null = castPlan
+    ? resolveCast(castPlan, drawStateFor(draw.drawStates, castPlan.options, item.scene?.id, draw.cursors), draw.rng, caps.maxCharacters)
+    : null
+  const characterPrompts = castRes
+    ? resolvedPrompts(castRes, model, wild)
+    : base.characterPrompts.map((c) => ({ ...c, prompt: wild(c.prompt), negativePrompt: wild(c.negativePrompt) }))
+  let mainPrompt = wild(appendPrompt(removeComments(base.prompt), removeComments(item.scene?.prompt ?? '')))
+  let countFix: CastSent['countFix']
+  const notes: string[] = []
+  if (castRes && castPlan) {
+    // 인원 태그(2girls 등)가 실제 캐릭터 수와 다르면 고쳐 보내거나(설정) 알린다
+    const fix = castPlan.options.autoCountTags ? fixPeopleCount(mainPrompt, characterPrompts) : null
+    if (fix) {
+      mainPrompt = fix.prompt
+      countFix = { from: fix.from, to: fix.to }
+    }
+    const check = fix ? null : checkPeopleCount(mainPrompt, characterPrompts.length)
+    notes.push(
+      ...castRes.notes,
+      ...(check?.conflict ? [`인원 태그(${check.tags.join(', ')})와 캐릭터 ${check.actual}명이 맞지 않습니다`] : [])
+    )
+  }
+  const request: GenerationRequest = {
+    ...base,
+    ...(item.size ?? {}),
+    ...hiddenParamsFor(base.model),
+    model,
+    seed,
+    prompt: mainPrompt,
+    negativePrompt: wild(appendPrompt(removeComments(base.negativePrompt), removeComments(item.scene?.negative ?? ''))),
+    characterPrompts,
+    // 위치를 하나라도 정했으면 좌표 사용 (씬 출연은 그 씬에 정한 위치, 정하지 않았으면 AI 선택)
+    useCoords: characterPrompts.some((c) => c.enabled && c.center)
+  }
+  return { request, snap, castPlan: castPlan ?? null, castRes, ...(countFix ? { countFix } : {}), notes }
+}
+
+/** 순차 조각 카운터를 새 배치처럼 비운 채로 fn을 돌리고 되돌린다 (미리보기 — 동기 함수만) */
+function withFreshCounters<T>(fn: () => T): T {
+  const saved = sequentialCounterEntries()
+  resetSequentialCounters()
+  try {
+    return fn()
+  } finally {
+    restoreSequentialCounters(saved)
+  }
+}
+
+/** 배치를 보낼 모델 (인페인트 마스크가 있으면 인페인트 모델) — 마스크가 비어 있으면 실제로는 i2i로 간다 */
+function batchSentModel(batch: Pick<Batch, 'base' | 'source'>): string {
+  return sentModelFor(batch.base.model, !!(batch.source.image && batch.source.mask))
+}
+
+/** 이 배치가 처음 시작할 때의 순서 자리 (화면 설정으로 누른 배치만) */
+function startCursors(batch: Batch): CastCursors | undefined {
+  return batch.continueSequence && !batch.verbatim ? cleanCursors(useCharacters.getState().cursors) : undefined
+}
+
+/** 한 장을 표본으로 뽑아 본다 — 순차 조각은 새 배치의 첫 차례, 무작위는 rng로 (아무 상태도 바꾸지 않는다) */
+export function sampleItem(batch: Batch, item: PlanItem, rng: () => number): ComposedItem {
+  const cursors = startCursors(batch)
+  return withFreshCounters(() =>
+    composeItem(batch, item, batchSentModel(batch), 0, { rng, peek: true, drawStates: new Map(), ...(cursors ? { cursors } : {}) })
+  )
+}
+
+/** 보낼 문장 중 토큰 한도와 비교하는 것 — 메인 프롬프트와 캐릭터 프롬프트들 (보낼 payload에서 꺼낸다) */
+export function promptTextsOf(payload: NaiImagePayload): string[] {
+  const v4 = payload.parameters.v4_prompt as { caption: { char_captions: { char_caption: string }[] } }
+  return [payload.input, ...v4.caption.char_captions.map((c) => c.char_caption)]
+}
+
+/** "보낼 문장 보기" — 다음 한 장(메인 프롬프트)을 실제 생성과 같은 함수로 만들어 본다 */
+export interface SendPreview {
+  /** 실제로 보낼 모델 */
+  model: string
+  inpaint: boolean
+  payload: NaiImagePayload
+  /** payload의 캐릭터 캡션과 같은 순서 (이름 표시용) */
+  chars: CharacterPromptInput[]
+  notes: string[]
+}
+
+/** 화면 설정으로 메인 프롬프트 배치를 만든다 — 스토어가 만들어질 때 buildBatch로 채운다 */
+let mainBatchBuilder: () => Batch | string = () => '준비 중입니다'
+
+export function previewNextSend(rng: () => number = Math.random): SendPreview | string {
+  const batch = mainBatchBuilder()
+  if (typeof batch === 'string') return batch
+  const composed = sampleItem(batch, batch.plan[0], rng)
+  return {
+    model: composed.request.model,
+    inpaint: !!(batch.source.image && batch.source.mask),
+    payload: buildGenerateImagePayload(composed.request),
+    chars: sentCharacters(composed.request),
+    notes: composed.notes
+  }
+}
+
+/** 토큰 한도를 넘는 프롬프트 (생성 전 경고용) */
+export interface TokenOverflow {
+  count: number
+  limit: number
+  /** 씬 배치면 넘은 씬 이름 */
+  scene?: string
+}
+
+/** 한 배치에서 토큰 한도를 확인할 장 — 씬마다 첫 장 (프롬프트가 씬마다 다르다), 그 밖은 첫 장 */
+function itemsToCheck(plan: readonly PlanItem[]): PlanItem[] {
+  const seen = new Set<number | undefined>()
+  const out: PlanItem[] = []
+  for (const item of plan) {
+    const key = item.scene?.id
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push(item)
+    if (out.length >= 20) break
+  }
+  return out
+}
+
+/**
+ * 이 배치의 보낼 문장이 모델의 토큰 한도를 넘는지 — 프롬프트 칸의 토큰 표시와 같이 메인 + 캐릭터 프롬프트의 합으로,
+ * 무작위 조각·슬롯은 첫 후보로 센다. 넘지 않거나 셀 수 없으면 null
+ */
+export async function tokenOverflow(
+  batch: Batch,
+  count: (model: string, texts: string[]) => Promise<TokenCounts | null> = (model, texts) => countPromptTokens(model, texts, true)
+): Promise<TokenOverflow | null> {
+  if (batch.verbatim) return null
+  const model = batchSentModel(batch)
+  const limit = promptTokenLimit(model)
+  for (const item of itemsToCheck(batch.plan)) {
+    const { request } = sampleItem(batch, item, () => 0)
+    const counted = await count(model, promptTextsOf(buildGenerateImagePayload(request)))
+    if (counted && counted.total > limit) return { count: counted.total, limit, ...(item.scene ? { scene: item.scene.name } : {}) }
+  }
+  return null
+}
+
+/** 토큰 수를 세는 데 이보다 오래 걸리면(사전·워커를 못 읽음) 묻지 않고 생성한다 */
+const TOKEN_CHECK_MS = 5000
+
+/** 시간 안에 끝나지 않거나 실패하면 null */
+function withTimeout<T>(p: Promise<T | null>, ms: number): Promise<T | null> {
+  return new Promise((resolve) => {
+    const t = setTimeout(() => resolve(null), ms)
+    p.then(
+      (v) => {
+        clearTimeout(t)
+        resolve(v)
+      },
+      () => {
+        clearTimeout(t)
+        resolve(null)
+      }
+    )
+  })
+}
+
+const NO_RESERVED_SCENE = '예약된 씬이 없습니다. 씬 카드에서 장수를 정해 주세요'
+
+/** 씬 배치 이름 — 씬 하나면 그 이름, 여럿이면 개수 */
+function sceneBatchLabel(plan: readonly PlanItem[]): string {
+  const names = new Map<number, string>()
+  for (const item of plan) if (item.scene) names.set(item.scene.id, item.scene.name)
+  const [only] = names.values()
+  return names.size === 1 ? `씬 ${only} · ${plan.length}장` : `씬 ${names.size}개 · ${plan.length}장`
+}
+
+/** 토큰 경고 문구 */
+export function tokenOverflowMessage(o: TokenOverflow): string {
+  return `프롬프트가 토큰 한도(${o.limit})를 넘어 뒷부분이 잘립니다${o.scene ? ` (씬 ${o.scene}: ${o.count})` : ` (지금 ${o.count})`}. 그래도 생성할까요?`
+}
+
 export const useGeneration = create<GenerationState>()((set, get) => {
   /** 씬 예약을 배치가 가져가거나(+) 돌려줄 때(−) 진행 중 표시를 맞춘다 */
   const claim = (sceneId: number, delta: number): void =>
@@ -329,7 +558,36 @@ export const useGeneration = create<GenerationState>()((set, get) => {
   const syncQueue = (): void =>
     set({ queue: pendingBatches.map((b) => ({ id: b.id, label: b.label, count: b.plan.length })) })
 
-  /** 지금 화면의 설정으로 배치를 만든다 (씬 배치는 이 순간 예약을 가져간다). 만들 수 없으면 이유 */
+  /**
+   * 씬 배치가 예약을 가져간다 — 묻는 창(토큰 한도·저장 공간)을 닫고 보내기로 한 뒤에, 대기열 저장 바로 앞에서.
+   * 창이 떠 있는 동안 앱이 죽으면 예약이 그대로 남는다. 그 사이 다른 배치가 같은 씬의 예약을 가져갔으면
+   * 남은 만큼만 뽑는다 (같은 장을 두 번 뽑지 않게). 하나도 남지 않았으면 이유
+   */
+  const takeReserves = (batch: Batch): Batch | string => {
+    const want = new Map<number, number>()
+    for (const item of batch.plan) if (item.scene?.reserved) want.set(item.scene.id, (want.get(item.scene.id) ?? 0) + 1)
+    if (!want.size) return batch
+    const scenes = useScenes.getState().scenes
+    const take = new Map<number, number>()
+    for (const [id, n] of want) take.set(id, Math.max(0, Math.min(n, scenes.find((x) => x.id === id)?.reserve ?? 0)))
+    const used = new Map<number, number>()
+    const plan = batch.plan.filter((item) => {
+      if (!item.scene?.reserved) return true
+      const k = used.get(item.scene.id) ?? 0
+      if (k >= (take.get(item.scene.id) ?? 0)) return false
+      used.set(item.scene.id, k + 1)
+      return true
+    })
+    if (!plan.length) return NO_RESERVED_SCENE
+    for (const [id, n] of take) {
+      if (!n) continue
+      claim(id, n)
+      useScenes.getState().bumpReserve([id], -n)
+    }
+    return plan.length === batch.plan.length ? batch : { ...batch, plan, label: sceneBatchLabel(plan) }
+  }
+
+  /** 지금 화면의 설정으로 배치를 만든다 (씬 예약은 아직 가져가지 않는다 — takeReserves). 만들 수 없으면 이유 */
   const buildBatch = (opts?: { scenes?: number[]; regenerate?: HistoryMeta; redraw?: boolean }): Batch | string => {
     const sceneIds = opts?.scenes
     const regen = opts?.regenerate
@@ -428,13 +686,9 @@ export const useGeneration = create<GenerationState>()((set, get) => {
           })
         }
       }
-      if (!plan.length) return '예약된 씬이 없습니다. 씬 카드에서 장수를 정해 주세요'
-      // 예약을 이 배치가 가져간다 — 대기 중에 다시 눌러도 같은 장을 두 번 뽑지 않게
-      for (const sc of picked) {
-        claim(sc.id, sc.reserve)
-        useScenes.getState().setReserve(sc.id, 0)
-      }
-      label = picked.length === 1 ? `씬 ${picked[0].name} · ${plan.length}장` : `씬 ${picked.length}개 · ${plan.length}장`
+      if (!plan.length) return NO_RESERVED_SCENE
+      // 예약은 아직 가져가지 않는다 — 묻는 창을 닫은 뒤 takeReserves가 (창이 떠 있는 동안 앱이 죽어도 예약이 남게)
+      label = sceneBatchLabel(plan)
     } else {
       const count = Math.max(1, Math.floor(prompt.count))
       for (let i = 0; i < count; i++) plan.push({ offset: i })
@@ -465,11 +719,13 @@ export const useGeneration = create<GenerationState>()((set, get) => {
     }
   }
 
+  // "보낼 문장 보기"가 메인 프롬프트 배치를 같은 함수로 만들어 본다 (만들기만 해서는 씬 예약을 가져가지 않는다)
+  mainBatchBuilder = () => buildBatch()
+
   /** 배치 하나를 끝까지(또는 멈출 때까지) 돌린다 */
   const runBatch = async (batch: Batch, token: string, signal: AbortSignal): Promise<BatchOutcome> => {
     const settings = useSettings.getState()
     const { base, fixedSeed, source, plan } = batch // ── Phase 5: snap은 장마다 정한다 (아래 루프)
-    const caps = modelCapabilities(base.model)
     const count = plan.length
     const generated = new Set<number>()
     set({ phase: 'preparing', total: count, done: 0, failed: 0, error: null, startedAt: Date.now(), currentLabel: batch.label })
@@ -535,16 +791,18 @@ export const useGeneration = create<GenerationState>()((set, get) => {
       }
       const kind = i2iBase ? (i2iBase.maskBase64 ? 'inpaint' : 'i2i') : 't2i'
 
-      // ── 정밀 레퍼런스 준비 (배치당 1회). 모델이 받는 종류만, 모델에 맞는 크기·강도로 보낸다
+      // ── 정밀 레퍼런스 준비 (배치당 1회). 실제로 보낼 모델(인페인트면 인페인트 모델)이 받는 종류만, 그 모델에 맞는
+      // 크기·강도로 보낸다 — V5 Curated 인페인트는 V4.5 Curated 인페인트 모델이라 V4.5 규칙으로 (NAIS3 referenceModel)
+      const sentCaps = modelCapabilities(model)
       const characterReferences: CharacterReferenceOptions[] = []
-      for (const r of referencesForModel(batch.charRefs, base.model, kind === 'inpaint')) {
+      for (const r of referencesForModel(batch.charRefs, model, kind === 'inpaint')) {
         characterReferences.push({
-          referenceType: referenceCaption(r.type, r.sameOutfit, caps)!,
-          strength: clampReferenceStrength(r.strength, caps),
+          referenceType: referenceCaption(r.type, r.sameOutfit, sentCaps)!,
+          strength: clampReferenceStrength(r.strength, sentCaps),
           // Fidelity가 없는 모델(V5)은 secondary strength가 0이 되도록 1로 보낸다
-          fidelity: caps.referenceFidelity ? r.fidelity : 1,
+          fidelity: sentCaps.referenceFidelity ? r.fidelity : 1,
           imageBase64:
-            caps.referencePreprocess === 'bucket'
+            sentCaps.referencePreprocess === 'bucket'
               ? await processCharRefImageV5(r.image)
               : await processCharRefImage(r.image)
         })
@@ -559,56 +817,20 @@ export const useGeneration = create<GenerationState>()((set, get) => {
         let reqId = ''
         // 이 장을 뽑기 전 뽑기 상태 — "보냄"과 함께 남겨, 앱이 죽어도 이어서 생성이 같은 자리에서 이어 뽑는다
         const drawBefore = batch.verbatim ? null : drawSnapshot(drawStates, sequence)
-        // ── Phase 5: 프로젝트 장은 그 조합의 프롬프트·캐릭터로 (화면 프롬프트를 통째로 대신) — 아래 base·snap은 이 장의 것
-        const { base, snap } = item.project ? projectItemRequest(batch, item.project, item.size) : batch
         const seed =
           fixedSeed === null || !Number.isFinite(fixedSeed)
             ? randomSeed()
             : (fixedSeed + item.offset) % 4294967296
-        // 조각(와일드카드)은 장마다 새로 뽑는다. 다시 생성은 이미 치환이 끝난 문장을 그대로 보낸다
-        const wild = (text: string): string => (batch.verbatim ? text : processWildcards(text, batch.fragments))
-        // ── Phase 2: 출연 슬롯·변형을 장마다 뽑는다 (캡션을 합친 뒤 조각 치환). 씬 출연은 그 씬의 고정 슬롯
-        const castPlan = item.cast ?? batch.cast
-        const castRes: CastResolution | null = castPlan
-          ? resolveCast(
-              castPlan,
-              drawStateFor(drawStates, castPlan.options, item.scene?.id, cursors),
-              Math.random,
-              caps.maxCharacters
-            )
-          : null
-        const characterPrompts = castRes
-          ? resolvedPrompts(castRes, base.model, wild)
-          : base.characterPrompts.map((c) => ({ ...c, prompt: wild(c.prompt), negativePrompt: wild(c.negativePrompt) }))
-        let mainPrompt = wild(appendPrompt(base.prompt, item.scene?.prompt ?? ''))
-        let countFix: CastSent['countFix']
-        if (castRes && castPlan) {
-          // 인원 태그(2girls 등)가 실제 캐릭터 수와 다르면 고쳐 보내거나(설정) 배치마다 한 번 알린다
-          const fix = castPlan.options.autoCountTags ? fixPeopleCount(mainPrompt, characterPrompts) : null
-          if (fix) {
-            mainPrompt = fix.prompt
-            countFix = { from: fix.from, to: fix.to }
-          }
-          const check = fix ? null : checkPeopleCount(mainPrompt, characterPrompts.length)
-          const notes = [
-            ...castRes.notes,
-            ...(check?.conflict ? [`인원 태그(${check.tags.join(', ')})와 캐릭터 ${check.actual}명이 맞지 않습니다`] : [])
-          ]
-          // 같은 문구는 배치에 한 번만 (알림이 한 줄이라 이번 장의 새 문구를 합쳐 띄운다)
-          const fresh = notes.filter((n) => !castNotes.has(n) && castNotes.size < 8 && castNotes.add(n))
-          if (fresh.length) toast(fresh.join(' · '), true)
-        }
-        const request: GenerationRequest = {
-          ...base,
-          ...(item.size ?? {}),
-          model,
-          seed,
-          prompt: mainPrompt,
-          negativePrompt: wild(appendPrompt(base.negativePrompt, item.scene?.negative ?? '')),
-          characterPrompts,
-          // 위치를 하나라도 정했으면 좌표 사용 (씬 출연은 그 씬에 정한 위치, 정하지 않았으면 AI 선택)
-          useCoords: characterPrompts.some((c) => c.enabled && c.center)
-        }
+        // 이 장의 요청 — 프롬프트·조각·출연 뽑기는 composeItem (보낼 문장 보기와 같은 함수)
+        const { request, snap, castPlan, castRes, countFix, notes } = composeItem(batch, item, model, seed, {
+          rng: Math.random,
+          peek: false,
+          drawStates,
+          ...(cursors ? { cursors } : {})
+        })
+        // 같은 문구는 배치에 한 번만 (알림이 한 줄이라 이번 장의 새 문구를 합쳐 띄운다)
+        const fresh = notes.filter((n) => !castNotes.has(n) && castNotes.size < 8 && castNotes.add(n))
+        if (fresh.length) toast(fresh.join(' · '), true)
         const buildOpts: BuildOptions = {
           ...(vibes.length ? { vibes } : {}),
           ...(characterReferences.length ? { characterReferences } : {}),
@@ -782,7 +1004,7 @@ export const useGeneration = create<GenerationState>()((set, get) => {
                 .catch((e: Error) => set({ error: `갤러리 저장 실패: ${e.message}` }))
             }
             // V5는 할당량 게이지가 장마다 줄어드는 것이 보이도록 매번, 그 밖에는 10장마다 잔액을 새로 읽는다
-            if (isV5Model(base.model) || (i + 1) % 10 === 0) void useSettings.getState().refreshSubscription()
+            if (isV5Model(model) || (i + 1) % 10 === 0) void useSettings.getState().refreshSubscription()
             timing.processMs += performance.now() - received
           })()
           // 중지로 기다림이 먼저 끝난 뒤 저장이 실패해도 처리되지 않은 오류로 남지 않게 한다
@@ -988,26 +1210,33 @@ export const useGeneration = create<GenerationState>()((set, get) => {
       // 배치가 두 번(두 배 비용) 들어가지 않게 막는다. 생성 중 대기열 추가는 누를 때마다 넣는 게 맞다
       const fresh = !get().running
       if (fresh && preparingFresh) return
-      const batch = buildBatch(opts)
-      if (typeof batch === 'string') {
-        if (get().running) toast(batch, true)
-        else set({ error: batch })
-        return
+      const fail = (why: string): void => {
+        if (get().running) toast(why, true)
+        else set({ error: why })
       }
-      // 저장 공간이 모자랄 것 같으면 묻는다 (설정은 이미 누른 순간의 것으로 묶였다)
+      const built = buildBatch(opts)
+      if (typeof built === 'string') return fail(built)
+      // 저장 공간이 모자랄 것 같으면 묻는다 (설정은 이미 누른 순간의 것으로 묶였다).
+      // 묻는 동안은 씬 예약을 가져가지 않는다 — 그만두면 돌려줄 것이 없고, 앱이 죽어도 예약이 남는다
       if (fresh) preparingFresh = true
       let warning: string | null = null
       try {
-        warning = await lowSpaceWarning(batch.plan.length)
+        // 프롬프트가 토큰 한도를 넘으면 뒷부분이 잘린다 — 누른 순간에만 묻는다 (이미 대기열에 들어간 배치·이어서 생성·
+        // 프로젝트 배치는 묻지 않는다). 다시 생성은 이미 한 번 보낸 문장이라 묻지 않는다
+        if (!opts?.regenerate && !useTokenWarn.getState().off) {
+          const overflow = await withTimeout(tokenOverflow(built), TOKEN_CHECK_MS)
+          if (overflow && !(await askTokenLimit(tokenOverflowMessage(overflow)))) return
+        }
+        warning = await lowSpaceWarning(built.plan.length)
       } catch {
         warning = null
       } finally {
         if (fresh) preparingFresh = false
       }
-      if (warning && !window.confirm(warning)) {
-        release(batch.plan)
-        return
-      }
+      if (warning && !window.confirm(warning)) return
+      // 보내기로 했다 — 이제 씬 예약을 가져가고, 바로 이어서 배치를 저장한다
+      const batch = takeReserves(built)
+      if (typeof batch === 'string') return fail(batch)
       // 앱이 죽어도 이어서 할 수 있게 배치를 저장한다 (첫 장의 "보냄" 기록보다 먼저 쓰인다)
       void queueStore.save(batch)
       if (get().running) {
@@ -1060,23 +1289,27 @@ export function estimateCurrent(
   override?: { width: number; height: number; batchCount: number }
 ): AnlasEstimate {
   const p = usePrompt.getState()
+  // 바이브는 화면 모델 기준으로 싣는다 (생성 배치와 같이)
   const caps = modelCapabilities(p.params.model)
   const source = useSource.getState()
+  const inpaint = !!(source.image && source.mask)
   const refs = useRefs.getState()
   const vibes = caps.vibes ? refs.vibes.filter((v) => v.enabled) : []
   const sub = useSettings.getState().subscription
   return estimateAnlas({
-    model: p.params.model,
+    // 값은 실제로 보낼 모델로 매긴다 — V5 Curated 인페인트는 V4.5 인페인트 모델 값 (NAIS3 estimateModel)
+    model: sentModelFor(p.params.model, inpaint),
     width: override?.width ?? p.params.width,
     height: override?.height ?? p.params.height,
     steps: p.params.steps,
     strength: source.image ? source.strength : 1,
-    charRefCount: referencesForModel(refs.charRefs, p.params.model, !!(source.image && source.mask)).length,
+    charRefCount: referencesForModel(refs.charRefs, p.params.model, inpaint).length,
     isOpus: sub?.tier === 'opus',
     batchCount: override?.batchCount ?? Math.max(1, p.count),
     unencodedVibes: vibes.filter((v) => !v.encodings[vibeKey(p.params.model, v.infoExtracted)]).length,
     vibeCount: vibes.length,
-    opusUsageExhausted: sub?.usage ? sub.usage.isNegative : undefined
+    // 0%여도 소진이다 (부스트가 남았으면 아님) — isNegative만 보면 0%인데도 "V5 게이지"(무료)로 보였다
+    opusUsageExhausted: sub?.usage ? isOpusUsageDepleted(sub.usage) : undefined
   })
 }
 
