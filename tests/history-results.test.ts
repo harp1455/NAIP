@@ -401,6 +401,12 @@ describe('saving to the gallery', () => {
     const [m4] = await db.getMetas([4])
     expect(await quickSave(m4, quickSaveOptions()!)).toMatch(/^A\/NAIP_\d{8}_\d{9}_1004\.png$/)
     expect(useSettings.getState().nameCounters).toEqual({ 'A/char': 7 })
+
+    // 복원한 백업의 값이 이상하면 바로 저장하지 않고 저장 시트를 연다. 쓸 수 없는 글자는 걷어 낸다
+    useSettings.setState({ saveBase: 42 as never })
+    expect(quickSaveOptions()).toBeNull()
+    useSettings.setState({ saveBase: 'a/b' })
+    expect(quickSaveOptions()!.base).toBe('a_b')
   })
 
   it('the quick save button opens the sheet the first time, for a saved image and on long press', async () => {

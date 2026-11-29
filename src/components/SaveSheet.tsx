@@ -25,7 +25,7 @@ export function SaveSheet(): ReactNode {
   const [strip, setStrip] = useState(settings.stripMeta)
   const [names, setNames] = useState<Record<number, string>>({})
   const [mode, setMode] = useState<'auto' | 'manual'>(ids.length > ROWS ? 'auto' : settings.nameMode)
-  const [base, setBase] = useState(settings.saveBase ?? '')
+  const [base, setBase] = useState(typeof settings.saveBase === 'string' ? settings.saveBase : '')
   const [progress, setProgress] = useState<number | null>(null)
   const [error, setError] = useState<string | null>(null)
   // 목록에 보일 앞쪽 그림 (나머지는 저장할 때 조금씩 읽는다)

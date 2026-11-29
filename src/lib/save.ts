@@ -5,7 +5,7 @@
 import * as db from './db'
 import type { HistoryMeta } from './db'
 import { STRIP_CONCURRENCY, stripMetadata } from './strip'
-import { isNative, saveToGallery } from './native'
+import { cleanFileName, isNative, saveToGallery } from './native'
 import { assignName, bumpCounters, startPlan, type NameOptions, type NamePlan } from './saveNames'
 import { saveStoredToGallery } from '../storage/export'
 import { useHistory } from '../stores/history'
@@ -127,8 +127,9 @@ export async function saveImages(
 /** 바로 저장에 쓸 지난 설정 (저장 시트로 저장한 적이 없으면 null) */
 export function quickSaveOptions(): SaveOptions | null {
   const s = useSettings.getState()
-  if (s.saveBase === null) return null
-  return { folder: s.saveFolder, strip: s.stripMeta, mode: 'auto', base: s.saveBase }
+  // 백업에서 온 값이 글이 아닐 수도 있다 (복원은 설정을 다시 읽지 않고 바로 넣는다) — 그때는 저장 시트를 연다
+  if (typeof s.saveBase !== 'string') return null
+  return { folder: s.saveFolder, strip: s.stripMeta, mode: 'auto', base: cleanFileName(s.saveBase) }
 }
 
 /** 바로 저장은 한 번에 한 장씩 — 번호를 읽고 올리는 사이에 다른 장이 같은 번호를 쓰지 않게 */
@@ -173,5 +174,5 @@ export async function quickSaveOrOpen(meta: HistoryMeta, sheet = false): Promise
 
 /** 지난 설정으로 바로 저장할 수 있는지 (단추 이름 고르기용) */
 export function useQuickSaveReady(): boolean {
-  return useSettings((s) => s.saveBase !== null)
+  return useSettings((s) => typeof s.saveBase === 'string')
 }
