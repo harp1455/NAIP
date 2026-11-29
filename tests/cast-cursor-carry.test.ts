@@ -284,3 +284,45 @@ describe('설정 적용 되돌리기 never moves a live sequential slot backward
     expect(await press()).toEqual([['minji', 'seoyeon']])
   }, 20000)
 })
+
+describe('처음부터 on a parked slot is not undone by a later unrelated reset', () => {
+  it('slot X + 되돌리기, 처음부터 on that slot, slot X again, another key reset, 되돌리기: the slot starts over', async () => {
+    cast([seqSlot()])
+    expect(await press()).toEqual([['minji']])
+    expect(await press()).toEqual([['haneul']])
+    // 앞서 슬롯 X → 되돌리기를 한 번 해 기억해 둔 자리가 남는다
+    const r1 = st().takeSlots([SLOT])!
+    st().restoreSlots(r1)
+    expect(await press()).toEqual([['yuryeong']])
+    // 그 슬롯을 처음부터로
+    st().resetCursors([`slot:${SLOT}`])
+    const r2 = st().takeSlots([SLOT])!
+    // 슬롯이 빠진 동안 상관없는 다른 순서를 처음부터로 — 빠진 슬롯의 처음부터 기록이 버려진다
+    st().resetCursors(['var:1:1'])
+    st().restoreSlots(r2)
+    // 예전: 버린 기록 때문에 기억해 둔 예전 자리(2)가 되살아나 유령부터 그렸다
+    expect(await press()).toEqual([['minji']])
+  }, 20000)
+
+  it('the same through a cast set load, a mode change in the loaded set (pruneDead) and the set undo', async () => {
+    cast([seqSlot()])
+    const setId = (() => {
+      const now = st().slots
+      useCharacters.setState({ slots: [{ ...seqSlot(), id: 91 }] })
+      const id = st().saveCastSet('seq')
+      useCharacters.setState({ slots: now })
+      return id
+    })()
+    expect(await press()).toEqual([['minji']])
+    expect(await press()).toEqual([['haneul']])
+    const l1 = st().loadCastSet(setId)!
+    st().restoreSlotSetup(l1.before)
+    expect(await press()).toEqual([['yuryeong']])
+    st().resetCursors([`slot:${SLOT}`])
+    const l2 = st().loadCastSet(setId)!
+    await press()
+    st().patchSlot(st().slots[0].id, { mode: 'random' })
+    st().restoreSlotSetup(l2.before)
+    expect(await press()).toEqual([['minji']])
+  }, 20000)
+})

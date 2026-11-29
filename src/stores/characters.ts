@@ -373,7 +373,13 @@ function resetKeys(
   const old = cursorResetsOf(s)
   const wipe = old['*'] ?? 0
   const resets: CursorResets = old['*'] !== undefined ? { '*': wipe } : {}
-  for (const [k, v] of Object.entries(old)) if (k !== '*' && v > wipe && cursorTargetExists(k, s)) resets[k] = v
+  for (const [k, v] of Object.entries(old)) {
+    if (k === '*' || v <= wipe) continue
+    if (cursorTargetExists(k, s)) resets[k] = v
+    // 빠진 슬롯의 기록을 버리면, 그 기록이 막던 그 슬롯의 기억해 둔 예전 자리(parked)도 함께 버린다 —
+    // 아니면 처음부터로 되돌린 뒤의 다른 처음부터가 그 예전 자리를 되살려 되돌리기가 옛 차례에서 이어 갔다
+    else forgetParkedBefore(k, v)
+  }
   for (const k of drop) resets[k] = epoch
   return { cursors: pruneCursors(s.cursors, (k) => !drop.has(k)), cursorEpoch: epoch, cursorResets: resets }
 }
@@ -508,6 +514,12 @@ function park(s: CursorState, cursors: CastCursors, epoch: number): void {
     if (parked.size <= PARKED_MAX) break
     parked.delete(k)
   }
+}
+
+/** 그 열쇠의 기억해 둔 자리가 epoch 전에 맞던 것이면 잊는다 (그 뒤 처음부터로 되돌린 기록을 버릴 때) */
+function forgetParkedBefore(key: string, epoch: number): void {
+  const p = parked.get(key)
+  if (p && p.epoch < epoch) parked.delete(key)
 }
 
 /** 빠진 슬롯의 기억해 둔 자리 (없거나 그 뒤 처음부터로 되돌렸으면 0) */
