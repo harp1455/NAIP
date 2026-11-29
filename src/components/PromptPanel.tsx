@@ -1,6 +1,6 @@
 import { useMemo, useState, type ReactNode } from 'react'
 import { ChevronDown, FileSearch, Image as ImageIcon, Layers, Puzzle, ScanFace, ScanText, Users, Wand2 } from 'lucide-react'
-import { modelCapabilities, promptTokenLimit, isMediumEffortModel, MEDIUM_EFFORT_FIXED } from '../nai/models'
+import { modelCapabilities, promptTokenLimit, isMediumEffortModel, MEDIUM_EFFORT_FIXED, sentModelFor } from '../nai/models'
 import { mergeQualityTags, mergeUcPresetForModel, removeComments } from '../nai/presets'
 import { fromMetadata } from '../lib/apply'
 import { pickImageFiles } from '../lib/image'
@@ -79,7 +79,9 @@ export function PromptPanel(props: { open: (s: SheetName) => void }): ReactNode 
     })
   }
   const caps = modelCapabilities(p.params.model)
-  const limit = promptTokenLimit(p.params.model)
+  // 토큰은 실제로 보낼 모델로 센다 (V5 Curated 인페인트는 V4.5 인페인트 모델 — 보낼 문장 보기·생성 전 경고와 같은 한도)
+  const sentModel = sentModelFor(p.params.model, !!(source.image && source.mask))
+  const limit = promptTokenLimit(sentModel)
   const medium = isMediumEffortModel(p.params.model)
 
   // 토큰 수·인원 확인용 예시 — 무작위 슬롯·변형은 첫 후보로 고정해 화면이 흔들리지 않게 한다
@@ -95,11 +97,11 @@ export function PromptPanel(props: { open: (s: SheetName) => void }): ReactNode 
   const mergedUc = mergeUcPresetForModel(
     medium ? '' : removeComments(p.negative),
     medium ? MEDIUM_EFFORT_FIXED.ucPreset : p.params.ucPreset,
-    p.params.model,
+    sentModel,
     merged
   )
-  const posCount = useTokenCount(p.params.model, [merged, ...activeChars.map((c) => c.prompt)])
-  const negCount = useTokenCount(p.params.model, [mergedUc, ...activeChars.map((c) => c.negative)])
+  const posCount = useTokenCount(sentModel, [merged, ...activeChars.map((c) => c.prompt)])
+  const negCount = useTokenCount(sentModel, [mergedUc, ...activeChars.map((c) => c.negative)])
 
   const preset = p.presets.find((x) => x.id === p.activePresetId)
   const edited = !!preset && hasUnsavedPrompt(p)

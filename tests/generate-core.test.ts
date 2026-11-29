@@ -563,6 +563,69 @@ describe('token limit warning', () => {
     }
   })
 
+  it('keeps scene reserves while the dialog is open and takes them only after 그래도 생성', async () => {
+    // 고치기 전: 묻는 창이 뜨기 전에 예약을 0으로 저장해, 창이 떠 있는 동안 앱이 죽으면 예약 8장이 사라졌다
+    const unhost = registerTokenWarnHost()
+    try {
+      usePrompt.setState({ base: long })
+      useScenes.setState({
+        scenes: [
+          { id: 1, name: '해변', folderId: null, prompt: 'beach', negative: '', size: null, reserve: 5 },
+          { id: 2, name: '숲', folderId: null, prompt: 'forest', negative: '', size: null, reserve: 3 }
+        ]
+      })
+      const run = useGeneration.getState().start({ scenes: [1, 2] })
+      await until(() => !!useTokenWarn.getState().pending)
+      expect(useScenes.getState().scenes.map((x) => x.reserve)).toEqual([5, 3])
+      expect(useGeneration.getState().sceneClaims).toEqual({})
+      answerTokenWarn(true, false)
+      await run
+      await idle()
+      expect(calls).toHaveLength(8)
+      expect(useScenes.getState().scenes.map((x) => x.reserve)).toEqual([0, 0])
+      expect(useGeneration.getState().sceneClaims).toEqual({})
+    } finally {
+      unhost()
+    }
+  })
+
+  it('takes only what is still reserved when another batch took some while asking', async () => {
+    const unhost = registerTokenWarnHost()
+    try {
+      usePrompt.setState({ base: long })
+      useScenes.setState({
+        scenes: [
+          { id: 1, name: '해변', folderId: null, prompt: 'beach', negative: '', size: null, reserve: 3 },
+          { id: 2, name: '숲', folderId: null, prompt: 'forest', negative: '', size: null, reserve: 2 }
+        ]
+      })
+      const run = useGeneration.getState().start({ scenes: [1, 2] })
+      await until(() => !!useTokenWarn.getState().pending)
+      // 묻는 동안 다른 배치가 해변 2장과 숲 전부를 가져갔다
+      useScenes.getState().setReserve(1, 1)
+      useScenes.getState().setReserve(2, 0)
+      answerTokenWarn(true, false)
+      await run
+      await idle()
+      expect(calls).toHaveLength(1)
+      expect(calls[0].request.prompt).toContain('beach')
+      expect(useScenes.getState().scenes.map((x) => x.reserve)).toEqual([0, 0])
+      expect(useHistory.getState().items[0].sceneName).toBe('해변')
+
+      // 모두 가져가 버렸으면 아무것도 보내지 않고 이유를 알린다
+      useScenes.getState().setReserve(2, 2)
+      const again = useGeneration.getState().start({ scenes: [2] })
+      await until(() => !!useTokenWarn.getState().pending)
+      useScenes.getState().setReserve(2, 0)
+      answerTokenWarn(true, false)
+      await again
+      expect(calls).toHaveLength(1)
+      expect(useGeneration.getState().error).toBe('예약된 씬이 없습니다. 씬 카드에서 장수를 정해 주세요')
+    } finally {
+      unhost()
+    }
+  })
+
   it('does not block when the count cannot be made', async () => {
     tokenCounter = () => Number.NaN
     usePrompt.setState({ base: long })
@@ -603,3 +666,36 @@ async function batchOf(): Promise<Batch> {
     continueSequence: true
   }
 }
+
+// ── 1b. 프로젝트 프롬프트의 주석 줄 ─────────────────────────────────────────
+
+describe('project prompts: a comment line does not swallow the next part', () => {
+  it('joinPrompt strips comments per part before joining', async () => {
+    const { joinPrompt } = await import('../src/project/matrix')
+    // 고치기 전: "masterpiece style\n# 메모, smile, beach" → 보낼 때 주석 줄째 지워져 "masterpiece style"
+    expect(joinPrompt('masterpiece style\n# 메모', 'smile', 'beach')).toBe('masterpiece style, smile, beach')
+    expect(joinPrompt('# 전부 주석', 'smile')).toBe('smile')
+    expect(joinPrompt('a\n# x\nb', 'c')).toBe('a\nb, c')
+  })
+
+  it('a project batch keeps axis values and character parts after a commented style prompt', async () => {
+    const { buildJob, expandMatrix } = await import('../src/project/matrix')
+    const { projectPlanItem } = await import('../src/project/batches')
+    const { createProject } = await import('../src/project')
+    const p = createProject('주석', { model: V45, width: 832, height: 1216 }, 1000)
+    p.stylePrompt = 'masterpiece style\n# 작가 메모'
+    p.negative = 'lowres\n# 메모'
+    p.characters = [{ id: 'A', libraryId: null, name: '민지', prompt: 'solo\n# 메모', vibeIds: [], refIds: [] }]
+    p.axes = [
+      { id: 'e', kind: 'expression', name: '표정', target: 'character', values: [{ id: 's', label: '웃음', prompt: 'smile' }] },
+      { id: 'l', kind: 'location', name: '장소', target: 'base', values: [{ id: 'b', label: '해변', prompt: 'beach', negative: 'rain' }] }
+    ]
+    const combo = expandMatrix(p).combos[0]
+    const job = buildJob(p, combo)
+    expect(job.prompt).toBe('masterpiece style, beach')
+    expect(job.negative).toBe('lowres, rain')
+    expect(job.characterPrompt).toBe('solo, smile')
+    const item = projectPlanItem(job, [])
+    expect(item.characters).toEqual([{ name: '민지', prompt: 'solo, smile', negative: '' }])
+  })
+})

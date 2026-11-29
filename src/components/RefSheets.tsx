@@ -247,7 +247,7 @@ export function CharRefSheet(props: { onClose: () => void }): ReactNode {
               )}
               <StrengthSlider
                 value={r.strength}
-                max={caps.referenceStrengthMax}
+                max={sentCaps.referenceStrengthMax}
                 onChange={(strength) => patchCharRef(r.id, { strength })}
               />
               {sentCaps.referenceFidelity && (

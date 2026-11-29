@@ -483,6 +483,16 @@ function withTimeout<T>(p: Promise<T | null>, ms: number): Promise<T | null> {
   })
 }
 
+const NO_RESERVED_SCENE = '예약된 씬이 없습니다. 씬 카드에서 장수를 정해 주세요'
+
+/** 씬 배치 이름 — 씬 하나면 그 이름, 여럿이면 개수 */
+function sceneBatchLabel(plan: readonly PlanItem[]): string {
+  const names = new Map<number, string>()
+  for (const item of plan) if (item.scene) names.set(item.scene.id, item.scene.name)
+  const [only] = names.values()
+  return names.size === 1 ? `씬 ${only} · ${plan.length}장` : `씬 ${names.size}개 · ${plan.length}장`
+}
+
 /** 토큰 경고 문구 */
 export function tokenOverflowMessage(o: TokenOverflow): string {
   return `프롬프트가 토큰 한도(${o.limit})를 넘어 뒷부분이 잘립니다${o.scene ? ` (씬 ${o.scene}: ${o.count})` : ` (지금 ${o.count})`}. 그래도 생성할까요?`
@@ -548,7 +558,36 @@ export const useGeneration = create<GenerationState>()((set, get) => {
   const syncQueue = (): void =>
     set({ queue: pendingBatches.map((b) => ({ id: b.id, label: b.label, count: b.plan.length })) })
 
-  /** 지금 화면의 설정으로 배치를 만든다 (씬 배치는 이 순간 예약을 가져간다). 만들 수 없으면 이유 */
+  /**
+   * 씬 배치가 예약을 가져간다 — 묻는 창(토큰 한도·저장 공간)을 닫고 보내기로 한 뒤에, 대기열 저장 바로 앞에서.
+   * 창이 떠 있는 동안 앱이 죽으면 예약이 그대로 남는다. 그 사이 다른 배치가 같은 씬의 예약을 가져갔으면
+   * 남은 만큼만 뽑는다 (같은 장을 두 번 뽑지 않게). 하나도 남지 않았으면 이유
+   */
+  const takeReserves = (batch: Batch): Batch | string => {
+    const want = new Map<number, number>()
+    for (const item of batch.plan) if (item.scene?.reserved) want.set(item.scene.id, (want.get(item.scene.id) ?? 0) + 1)
+    if (!want.size) return batch
+    const scenes = useScenes.getState().scenes
+    const take = new Map<number, number>()
+    for (const [id, n] of want) take.set(id, Math.max(0, Math.min(n, scenes.find((x) => x.id === id)?.reserve ?? 0)))
+    const used = new Map<number, number>()
+    const plan = batch.plan.filter((item) => {
+      if (!item.scene?.reserved) return true
+      const k = used.get(item.scene.id) ?? 0
+      if (k >= (take.get(item.scene.id) ?? 0)) return false
+      used.set(item.scene.id, k + 1)
+      return true
+    })
+    if (!plan.length) return NO_RESERVED_SCENE
+    for (const [id, n] of take) {
+      if (!n) continue
+      claim(id, n)
+      useScenes.getState().bumpReserve([id], -n)
+    }
+    return plan.length === batch.plan.length ? batch : { ...batch, plan, label: sceneBatchLabel(plan) }
+  }
+
+  /** 지금 화면의 설정으로 배치를 만든다 (씬 예약은 아직 가져가지 않는다 — takeReserves). 만들 수 없으면 이유 */
   const buildBatch = (opts?: { scenes?: number[]; regenerate?: HistoryMeta; redraw?: boolean }): Batch | string => {
     const sceneIds = opts?.scenes
     const regen = opts?.regenerate
@@ -647,13 +686,9 @@ export const useGeneration = create<GenerationState>()((set, get) => {
           })
         }
       }
-      if (!plan.length) return '예약된 씬이 없습니다. 씬 카드에서 장수를 정해 주세요'
-      // 예약을 이 배치가 가져간다 — 대기 중에 다시 눌러도 같은 장을 두 번 뽑지 않게
-      for (const sc of picked) {
-        claim(sc.id, sc.reserve)
-        useScenes.getState().setReserve(sc.id, 0)
-      }
-      label = picked.length === 1 ? `씬 ${picked[0].name} · ${plan.length}장` : `씬 ${picked.length}개 · ${plan.length}장`
+      if (!plan.length) return NO_RESERVED_SCENE
+      // 예약은 아직 가져가지 않는다 — 묻는 창을 닫은 뒤 takeReserves가 (창이 떠 있는 동안 앱이 죽어도 예약이 남게)
+      label = sceneBatchLabel(plan)
     } else {
       const count = Math.max(1, Math.floor(prompt.count))
       for (let i = 0; i < count; i++) plan.push({ offset: i })
@@ -684,7 +719,7 @@ export const useGeneration = create<GenerationState>()((set, get) => {
     }
   }
 
-  // "보낼 문장 보기"가 메인 프롬프트 배치를 같은 함수로 만들어 본다 (메인 배치는 씬 예약을 가져가지 않는다)
+  // "보낼 문장 보기"가 메인 프롬프트 배치를 같은 함수로 만들어 본다 (만들기만 해서는 씬 예약을 가져가지 않는다)
   mainBatchBuilder = () => buildBatch()
 
   /** 배치 하나를 끝까지(또는 멈출 때까지) 돌린다 */
@@ -1175,35 +1210,33 @@ export const useGeneration = create<GenerationState>()((set, get) => {
       // 배치가 두 번(두 배 비용) 들어가지 않게 막는다. 생성 중 대기열 추가는 누를 때마다 넣는 게 맞다
       const fresh = !get().running
       if (fresh && preparingFresh) return
-      const batch = buildBatch(opts)
-      if (typeof batch === 'string') {
-        if (get().running) toast(batch, true)
-        else set({ error: batch })
-        return
+      const fail = (why: string): void => {
+        if (get().running) toast(why, true)
+        else set({ error: why })
       }
-      // 저장 공간이 모자랄 것 같으면 묻는다 (설정은 이미 누른 순간의 것으로 묶였다)
+      const built = buildBatch(opts)
+      if (typeof built === 'string') return fail(built)
+      // 저장 공간이 모자랄 것 같으면 묻는다 (설정은 이미 누른 순간의 것으로 묶였다).
+      // 묻는 동안은 씬 예약을 가져가지 않는다 — 그만두면 돌려줄 것이 없고, 앱이 죽어도 예약이 남는다
       if (fresh) preparingFresh = true
       let warning: string | null = null
       try {
         // 프롬프트가 토큰 한도를 넘으면 뒷부분이 잘린다 — 누른 순간에만 묻는다 (이미 대기열에 들어간 배치·이어서 생성·
         // 프로젝트 배치는 묻지 않는다). 다시 생성은 이미 한 번 보낸 문장이라 묻지 않는다
         if (!opts?.regenerate && !useTokenWarn.getState().off) {
-          const overflow = await withTimeout(tokenOverflow(batch), TOKEN_CHECK_MS)
-          if (overflow && !(await askTokenLimit(tokenOverflowMessage(overflow)))) {
-            release(batch.plan)
-            return
-          }
+          const overflow = await withTimeout(tokenOverflow(built), TOKEN_CHECK_MS)
+          if (overflow && !(await askTokenLimit(tokenOverflowMessage(overflow)))) return
         }
-        warning = await lowSpaceWarning(batch.plan.length)
+        warning = await lowSpaceWarning(built.plan.length)
       } catch {
         warning = null
       } finally {
         if (fresh) preparingFresh = false
       }
-      if (warning && !window.confirm(warning)) {
-        release(batch.plan)
-        return
-      }
+      if (warning && !window.confirm(warning)) return
+      // 보내기로 했다 — 이제 씬 예약을 가져가고, 바로 이어서 배치를 저장한다
+      const batch = takeReserves(built)
+      if (typeof batch === 'string') return fail(batch)
       // 앱이 죽어도 이어서 할 수 있게 배치를 저장한다 (첫 장의 "보냄" 기록보다 먼저 쓰인다)
       void queueStore.save(batch)
       if (get().running) {
