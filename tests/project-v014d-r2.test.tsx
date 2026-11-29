@@ -31,6 +31,8 @@ import { renderToString } from 'react-dom/server'
 import type { CastCharacter, VariationGroup } from '../src/nai/cast'
 import {
   AXIS_TEMPLATES,
+  addValue,
+  appendTemplateLines,
   applyAxisTemplate,
   buildJob,
   createProject,
@@ -42,6 +44,7 @@ import {
   liftOwnerOnly,
   missingTemplateValues,
   pairExcluded,
+  parseValueLines,
   patchedValue,
   perCharacterUpdates,
   sharedFills,
@@ -280,6 +283,30 @@ describe('지어낸 파일 이름은 넣은 뒤에도 같은 값을 찾는 데 �
     expect(vals.find((v) => v.label === '웃음')!.slugAuto).toBeUndefined()
     const files = vals.map((v) => v.slug ?? v.label)
     expect(new Set(files).size).toBe(files.length)
+  })
+
+  it('그룹 먼저 그 다음 "여러 줄 추가"의 세트 불러오기 칩: 웃음 줄도 smile_2 — 값을 더해도 파일 이름이 겹치지 않는다 (전에는 smile/smile)', () => {
+    let p = applyAxisTemplate(cast(), tpl(cast(), '민지')).project
+    const axis = p.axes[0]
+    expect(axis.values.find((v) => v.label === '미소')).toMatchObject({ slug: 'smile', slugAuto: true })
+    const text = appendTemplateLines('', axis, quick('expression-basic'))
+    const lines = parseValueLines(text)
+    expect(lines.find((v) => v.label === '웃음')!.slug).toBe('smile_2')
+    // 겹치지 않는 것은 세트의 파일 이름 그대로
+    expect(lines.find((v) => v.label === '울음')!.slug).toBe('cry')
+    // 칸의 "N개 추가"와 같이 줄마다 addValue
+    for (const v of lines) p = addValue(p, axis.id, v).project
+    const files = p.axes[0].values.map((v) => v.slug ?? v.label)
+    expect(new Set(files).size).toBe(files.length)
+    // 다시 눌러도 같은 줄이 또 들어가지 않는다
+    expect(appendTemplateLines(text, axis, quick('expression-basic'))).toBe(text)
+  })
+
+  it('세트 불러오기 칩: 바꾼 파일 이름이 칸에 이미 적은 줄의 파일 이름과도 겹치지 않게 (smile_2가 있으면 smile_3)', () => {
+    const axis = { values: [{ label: '미소', slug: 'smile', slugAuto: true }] }
+    const out = appendTemplateLines('활짝 (smile_2): grin', axis, quick('expression-basic'))
+    expect(out.startsWith('활짝 (smile_2): grin\n')).toBe(true)
+    expect(parseValueLines(out).find((v) => v.label === '웃음')!.slug).toBe('smile_3')
   })
 
   it('값 편집에서 파일 이름을 고치면 slugAuto를 지운다 (같은 이름이면 둔다)', () => {
