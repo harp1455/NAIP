@@ -898,6 +898,8 @@ export const useGeneration = create<GenerationState>()((set, get) => {
     for (const rest of pendingBatches.splice(0)) {
       release(rest.plan)
       void queueStore.drop(rest.id)
+      // 오류로 멈춰 돌지 못한 배치도 "못 만든 N장 다시 생성"에 남긴다 (나뉜 다시 생성 배치도 여기서 이어진다)
+      if (last === 'fatal') useRetry.getState().note({ batch: rest, items: failedItemsOf(rest.plan, new Set(), new Map(), true) })
     }
     syncQueue()
     const error = get().error

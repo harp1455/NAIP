@@ -400,6 +400,56 @@ describe('retry keeps each image on its own sequential fragment line', () => {
     ])
   }, 30000)
 
+  it('an error stop in one part of a split retry keeps the other parts on offer', async () => {
+    hair(['red', 'blue', 'green', 'black'])
+    failImages((i) => (i === 1 || i === 3 ? busy() : null))
+    await press(4, { additional: '<*hair>' })
+    // 다시 생성의 첫 배치(blue)에서 Anlas 부족 → 대기 중인 둘째 배치(black)는 돌지 못한다
+    calls.length = 0
+    behave = (n) => (n === 0 ? new NaiHttpError('Anlas 부족', 402) : null)
+    await retryNow(9450)
+    await idle()
+    expect(calls.map((c) => c.prompt)).toEqual(['1girl, blue'])
+    expect(useRetry.getState().summary).toEqual({ failed: 1, unsent: 1, interrupted: 0, sameSeed: true })
+    behave = null
+    calls.length = 0
+    await retryNow(9460)
+    await idle()
+    expect(calls.map((c) => c.prompt)).toEqual(['1girl, blue', '1girl, black'])
+  }, 30000)
+
+  it('queued batches cancelled by an error stop are offered as never made', async () => {
+    let open!: () => void
+    const gate = new Promise<void>((r) => (open = r))
+    behave = async (n) => {
+      if (n === 0) await gate
+      return n === 1 ? new NaiHttpError('Anlas 부족', 402) : null
+    }
+    usePrompt.setState({ count: 2, seed: '300', additional: 'smile' })
+    const run = useGeneration.getState().start()
+    await sleep(30)
+    expect(useGeneration.getState().running).toBe(true)
+    // 생성 중에 한 번 더 눌러 대기열에 넣는다 — 앞 배치가 Anlas 부족으로 멈추면 이 배치는 돌지 못한다
+    usePrompt.setState({ count: 3, seed: '400', additional: 'angry' })
+    await useGeneration.getState().start()
+    expect(useGeneration.getState().queue).toHaveLength(1)
+    open()
+    await run
+    await idle()
+    expect(calls.map((c) => c.seed)).toEqual([300, 301])
+    expect(useRetry.getState().summary).toEqual({ failed: 1, unsent: 3, interrupted: 0, sameSeed: true })
+    behave = null
+    calls.length = 0
+    await retryNow(9470)
+    await idle()
+    expect(calls).toEqual([
+      { seed: 301, prompt: '1girl, smile' },
+      { seed: 400, prompt: '1girl, angry' },
+      { seed: 401, prompt: '1girl, angry' },
+      { seed: 402, prompt: '1girl, angry' }
+    ])
+  }, 30000)
+
   it('a retry that fails again keeps the lines for the next retry', async () => {
     hair(['red', 'blue', 'green', 'black'])
     failImages((i) => (i === 1 || i === 3 ? busy() : null))
