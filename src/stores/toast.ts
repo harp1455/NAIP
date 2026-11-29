@@ -31,6 +31,19 @@ export function toast(text: string, error = false, action?: ToastAction): void {
   useToast.getState().show(text, error, action)
 }
 
+/** 이보다 긴 알림은 읽을 틈을 더 준다 (크게 보기의 알림 줄과 같은 기준) */
+const LONG_TOAST = 30
+
+/**
+ * 알림을 띄워 두는 시간 (ms) — 버튼이 있으면 누를 틈을 6초, 오류는 3.5초, 그 밖은 2초.
+ * 긴 알림(보관 한도 안내 등 두 줄)은 4초 — 2초로는 다 읽기 전에 사라졌다. 크게 보기에서 같은 말은 4초 떠 있었다
+ */
+export function toastMs(text: string, error: boolean, hasAction: boolean): number {
+  if (hasAction) return 6000
+  const base = error ? 3500 : 2000
+  return text.length > LONG_TOAST ? Math.max(base, 4000) : base
+}
+
 /**
  * 알림의 버튼을 누르기 직전에 부른다 — 열려 있는 물음이 버튼 전 상태로 만든 것을 들고 있으면 그만두게 한다
  * (예: 토큰 한도 물음 — 되돌리기 전 시드로 만든 배치). 알릴 말이 있으면 돌려준다
@@ -56,7 +69,7 @@ export function runToastAction(action: ToastAction): void {
   }
   const seq = useToast.getState().seq
   action.run()
-  if (notes.length && useToast.getState().seq === seq) toast(notes.join(' · '))
+  if (notes.length && useToast.getState().seq === seq) toast([...new Set(notes)].join(' · '))
 }
 
 const unloaded = new Set<string>()

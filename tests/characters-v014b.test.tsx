@@ -33,6 +33,7 @@ import { DEFAULT_CAST_OPTIONS, type CastCharacter, type CastSlot, type Variation
 import { useProjects } from '../src/project/store'
 import {
   dropMissing,
+  forgetParkedCursorsForTests,
   migrateCharacters,
   normalizeCastSets,
   useCharacters,
@@ -77,6 +78,8 @@ function reset(slots: CastSlot[] = [], characters: CastCharacter[] = [char(1, '�
     cursorEpoch: 0,
     cursorResets: {}
   } as never)
+  // 앞 시험이 기억해 둔 빠진 슬롯의 자리 (같은 슬롯 id를 다시 쓴다 — 앱에서는 슬롯 id가 겹치지 않는다)
+  forgetParkedCursorsForTests()
 }
 const st = () => useCharacters.getState()
 

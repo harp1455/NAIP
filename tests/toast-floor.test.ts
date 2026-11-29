@@ -665,3 +665,61 @@ describe('placeToast — typing: the next field and toolbar near the keyboard (C
     expect(placeToast(doc, win, toastBox({ action: null }))).toEqual({ floor: 536, align: 'center', top: false })
   })
 })
+
+describe('placeFloor — a card sliding in: its button row is not a docked bar (v014e)', () => {
+  /**
+   * 토큰 한도 카드 (바탕 여백 12px, 카드 아래 끝은 화면 끝 12px 위). 단추 줄은 카드 아래 테두리 1px 위에서 끝난다
+   * (safe-bottom 이 아래 여백을 0으로). 카드만 transform 을 가진다 — 단추 줄은 카드와 함께 밀려 있을 뿐이다
+   */
+  function slidingCard(dy: number, w = W, h = H): { overlay: Box; noAsk: { top: number; bottom: number } } {
+    const top = h - 245
+    const noAsk = { top: h - 104, bottom: h - 64 }
+    const row = new Box('단추 줄', { top: h - 57 + dy, bottom: h - 13 + dy, left: 29, right: w - 29 }).add(
+      new Box('취소', { top: h - 57 + dy, bottom: h - 13 + dy, left: 29, right: w / 2 - 4 }, { control: true }),
+      new Box('그래도 생성', { top: h - 57 + dy, bottom: h - 13 + dy, left: w / 2 + 4, right: w - 29 }, { control: true })
+    )
+    const card = new Box(
+      'card',
+      { top: top + dy, bottom: h - 12 + dy, left: 12, right: w - 12 },
+      { modal: true, transform: `matrix(1, 0, 0, 1, 0, ${dy})` }
+    ).add(new Box('다시 묻지 않기', { top: noAsk.top + dy, bottom: noAsk.bottom + dy, left: 29, right: w - 29 }, { control: true }), row)
+    return { overlay: new Box('overlay', { top: 0, bottom: h, left: 0, right: w }, { layer: 60 }).add(card), noAsk }
+  }
+
+  it('390×844: 11.5–14.5px into the slide the row touches the screen end — the toast still goes above the card', () => {
+    for (const dy of [11.5, 13, 14.03, 14.5, 24, 3, 0]) {
+      const body = screen(promptScroll(704), generateBar(704))
+      const { overlay, noAsk } = slidingCard(dy)
+      body.add(overlay)
+      const { doc, win } = world(body)
+      // 예전: 단추 줄(아래 끝 ≈ 844)을 화면 끝에 붙은 막대로 보고 그 윗변(≈ 801)을 바닥으로 — 카드 안이라 카드 규칙도 건너뛰어
+      // 알림이 "다시 묻지 않기" 줄 위(749~793)에 떨어졌다
+      const floor = placeFloor(doc, win, toastBox())
+      expect(floor).toBe(H - 245)
+      expect(overlaps(band(floor), noAsk)).toBe(false)
+    }
+  })
+
+  it('360×740 too', () => {
+    const w = 360
+    const h = 740
+    for (const dy of [12, 14]) {
+      const body = new Box('body', { top: 0, bottom: h, left: 0, right: w }).add(
+        new Box('nav', { top: 683, bottom: h, left: 0, right: w }, { floor: true })
+      )
+      const { overlay, noAsk } = slidingCard(dy, w, h)
+      body.add(overlay)
+      const { doc, win } = world(body, { w, h })
+      const box = toastBox({ width: 242 })
+      const floor = placeFloor(doc, win, box)
+      expect(floor).toBe(h - 245)
+      expect(overlaps(band(floor, box), noAsk)).toBe(false)
+    }
+  })
+
+  it('a docked bar that is not moving keeps counting (the generate bar on the prompt tab)', () => {
+    const body = screen(promptScroll(704), generateBar(704))
+    const { doc, win } = world(body)
+    expect(toastFloor(doc, win)).toBe(704)
+  })
+})

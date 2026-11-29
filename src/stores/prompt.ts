@@ -5,7 +5,7 @@ import { generationDefaultsForModel, isV5Model } from '../nai/models'
 import type { CastCursors, CastSlot } from '../nai/cast'
 import { removeComments } from '../nai/presets'
 import { uid } from '../lib/util'
-import { cursorEpochOf, restorableSlotCursors, useCharacters } from './characters'
+import { cursorEpochOf, dropSlotCursors, restorableSlotCursors, useCharacters } from './characters'
 
 export interface Params {
   model: string
@@ -420,9 +420,9 @@ export function undoPromptReplace(): boolean {
           ? []
           : [{ ...sl, candidates: sl.candidates.filter((x) => x.kind !== 'char' || x.id === null || ids.has(x.id)) }]
       )
-      const cursors: CastCursors = {}
-      for (const [k, v] of Object.entries(c.cursors ?? {})) if (!k.startsWith('slot:')) cursors[k] = v
-      return { slots, cursors: { ...cursors, ...restorableSlotCursors(c, slots, c.options, cast.cursors, cast.epoch) } }
+      // 지금 슬롯의 자리는 빠진 슬롯의 자리로 기억해 둔다 (그 슬롯으로 도는 대기열 배치·다시 되돌리기가 이어 가게).
+      // 같은 id로 남는 슬롯은 그사이 나아간 자리를 뒤로 돌리지 않는다 (restorableSlotCursors)
+      return { slots, cursors: { ...dropSlotCursors(c), ...restorableSlotCursors(c, slots, c.options, cast.cursors, cast.epoch) } }
     })
   }
   const castKeep = !!castBefore && !!snap.cast && !sameCast(castBefore, snap.cast)

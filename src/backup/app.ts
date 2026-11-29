@@ -12,7 +12,8 @@ import { makeThumb, pngDataUrl, toPngBase64 } from '../lib/image'
 import { uid } from '../lib/util'
 import { freeSpace, getStorage } from '../storage'
 import { useProjects } from '../project/store'
-import { useHistory } from '../stores/history'
+import type { Project } from '../project/types'
+import { nextPruneCount, useHistory } from '../stores/history'
 import { useSettings } from '../stores/settings'
 import { createFile, pickFile, type ReadableFile } from './files'
 import { countSection, sectionPath } from './format'
@@ -347,7 +348,39 @@ export async function planFor(src: RestoreSource, choice: RestoreChoice): Promis
     plan.unavailable = blocked
     plan.warnings.unshift(`${unavailableText(blocked)} — 저장된 것을 덮어쓰지 않도록 백업의 그 항목은 복원하지 않습니다`)
   }
+  // 히스토리를 넣지 않아도 보관 한도 정리가 늘 수 있다 (히스토리를 넣는 복원은 확인 화면과 결과 화면이 따로 알린다)
+  const prune = plan.history ? null : await restorePruneWarning(plan).catch(() => null)
+  if (prune) plan.warnings.push(prune)
   return plan
+}
+
+/**
+ * 히스토리를 넣지 않는 복원이 다음 생성의 보관 한도 정리를 늘리면 그 경고 (늘지 않으면 null).
+ * 앱 설정을 덮어쓰면 다른 기기의 한도(예: 500장)가 들어오고, 에셋 프로젝트를 덮어쓰면 지금 프로젝트가 남기던 그림이
+ * 더는 남겨지지 않는다 — 예전에는 아무 말 없이 복원한 뒤 다음 한 장에서 수천 장이 지워졌다 (자동 백업에는 히스토리가 없어
+ * 되돌리기로도 돌아오지 않는다)
+ */
+async function restorePruneWarning(plan: RestorePlan): Promise<string | null> {
+  const limit = historyLimitAfter(plan)
+  if (!(limit > 0)) return null
+  const raw = plan.sections.projects?.result.projects
+  // 모양이 이상한 프로젝트는 그림을 남기지 않는 것으로 친다 (덜 세기보다 더 세어 알린다)
+  const projects = !plan.sections.projects
+    ? undefined
+    : (Array.isArray(raw) ? raw : [])
+        .filter((p): p is Record<string, unknown> => !!p && typeof p === 'object')
+        .map((p) => ({
+          ...p,
+          items: Object.fromEntries(
+            Object.entries(p.items && typeof p.items === 'object' ? (p.items as Record<string, unknown>) : {}).map(([k, it]) => {
+              const item = it && typeof it === 'object' ? (it as Record<string, unknown>) : {}
+              return [k, { ...item, images: Array.isArray(item.images) ? item.images.filter((img) => !!img && typeof img === 'object') : [] }]
+            })
+          )
+        })) as unknown as Project[]
+  const [now, after] = await Promise.all([nextPruneCount(), nextPruneCount({ limit, projects })])
+  if (after <= now) return null
+  return `복원 뒤 히스토리 보관 한도는 ${limit.toLocaleString()}장입니다 — 다음 생성 때 즐겨찾기와 프로젝트 그림(탈락 제외)을 뺀 오래된 그림 ${after.toLocaleString()}장이 앱에서 지워집니다. 자동 백업에는 히스토리가 없어 되돌려도 돌아오지 않습니다. 지우지 않으려면 복원한 뒤 설정 → 저장에서 한도를 늘리세요.`
 }
 
 /** 계획이 지금 데이터를 바꾸거나 지우는지 (자동 백업 경고용) */

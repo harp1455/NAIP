@@ -7,12 +7,11 @@ import {
   composeCaption,
   joinPromptParts,
   type CastCharacter,
-  type CastCursors,
   type CastPlan,
   type CastSlot,
   type SlotCandidate
 } from '../nai/cast'
-import { migrateCharacters, newSlot, useCharacters } from '../stores/characters'
+import { dropSlotCursors, migrateCharacters, newSlot, useCharacters } from '../stores/characters'
 import {
   castNow,
   hasUnsavedPrompt,
@@ -274,14 +273,6 @@ function fixedCaption(c: CastCharacter): string | null {
   return composeCaption(c, picks)
 }
 
-/** 지운 슬롯의 순서 자리는 뺀다 (변형 그룹의 자리는 그대로) */
-function slotCursorsFor(cursors: CastCursors, slots: readonly CastSlot[]): CastCursors {
-  const live = new Set(slots.map((s) => `slot:${s.id}`))
-  const out: CastCursors = {}
-  for (const [k, v] of Object.entries(cursors ?? {})) if (!k.startsWith('slot:') || live.has(k)) out[k] = v
-  return out
-}
-
 function importFolder(): number {
   const store = useCharacters.getState()
   return store.folders.find((f) => f.name === IMPORT_FOLDER)?.id ?? store.addFolder(IMPORT_FOLDER)
@@ -476,7 +467,9 @@ export function applyImport(
   if (parts.has('chars')) {
     const library = new Set(useCharacters.getState().characters.map((c) => c.id))
     const slots = castSlotsFor(data, opts.castFrom ?? defaultCastFrom(data), realMaker, [])
-    useCharacters.setState((st) => ({ slots, cursors: slotCursorsFor(st.cursors, slots) }))
+    // 빠지는 슬롯의 순서 자리는 빼서 기억해 둔다 (변형 그룹의 자리·같은 id로 남는 슬롯의 자리는 그대로) —
+    // 그 슬롯으로 도는 대기열 배치와 되돌리기가 이어 간다
+    useCharacters.setState((st) => ({ slots, cursors: dropSlotCursors(st, new Set(slots.map((x) => `slot:${x.id}`))) }))
     created.push(...useCharacters.getState().characters.filter((c) => !library.has(c.id)))
   }
   const vibeModel = data.vibeModel ?? opts.vibeModel

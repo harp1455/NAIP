@@ -120,23 +120,37 @@ export function shiftY(transform: string | undefined): number {
  * 카드로 본다 (알림이 화면 맨 위로 튄다)
  */
 function settled(r: Rect, style: { transform?: string }): Rect {
-  const dy = shiftY(style.transform)
+  return unshifted(r, shiftY(style.transform))
+}
+
+/** dy 만큼 밀린 상자의 제자리 */
+function unshifted(r: Rect, dy: number): Rect {
   return dy ? { top: r.top - dy, bottom: r.bottom - dy, left: r.left, right: r.right, height: r.height } : r
 }
 
-/** floor 바로 위에 붙은 낮은 줄의 윗변 (없으면 null) */
+/**
+ * floor 바로 위에 붙은 낮은 줄의 윗변 (없으면 null).
+ * 밀려 올라오는 카드 안의 것(카드의 단추 줄)은 자신에게 transform 이 없어도 카드와 함께 밀려 있다 — 감싼 것들의 밀린 만큼도 빼고 잰다.
+ * 그러지 않으면 카드가 12~15px 밀린 순간 단추 줄의 아래 끝이 화면 끝에 닿아 "붙은 막대"로 보여, 알림이 카드의
+ * "다시 묻지 않기" 줄 위로 몇 프레임 떨어졌다
+ */
 function dockedAbove(doc: FloorDocument, win: FloorWindow, floor: number, skip: FloorElement | null): number | null {
   const vh = win.innerHeight
   const cx = win.innerWidth / 2
+  const chain: { el: FloorElement; style: ReturnType<FloorWindow['getComputedStyle']> }[] = []
+  for (let el = topAt(doc, cx, floor - 1, skip); el && el !== doc.body; el = el.parentElement) chain.push({ el, style: win.getComputedStyle(el) })
+  /** 각 상자가 밀린 만큼 — 자신과 감싼 것들의 transform 합 */
+  const shift: number[] = []
+  for (let i = chain.length - 1, sum = 0; i >= 0; i--) shift[i] = sum += shiftY(chain[i].style.transform)
   let best: number | null = null
   /** 큰 상자(내용)를 지났다 — 그보다 위의 것은 줄이 아니지만, 스크롤되는 상자 안인지는 끝까지 본다 */
   let tall = false
-  for (let el = topAt(doc, cx, floor - 1, skip); el && el !== doc.body; el = el.parentElement) {
-    const style = win.getComputedStyle(el)
+  for (let i = 0; i < chain.length; i++) {
+    const { el, style } = chain[i]
     // 스크롤되는 내용 안이면 붙은 줄이 아니다 (스크롤해서 마침 바닥에 닿은 칸·제목 줄 등)
     if (scrollsY(el, style)) return null
     if (tall) continue
-    const r = settled(el.getBoundingClientRect(), style)
+    const r = unshifted(el.getBoundingClientRect(), shift[i])
     if (r.height > vh * DOCKED_MAX) {
       tall = true
       continue

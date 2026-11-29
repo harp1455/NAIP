@@ -47,7 +47,7 @@ import {
   type CastSent,
   type DrawState
 } from '../nai/cast'
-import { cursorEpochOf, snapshotCastPlan, useCharacters } from './characters'
+import { cursorEpochOf, sequenceStart, snapshotCastPlan, useCharacters } from './characters'
 import { fragmentLibrary, fragmentSourceFrom, type FragmentLibrary } from './fragments'
 import { appendPrompt, useScenes } from './scenes'
 import { primeImageUrl, useHistory } from './history'
@@ -57,7 +57,7 @@ import { mergePromptParts, usePrompt } from './prompt'
 import { countPromptTokens, type TokenCounts } from '../lib/tokens'
 import { askTokenLimit, useTokenWarn } from './tokenWarn'
 import { useRefs, vibeKey, type CharRef, type Vibe } from './refs'
-import { toast } from './toast'
+import { onToastAction, toast } from './toast'
 import { useSettings } from './settings'
 import { useSource } from './source'
 // 실패한 장 다시 생성 (src/stores/retry.ts) · 최근 가변 프롬프트 (src/stores/recentPrompts.ts)
@@ -459,9 +459,12 @@ function batchSentModel(batch: Pick<Batch, 'base' | 'source'>): string {
   return sentModelFor(batch.base.model, !!(batch.source.image && batch.source.mask))
 }
 
-/** 이 배치가 처음 시작할 때의 순서 자리 (화면 설정으로 누른 배치만) */
+/**
+ * 이 배치가 처음 시작할 때의 순서 자리 (화면 설정으로 누른 배치만) — 저장된 자리, 그리고 배치의 출연 설정에는 있는데
+ * 그사이 출연 설정에서 빠진 슬롯(세트를 바꾸기 전에 넣은 배치)은 앞 배치들이 넘긴 그 슬롯의 자리 (sequenceStart)
+ */
 function startCursors(batch: Batch): CastCursors | undefined {
-  return batch.continueSequence && !batch.verbatim ? cleanCursors(useCharacters.getState().cursors) : undefined
+  return batch.continueSequence && !batch.verbatim ? sequenceStart(batch.cast) : undefined
 }
 
 /**
@@ -567,6 +570,30 @@ export async function tokenOverflow(
 
 /** 토큰 수를 세는 데 이보다 오래 걸리면(사전·워커를 못 읽음) 묻지 않고 생성한다 */
 const TOKEN_CHECK_MS = 5000
+
+/**
+ * 누른 "생성"이 보내기 전 확인(토큰 수 세기·토큰 한도 물음·저장 공간)을 기다리는 중 — 배치는 누른 순간의 화면으로 이미 만들었다.
+ * asking: 토큰 한도 물음 창이 떠 있다 (그 창을 닫는 일과 알림은 tokenWarn 이 한다)
+ */
+interface PressCheck {
+  cancelled: boolean
+  asking: boolean
+}
+const pressChecks = new Set<PressCheck>()
+
+/**
+ * 확인하는 동안(V5는 토큰 수를 세느라 1초쯤, 느린 휴대폰은 몇 초 — 버튼이 "확인 중…") 알림의 되돌리기 등을 누르면 그 생성을 그만둔다.
+ * 물음 창이 열린 뒤에만 그만두던 때는, 창이 뜨기 전에 누른 되돌리기가 칩만 되돌리고 그래도 생성은 되돌리기 전 시드로 한 장을 그렸다.
+ * 다시 생성을 누르면 바뀐 상태로 새로 만든다
+ */
+onToastAction(() => {
+  let note = false
+  for (const check of pressChecks) {
+    check.cancelled = true
+    if (!check.asking) note = true
+  }
+  return note ? '내용이 바뀌어 생성을 취소했습니다' : null
+})
 
 /** 시간 안에 끝나지 않거나 실패하면 null */
 function withTimeout<T>(p: Promise<T | null>, ms: number): Promise<T | null> {
@@ -859,7 +886,7 @@ export const useGeneration = create<GenerationState>()((set, get) => {
       batch.continueSequence && !batch.verbatim
         ? resumeDraw
           ? { cursors: cleanCursors(resumeDraw.cursors), epoch: cursorEpochOf({ cursorEpoch: resumeDraw.epoch }) }
-          : { cursors: cleanCursors(useCharacters.getState().cursors), epoch: cursorEpochOf() }
+          : { cursors: startCursors(batch) ?? {}, epoch: cursorEpochOf() }
         : undefined
     const cursors = sequence?.cursors
     const castNotes = new Set<string>()
@@ -1376,17 +1403,29 @@ export const useGeneration = create<GenerationState>()((set, get) => {
       if (fresh) setPreparing(true)
       let warning: string | null = null
       let cancelled = false
+      // 화면으로 만든 배치는 확인하는 동안 알림의 되돌리기 등을 누르면 그만둔다 (pressChecks).
+      // 다시 생성은 그 그림의 내용으로 만들어 화면을 되돌려도 그대로다
+      const check: PressCheck | null = opts?.regenerate ? null : { cancelled: false, asking: false }
+      if (check) pressChecks.add(check)
       try {
         // 프롬프트가 토큰 한도를 넘으면 뒷부분이 잘린다 — 누른 순간에만 묻는다 (이미 대기열에 들어간 배치·이어서 생성·
         // 프로젝트 배치는 묻지 않는다). 다시 생성은 이미 한 번 보낸 문장이라 묻지 않는다
         if (!opts?.regenerate && !useTokenWarn.getState().off) {
           const overflow = await withTimeout(tokenOverflow(built), TOKEN_CHECK_MS)
-          if (overflow && !(await askTokenLimit(tokenOverflowMessage(overflow)))) cancelled = true
+          if (check?.cancelled) cancelled = true
+          else if (overflow) {
+            if (check) check.asking = true
+            if (!(await askTokenLimit(tokenOverflowMessage(overflow)))) cancelled = true
+            if (check) check.asking = false
+          }
         }
         if (!cancelled) warning = await lowSpaceWarning(built.plan.length)
+        if (check?.cancelled) cancelled = true
       } catch {
         warning = null
+        if (check?.cancelled) cancelled = true
       } finally {
+        if (check) pressChecks.delete(check)
         if (fresh) setPreparing(false)
       }
       if (cancelled || (warning && !window.confirm(warning))) return runWaiting()
