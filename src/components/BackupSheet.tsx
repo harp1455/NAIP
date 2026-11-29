@@ -54,6 +54,7 @@ import {
   type SectionPreview,
   type WriteBackupResult
 } from '../backup'
+import { lastBackupLines, recordBackup, useLastBackup } from '../lib/lastBackup'
 import { cx } from '../lib/util'
 import { formatBytes, freeSpace } from '../storage'
 import { useGeneration } from '../stores/generation'
@@ -225,8 +226,13 @@ const LIGHT_LIST = MODE_SECTIONS.light.filter((id) => !HIDDEN.includes(id)).map(
 
 // ── 백업 만들기 (홈 화면의 한 구역) ─────────────────────────────────────
 
-function CreateGroup(props: { busy: boolean; onCreate: (mode: BackupMode, sections: SectionId[]) => void }): ReactNode {
-  const [mode, setMode] = useState<BackupMode>('light')
+function CreateGroup(props: {
+  busy: boolean
+  onCreate: (mode: BackupMode, sections: SectionId[]) => void
+  /** 처음 골라 둘 종류 (설정의 백업 알림 카드가 히스토리 때문에 열었으면 전체) */
+  initialMode?: BackupMode
+}): ReactNode {
+  const [mode, setMode] = useState<BackupMode>(props.initialMode ?? 'light')
   const [picked, setPicked] = useState<Set<SectionId>>(() => new Set(MODE_SECTIONS.light.filter((id) => !HIDDEN.includes(id))))
   const [est, setEst] = useState<BackupEstimate | null>(null)
   // 섹션별 개수는 고르기와 상관없으니 다시 어림하는 동안에도 남겨 둔다
@@ -263,9 +269,17 @@ function CreateGroup(props: { busy: boolean; onCreate: (mode: BackupMode, sectio
   const tooBig = est && est.free !== null && est.estimate.bytes > est.free
   const empty = mode === 'custom' && !picked.size
   const n = est?.historyCount
+  const last = useLastBackup()
 
   return (
     <Group title="백업 만들기" testId="backup-create">
+      <p className="pb-2 text-xs text-fg/80" data-testid="last-backup">
+        {lastBackupLines(last).map((line) => (
+          <span key={line} className="block">
+            {line}
+          </span>
+        ))}
+      </p>
       <div role="radiogroup" aria-label="백업 종류" className="flex flex-col gap-1.5 pb-2">
         <ModeCard checked={mode === 'light'} title="가벼운 백업" hint={`${LIGHT_LIST.join('·')} — 히스토리 제외`} onClick={() => setMode('light')} />
         <ModeCard
@@ -710,7 +724,7 @@ function Nais3View(props: { plan: Nais3ExportPlan; withRefs: boolean; onRefs: (v
 
 // ── 화면 ───────────────────────────────────────────────────────────────
 
-export default function BackupSheet(props: { onClose: () => void }): ReactNode {
+export default function BackupSheet(props: { onClose: () => void; initialMode?: BackupMode }): ReactNode {
   const [step, setStep] = useState<Step>({ name: 'home' })
   const [safetyList, setSafetyList] = useState<SafetyBackup[] | null>(null)
   const abort = useRef<AbortController | null>(null)
@@ -763,6 +777,9 @@ export default function BackupSheet(props: { onClose: () => void }): ReactNode {
         }
       )
       if (!r) return setStep({ name: 'home' })
+      // 이 기기의 "마지막 백업" (백업 파일에는 들어가지 않는다)
+      // 실제로 담긴 섹션으로 센다 — 가벼운 백업은 히스토리를 빼므로 히스토리 알림을 거두지 않는다
+      recordBackup(r.result.manifest.createdAt, mode, r.result.manifest.sections)
       setStep({ name: 'written', fileName: r.fileName, result: r.result, unavailable: r.unavailable })
     } catch (e) {
       setStep({
@@ -903,7 +920,7 @@ export default function BackupSheet(props: { onClose: () => void }): ReactNode {
             <Lock size={13} className="mr-1 inline" />
             NovelAI 토큰과 GitHub 토큰은 백업 파일에 절대 넣지 않습니다. 복원해도 이 기기의 토큰은 그대로입니다.
           </Note>
-          <CreateGroup busy={busy} onCreate={(m, s) => void create(m, s)} />
+          <CreateGroup busy={busy} initialMode={props.initialMode} onCreate={(m, s) => void create(m, s)} />
           <Group title="복원" testId="backup-restore">
             <Button className="w-full" disabled={busy || generating} onClick={() => void pickAndOpen()}>
               <FolderOpen size={18} />

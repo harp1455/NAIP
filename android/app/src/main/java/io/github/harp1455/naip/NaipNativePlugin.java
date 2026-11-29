@@ -59,7 +59,15 @@ import java.nio.charset.StandardCharsets;
 public class NaipNativePlugin extends Plugin {
 
     private boolean inForeground = true;
-    private boolean jobRunning = false;
+    /** 생성 서비스가 돌고 있다 (서비스의 시간 한도 처리가 다른 스레드에서 끈다) */
+    private volatile boolean jobRunning = false;
+    /**
+     * 시간 한도로 서비스만 멈췄고 웹뷰의 생성은 아직 끝나지 않았다 (stopJob 전). 사용자가 앱을 열면 시스템이 한도를 다시 채우므로
+     * 그때(handleOnResume) 서비스를 다시 띄워, 다시 뒤로 보내도 진행 알림·wake lock 이 이어지게 한다
+     */
+    private volatile boolean timedOut = false;
+    /** 마지막 진행 글 — 서비스를 다시 띄울 때 알림에 쓴다 */
+    private volatile String lastText = "";
     /** 알림의 "중지" 단추가 웹뷰에 알릴 수 있도록 살아 있는 플러그인을 기억해 둔다 */
     private static NaipNativePlugin instance;
 
@@ -76,11 +84,35 @@ public class NaipNativePlugin extends Plugin {
         return true;
     }
 
+    /** 시스템이 시간 한도로 생성 서비스를 멈췄을 때 (GenerationService.onTimeout) — 뒤이은 진행 소식이 진행 알림을 다시 띄우지 않게 */
+    static void jobTimedOut() {
+        NaipNativePlugin plugin = instance;
+        if (plugin == null || !plugin.jobRunning) return;
+        plugin.jobRunning = false;
+        plugin.timedOut = true;
+    }
+
     @Override
     protected void handleOnResume() {
         inForeground = true;
         // 앱으로 돌아오면 완료 알림은 더 필요 없다
         getContext().getSystemService(NotificationManager.class).cancel(GenerationService.ID_DONE);
+        if (timedOut) {
+            timedOut = false;
+            try {
+                startService(lastText);
+            } catch (Exception e) {
+                // 다시 띄우지 못하면 앱을 연 동안만 이어진다 (뒤로 보내면 멈출 수 있고, 남은 대기열은 다음에 열 때 묻는다)
+            }
+        }
+    }
+
+    /** 생성 서비스를 띄운다 (앞에 있을 때만 부른다 — 뒤에서는 시스템이 막는다) */
+    private void startService(String text) {
+        Intent intent = new Intent(getContext(), GenerationService.class);
+        intent.putExtra(GenerationService.EXTRA_TEXT, text);
+        ContextCompat.startForegroundService(getContext(), intent);
+        jobRunning = true;
     }
 
     @Override
@@ -107,11 +139,10 @@ public class NaipNativePlugin extends Plugin {
             // 알림을 거부해도 서비스는 돈다 (알림만 안 보임). 한 번 물어본다.
             ActivityCompat.requestPermissions(getActivity(), new String[] { Manifest.permission.POST_NOTIFICATIONS }, 7001);
         }
+        timedOut = false;
+        lastText = call.getString("text", "");
         try {
-            Intent intent = new Intent(getContext(), GenerationService.class);
-            intent.putExtra(GenerationService.EXTRA_TEXT, call.getString("text", ""));
-            ContextCompat.startForegroundService(getContext(), intent);
-            jobRunning = true;
+            startService(lastText);
             call.resolve();
         } catch (Exception e) {
             call.reject("foreground service failed: " + e.getMessage(), e);
@@ -120,6 +151,9 @@ public class NaipNativePlugin extends Plugin {
 
     @PluginMethod
     public void updateJob(PluginCall call) {
+        lastText = call.getString("text", "");
+        // 진행이 이어지는 동안 wake lock 을 붙잡아 둔다 (소식이 끊기면 저절로 풀린다)
+        if (jobRunning) GenerationService.refreshWakeLock();
         if (jobRunning && canNotify()) {
             getContext()
                 .getSystemService(NotificationManager.class)
@@ -139,6 +173,7 @@ public class NaipNativePlugin extends Plugin {
     @PluginMethod
     public void stopJob(PluginCall call) {
         jobRunning = false;
+        timedOut = false;
         getContext().stopService(new Intent(getContext(), GenerationService.class));
         String text = call.getString("text");
         if (text != null && !inForeground && canNotify()) {

@@ -8,8 +8,7 @@ import {
   modelCapabilities,
   sendsTransparentBackground
 } from '../nai/models'
-import { fitNaiGenerationResolution } from '../nai/resolution'
-import { isListedSize, sizeProblem, sizeText } from '../nai/resolutionList'
+import { fitTypedSize, isListedSize, sizeProblem, sizeText } from '../nai/resolutionList'
 import { usePrompt } from '../stores/prompt'
 import { useSettings } from '../stores/settings'
 import { useSource } from '../stores/source'
@@ -31,13 +30,14 @@ export function ParamsSheet(props: { onClose: () => void }): ReactNode {
   const [custom, setCustom] = useState(() => !isListedSize(resolutionPrefs(), params.width, params.height))
   const resolutions = useSettings((s) => s.resolutions)
   const hiddenResolutions = useSettings((s) => s.hiddenResolutions)
-  // 직접 넣은 크기가 목록에 없으면 목록에 더할 수 있다
-  const canAdd =
-    !isListedSize({ resolutions, hiddenResolutions }, params.width, params.height) && !sizeProblem(params.width, params.height)
-  const [adding, setAdding] = useState(false)
+  // 직접 넣은 크기가 목록에 없으면 목록에 더할 수 있다 — 칸에 친 크기(아직 "적용" 전이어도, "적용"과 같이 맞춘 값)를,
+  // 칸이 비었거나 잘못됐으면 지금 쓰는 크기를 내놓는다
+  const offer = fitTypedSize(w, h, 'width') ?? { width: params.width, height: params.height }
+  const canAdd = !isListedSize({ resolutions, hiddenResolutions }, offer.width, offer.height) && !sizeProblem(offer.width, offer.height)
+  const [adding, setAdding] = useState<{ width: number; height: number } | null>(null)
 
   const commitSize = (edited: 'width' | 'height'): void => {
-    const fit = fitNaiGenerationResolution(Number(w), Number(h), edited)
+    const fit = fitTypedSize(w, h, edited)
     if (!fit) {
       setW(String(params.width))
       setH(String(params.height))
@@ -116,9 +116,9 @@ export function ParamsSheet(props: { onClose: () => void }): ReactNode {
                   <button
                     type="button"
                     className="h-9 shrink-0 rounded-lg px-1 text-xs text-accent active:bg-raised"
-                    onClick={() => setAdding(true)}
+                    onClick={() => setAdding(offer)}
                   >
-                    {sizeText(params.width, params.height)} 목록에 추가…
+                    {sizeText(offer.width, offer.height)} 목록에 추가…
                   </button>
                 )}
               </div>
@@ -126,12 +126,17 @@ export function ParamsSheet(props: { onClose: () => void }): ReactNode {
           )}
           {adding && (
             <ResolutionListSheet
-              prefill={{ width: params.width, height: params.height }}
-              onClose={() => setAdding(false)}
+              prefill={adding}
+              appliesAdded
+              onClose={() => setAdding(null)}
               onAdded={(size) => {
-                setAdding(false)
-                // 지금 크기를 더했으면 목록 항목으로 보인다 (사용자 지정 입력을 접는다)
-                if (size.width === params.width && size.height === params.height) setCustom(false)
+                setAdding(null)
+                // 더한 크기를 바로 쓴다 ("적용"과 같다) — 칸에만 쳐 두고 예전(유료일 수 있는) 크기로 생성하지 않게.
+                // 목록 항목이 됐으니 사용자 지정 입력은 접는다
+                p.patchParams(size)
+                setW(String(size.width))
+                setH(String(size.height))
+                setCustom(false)
               }}
             />
           )}

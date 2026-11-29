@@ -2,15 +2,18 @@ import { useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { ArrowLeftRight, ChevronDown, ChevronUp, Trash2 } from 'lucide-react'
 import {
+  addedResolutionText,
   addUserResolution,
   BUILTIN_RESOLUTIONS,
   exceedsFreeArea,
+  fitTypedSize,
   FREE_PIXELS,
   RESOLUTION_NAME_MAX,
+  sizeAdjustmentText,
   sizeText,
   userResolutionText
 } from '../nai/resolutionList'
-import { fitNaiGenerationResolution, type ResolutionDimension } from '../nai/resolution'
+import { type ResolutionDimension } from '../nai/resolution'
 import { cx } from '../lib/util'
 import { useSettings } from '../stores/settings'
 import { toast } from '../stores/toast'
@@ -32,7 +35,11 @@ function SectionTitle(props: { children: ReactNode; right?: ReactNode }): ReactN
 }
 
 /** 새 해상도 넣기 — 64 배수·최대 크기에 맞춰 무엇이 더해질지 먼저 보여 준다 */
-function AddForm(props: { prefill?: { width: number; height: number }; onAdded?: (size: { width: number; height: number }) => void }): ReactNode {
+function AddForm(props: {
+  prefill?: { width: number; height: number }
+  onAdded?: (size: { width: number; height: number }) => void
+  appliesAdded?: boolean
+}): ReactNode {
   const resolutions = useSettings((s) => s.resolutions)
   const hiddenResolutions = useSettings((s) => s.hiddenResolutions)
   const [name, setName] = useState('')
@@ -40,14 +47,15 @@ function AddForm(props: { prefill?: { width: number; height: number }; onAdded?:
   const [h, setH] = useState(props.prefill ? String(props.prefill.height) : '')
   const [edited, setEdited] = useState<ResolutionDimension>('height')
   const digits = (v: string): string => v.replace(/\D/g, '').slice(0, 5)
-  const fit = w && h ? fitNaiGenerationResolution(Number(w), Number(h), edited) : null
-  const adjusted = !!fit && (fit.width !== Number(w) || fit.height !== Number(h))
+  const fit = fitTypedSize(w, h, edited)
+  // 바뀐 까닭 (64 배수로 맞춤 / 최대 약 3MP에 맞춰 한 변을 줄임)
+  const adjusted = fit ? sizeAdjustmentText({ width: Number(w), height: Number(h) }, fit) : null
   const check = fit ? addUserResolution({ resolutions, hiddenResolutions }, { name, ...fit }) : null
   const add = (): void => {
     if (!fit) return
     const r = useSettings.getState().addResolution({ name, ...fit })
     if (!r.ok) return toast(r.error, true)
-    toast(r.notice ?? `${sizeText(fit.width, fit.height)}을(를) 목록에 더했습니다`)
+    toast(addedResolutionText(fit, r.notice, !!props.appliesAdded && !!props.onAdded))
     setName('')
     setW('')
     setH('')
@@ -61,7 +69,7 @@ function AddForm(props: { prefill?: { width: number; height: number }; onAdded?:
     const px = fit.width * fit.height
     status = (
       <>
-        {adjusted && <span className="text-fg">64 배수로 맞춰 {sizeText(fit.width, fit.height)}로 더합니다. </span>}
+        {adjusted && <span className="text-fg">{adjusted} </span>}
         {exceedsFreeArea(fit.width, fit.height) ? (
           <span className="text-accent">
             {px.toLocaleString()}픽셀 — Opus 무료 범위(1024×1024)를 넘어 장마다 Anlas가 듭니다
@@ -125,7 +133,8 @@ function AddForm(props: { prefill?: { width: number; height: number }; onAdded?:
 
 /**
  * 해상도 목록 편집 — 내 해상도 더하기·지우기·순서 바꾸기, 기본 해상도 숨기기·다시 보이기.
- * 바꾸면 바로 저장된다. 지금 쓰는 크기는 바꾸지 않는다 (목록에서 빠지면 "사용자 지정"으로 보인다).
+ * 바꾸면 바로 저장된다. 지금 쓰는 크기는 바꾸지 않는다 (목록에서 빠지면 "사용자 지정"으로 보인다) —
+ * 생성 설정의 "목록에 추가"만 더한 크기를 바로 쓴다 (appliesAdded, 실제로 바꾸는 것은 onAdded).
  * 다른 시트 안에서 열려도 겹치지 않게 body 에 띄운다
  */
 export function ResolutionListSheet(props: {
@@ -133,6 +142,8 @@ export function ResolutionListSheet(props: {
   /** 이 크기를 새 해상도 칸에 미리 넣어 둔다 ("목록에 추가") */
   prefill?: { width: number; height: number }
   onAdded?: (size: { width: number; height: number }) => void
+  /** onAdded 가 더한 크기를 지금 크기로도 쓴다 — 알림에 그렇게 말한다 */
+  appliesAdded?: boolean
 }): ReactNode {
   const s = useSettings()
   const hidden = new Set(s.hiddenResolutions)
@@ -142,7 +153,7 @@ export function ResolutionListSheet(props: {
   return createPortal(
     <Sheet title="해상도 목록 편집" onClose={props.onClose}>
       <div className="flex flex-col gap-4">
-        <AddForm prefill={props.prefill} onAdded={props.onAdded} />
+        <AddForm prefill={props.prefill} onAdded={props.onAdded} appliesAdded={props.appliesAdded} />
 
         <section>
           <SectionTitle right={<span className="text-xs text-dim">{s.resolutions.length}개</span>}>내 해상도</SectionTitle>
