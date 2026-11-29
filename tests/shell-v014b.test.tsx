@@ -389,8 +389,11 @@ describe('생성 서비스: Android 15 의 dataSync 시간 한도', () => {
   const service = readFileSync(join(MAIN, 'java/io/github/harp1455/naip/GenerationService.java'), 'utf8')
   const job = readFileSync(join(MAIN, 'java/io/github/harp1455/naip/GenerationJob.java'), 'utf8')
 
-  it('시간 한도 알림은 멈췄다는 것과 앱을 열면 남은 장을 이어서 한다는 것을 알린다', () => {
-    expect(job).toContain('static final String TIMEOUT_TEXT = "Android 백그라운드 시간 한도로 생성을 멈췄습니다 — 남은 장은 앱을 열면 이어서 합니다"')
+  it('시간 한도 알림은 멈췄다는 것과 앱을 열면 남은 장을 이어서 할 수 있다는 것을 알린다 (저절로 잇는다고 약속하지 않는다)', () => {
+    expect(job).toContain('static final String TIMEOUT_TEXT = "Android 백그라운드 시간 한도로 생성을 멈췄습니다 — 남은 장은 앱을 열면 이어서 할 수 있습니다"')
+    expect(job).toContain('static final String NO_SERVICE_TEXT = "백그라운드에서 이어 가지 못해 생성을 멈췄습니다 — 남은 장은 앱을 열면 이어서 할 수 있습니다"')
+    // 프로세스가 그사이 닫혔으면 다음 실행에서 이어서 할지 묻는다 — "이어서 합니다"로 저절로 잇는다고 하지 않는다
+    expect(job).not.toMatch(/"[^"]*이어서 합니다"/)
     expect(service).toContain('static final String TIMEOUT_TEXT = GenerationJob.TIMEOUT_TEXT')
   })
 

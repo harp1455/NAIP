@@ -323,10 +323,13 @@ export function SettingsPane(): ReactNode {
           >
             <Toggle label="생성 중 화면 켜 두기" checked={s.keepAwake} onChange={(keepAwake) => s.patch({ keepAwake })} />
           </Row>
-          {/* Android 가 끝까지 이어 가 주지는 않는다 — 15부터의 시간 한도와 시스템의 종료를 숨기지 않는다 (GenerationJob.java) */}
+          {/*
+            Android 가 끝까지 이어 가 주지는 않는다 — 15부터의 시간 한도와 시스템의 종료를 숨기지 않는다 (GenerationJob.java).
+            "이어서 할 수 있다"까지만: 앱이 살아 있으면 열 때 그 자리에서 잇지만, 그사이 닫혔으면 다음에 열 때 이어서 할지 묻는다
+          */}
           <Row
             label="백그라운드에서 계속 생성"
-            hint="다른 앱을 쓰거나 화면을 꺼도 알림을 띄우고 이어서 생성합니다. 다만 Android가 멈출 수 있습니다 — Android 15부터는 앱을 열지 않고 6시간쯤 지나면 멈추고, 앱을 열면 남은 장을 이어서 합니다"
+            hint="다른 앱을 쓰거나 화면을 꺼도 알림을 띄우고 이어서 생성합니다. 다만 Android가 멈출 수 있습니다(Android 15부터는 앱을 열지 않고 6시간쯤 지나면 멈춤). 멈췄으면 앱을 열 때 남은 장을 이어서 할 수 있습니다"
           >
             <Toggle label="백그라운드에서 계속 생성" checked={s.background} onChange={(background) => s.patch({ background })} />
           </Row>

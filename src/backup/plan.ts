@@ -18,6 +18,7 @@
  * - 합치기에서 컬렉션이 아닌 값(출연 슬롯·고른 프로젝트 등)은 지금 것이 비어 있을 때(빈 배열·null)만 백업 것을 쓴다.
  * - (0.14) 앱 설정의 해상도 목록은 sizeList 로 짝지어 합친다: 내 해상도는 크기로 합집합, 숨긴 기본 해상도는 지금 것 그대로 —
  *   빈 숨김을 백업 것으로 채우면 고르는 칸이 백업의 내 해상도 없이 줄어들었다.
+ * - (0.14) keepCurrent 의 값(앱 설정의 바로 저장 이름 saveBase)은 합치기에서 비어 있어도 백업 것으로 채우지 않는다.
  */
 import { MAX_USER_RESOLUTIONS, normalizeHiddenResolutions, normalizeUserResolutions, sizeKey } from '../nai/resolutionList'
 import { countSection } from './format'
@@ -59,6 +60,12 @@ export interface SectionSchema {
    * 그래서 합친 고르는 칸은 지금 보이는 것보다 줄지 않는다 (덮어쓰기는 백업 그대로)
    */
   sizeList?: { sizes: string; hidden: string }
+  /**
+   * 합치기에서 지금 것이 비어 있어도(null) 백업 것으로 채우지 않는 값 — 이 기기에서 고른 것과 짝인 값.
+   * 바로 저장 이름(saveBase)은 저장 폴더(saveFolder)·메타데이터 제거(stripMeta)와 한 벌인데, 그 둘은 합치기에서 늘 지금 것이라
+   * 이름만 백업 것이 되면 첫 "바로 저장"이 저장 창을 열지 않고 다른 기기의 이름으로 바로 저장했다 (덮어쓰기는 백업 그대로)
+   */
+  keepCurrent?: string[]
 }
 
 export interface RefSchema {
@@ -95,7 +102,7 @@ const ORDER: DataSectionId[] = [
 
 export const RESTORE_SCHEMA: { sections: Record<DataSectionId, SectionSchema>; refs: RefSchema[] } = {
   sections: {
-    settings: { sizeList: { sizes: 'resolutions', hidden: 'hiddenResolutions' } },
+    settings: { sizeList: { sizes: 'resolutions', hidden: 'hiddenResolutions' }, keepCurrent: ['saveBase'] },
     prompt: {},
     presets: { collections: [{ key: 'presets', nameField: 'name' }] },
     characters: {
@@ -656,8 +663,15 @@ export function planRestore(current: BackupData, incoming: BackupData, opts: Pla
         if (sl.hidden in incObj && !deepEqual(sorted(curObj[sl.hidden]), sorted(incObj[sl.hidden]))) keptCurrent++
       }
     }
+    const keep = new Set(schema.keepCurrent ?? [])
     for (const key of new Set([...Object.keys(curObj), ...Object.keys(incObj)])) {
       if (handled.has(key)) continue
+      if (keep.has(key)) {
+        // 지금 것 그대로 (지금 데이터에 없으면 결과에도 넣지 않는다 — 스토어의 지금 값이 남는다)
+        if (key in curObj) result[key] = curObj[key]
+        if (key in incObj && !deepEqual(curObj[key] ?? null, incObj[key] ?? null)) keptCurrent++
+        continue
+      }
       const isEmpty = (v: unknown): boolean => v === null || v === undefined || (Array.isArray(v) && !v.length)
       const fillEmpty = isEmpty(curObj[key]) && !isEmpty(incObj[key])
       if (key in curObj && !fillEmpty) {

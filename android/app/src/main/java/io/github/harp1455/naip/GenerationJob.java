@@ -22,10 +22,14 @@ package io.github.harp1455.naip;
  */
 final class GenerationJob {
 
+    /*
+     * 멈춤 알림은 "이어서 할 수 있다"까지만 말한다 — 앱을 열 때 프로세스가 살아 있으면 그 자리에서 이어서 하지만,
+     * 그사이 시스템이 앱을 닫았으면 다음에 열 때 이어서 할지 묻는다 (받는 중이던 장이 있었으면 그 장은 "확인 필요")
+     */
     /** 시간 한도로 멈췄을 때 남기는 알림 */
-    static final String TIMEOUT_TEXT = "Android 백그라운드 시간 한도로 생성을 멈췄습니다 — 남은 장은 앱을 열면 이어서 합니다";
+    static final String TIMEOUT_TEXT = "Android 백그라운드 시간 한도로 생성을 멈췄습니다 — 남은 장은 앱을 열면 이어서 할 수 있습니다";
     /** 서비스를 띄우지 못했거나 시스템이 내려, 뒤에서 이어 가지 못할 때 남기는 알림 */
-    static final String NO_SERVICE_TEXT = "백그라운드에서 이어 가지 못해 생성을 멈췄습니다 — 남은 장은 앱을 열면 이어서 합니다";
+    static final String NO_SERVICE_TEXT = "백그라운드에서 이어 가지 못해 생성을 멈췄습니다 — 남은 장은 앱을 열면 이어서 할 수 있습니다";
     /** 알림의 "중지"를 웹뷰에 전한 뒤 진행 알림에 보이는 글 */
     static final String STOPPING_TEXT = "중지하는 중…";
 

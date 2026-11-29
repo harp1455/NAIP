@@ -27,6 +27,7 @@ vi.hoisted(() => {
 import { bytesSource, memorySink, openNaipBackup, planRestore, writeNaipBackup, type BackupData } from '../src/backup'
 import { applyRestorePlan, collectStoreData, normalizeBackupData } from '../src/backup/stores'
 import { lastBackupLines } from '../src/lib/lastBackup'
+import { quickSaveOptions } from '../src/lib/save'
 import { BUILTIN_RESOLUTIONS, MAX_USER_RESOLUTIONS, resolutionGroups, type UserResolution } from '../src/nai/resolutionList'
 import { useSettings } from '../src/stores/settings'
 
@@ -138,6 +139,57 @@ describe('합치기: 해상도 목록은 줄지 않는다 (C4)', () => {
     restore(incoming, 'overwrite')
     expect(useSettings.getState().resolutions).toEqual([{ width: 768, height: 1344 }])
     expect(shown()).toEqual(['768x1344'])
+  })
+})
+
+describe('합치기: 바로 저장 이름(saveBase)은 이 기기 것 그대로 (C4)', () => {
+  /** 다른 휴대폰: 저장 창에서 'otherphone' 이름으로 저장한 적이 있다 */
+  async function otherPhone(): Promise<BackupData> {
+    useSettings.setState({ saveBase: 'otherphone', saveFolder: '', stripMeta: true })
+    return backupOf({ resolutions: [], hidden: [] })
+  }
+
+  it('이 기기에서 저장 창으로 저장한 적이 없으면(null) 합쳐도 null — 첫 바로 저장은 저장 창을 연다', async () => {
+    const incoming = await otherPhone()
+    expect((incoming.settings as { saveBase: unknown }).saveBase).toBe('otherphone')
+    useSettings.setState({ saveBase: null, saveFolder: '', stripMeta: false })
+    const notes = restore(incoming, 'merge')
+    expect(useSettings.getState().saveBase).toBeNull()
+    expect(quickSaveOptions()).toBeNull()
+    expect(notes.join(' ')).toContain('지금 값을 유지한 항목')
+  })
+
+  it('이 기기의 이름이 있으면 그것 그대로', async () => {
+    const incoming = await otherPhone()
+    useSettings.setState({ saveBase: 'mine' })
+    restore(incoming, 'merge')
+    expect(useSettings.getState().saveBase).toBe('mine')
+  })
+
+  it('덮어쓰기는 백업 것 (그 휴대폰의 이름)', async () => {
+    const incoming = await otherPhone()
+    useSettings.setState({ saveBase: null })
+    restore(incoming, 'overwrite')
+    expect(useSettings.getState().saveBase).toBe('otherphone')
+  })
+
+  it('saveBase 가 없는 예전 백업은 지금 값을 건드리지 않는다', async () => {
+    const incoming = await otherPhone()
+    const old = { ...(incoming.settings as Record<string, unknown>) }
+    delete old.saveBase
+    useSettings.setState({ saveBase: 'mine' })
+    const notes = restore({ ...incoming, settings: old } as BackupData, 'merge')
+    expect(useSettings.getState().saveBase).toBe('mine')
+    expect(notes.join(' ')).not.toContain('지금 값을 유지한 항목')
+  })
+
+  it('다른 설정값은 예전처럼 비어 있을 때만 백업 것으로 채운다 (saveBase 만 예외)', () => {
+    const plan = planRestore(
+      { settings: { saveBase: null, otherNull: null, otherList: [], kept: 1 } } as unknown as BackupData,
+      { settings: { saveBase: 'otherphone', otherNull: 'b', otherList: ['x'], kept: 2 } } as unknown as BackupData,
+      { mode: 'merge' }
+    )
+    expect(plan.sections.settings?.result).toEqual({ saveBase: null, otherNull: 'b', otherList: ['x'], kept: 1 })
   })
 })
 
