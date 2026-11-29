@@ -10,8 +10,9 @@ import {
   type ToastBox,
   type ToastPlace
 } from '../lib/toastFloor'
+import { followToast, keepFocus, type ToastFollow } from '../lib/toastFollow'
 import { cx } from '../lib/util'
-import { runToastAction, useToast } from '../stores/toast'
+import { runToastAction, toastMs, useToast } from '../stores/toast'
 
 /** 막대·창과 알림 사이 */
 const GAP = 8
@@ -35,7 +36,8 @@ function insets(el: HTMLElement | null): { top: number; bottom: number } {
  * 화면 아래쪽, 아래에 붙은 막대들(생성 막대·탭 막대·결과 탭의 최근 그림 줄·시트와 뷰어의 아래 단추 줄) 바로 위에 뜨는 알림.
  * 확인 창이 열려 있으면 그 카드 위, 글을 치는 중이면 치는 칸 위(되돌리기가 다음 칸을 덮으면 화면 맨 위)에 뜨고,
  * 가로로는 누를 것을 덜 덮는 쪽으로 비킨다 (src/lib/toastFloor.ts).
- * 막대 높이는 그때그때 다르므로 화면에서 재고, 떠 있는 동안 계속 따라간다 (창이 나타나기 시작할 때·포커스가 바뀔 때는 바로) —
+ * 막대 높이는 그때그때 다르므로 화면에서 재고, 떠 있는 동안 계속 따라간다 (창이 나타나기 시작할 때·포커스가 바뀔 때는 바로,
+ * 누르는 동안은 탭이 끝날 때까지 미룬다 — src/lib/toastFollow.ts) —
  * 위쪽에 띄우면 프리셋 버튼·결과 그림의 복사·공유 버튼을, 정해 둔 높이에 띄우면 생성·중지 단추나 확인 창의 단추를 가렸다.
  * 누를 수 있는 것은 버튼(되돌리기 등)뿐이다 — 글자 부분은 아래 화면을 그대로 누를 수 있다
  */
@@ -55,14 +57,15 @@ export function Toast(): ReactNode {
   const last = useRef<{ seq: number; base: number; high: number | null; width: number; place: ToastPlace } | null>(null)
   useEffect(() => {
     if (!text) return
-    const t = setTimeout(hide, action ? 6000 : error ? 3500 : 2000)
+    const t = setTimeout(hide, toastMs(text, error, !!action))
     return () => clearTimeout(t)
   }, [text, seq, error, action, hide])
   useLayoutEffect(() => {
     if (!text) return
     let frame = 0
+    let follow: ToastFollow | null = null
     /** recheck: 자리(가로 자리·맨 위 자리)를 다시 고른다 (바닥이 그대로여도) */
-    const measure = (recheck = false): void => {
+    const measure = (recheck: boolean): void => {
       const pill = pillRef.current
       if (!pill) return
       const btn = actionRef.current
@@ -96,29 +99,18 @@ export function Toast(): ReactNode {
       // 두 프레임 뒤 다시 고른다. 알림이 막 나타나는 중(흐릿할 때)이라 옮겨도 눈에 띄지 않는다
       if (changed && !recheck) {
         cancelAnimationFrame(frame)
-        frame = requestAnimationFrame(() => (frame = requestAnimationFrame(() => measure(true))))
+        frame = requestAnimationFrame(() => (frame = requestAnimationFrame(() => follow?.request(true))))
       }
     }
-    const tick = (): void => measure()
-    /** 창·시트가 나타나기 시작했다 (sheet-in) — 0.2초 뒤까지 기다리지 않고 바로 비킨다. 알림 자신의 움직임은 빼고 */
-    const onAnimation = (e: Event): void => {
-      const target = e.target as Node | null
-      if (!ref.current || !target || !ref.current.contains(target)) measure()
-    }
-    measure()
-    // 떠 있는 동안(길어야 6초) 막대가 자라거나 탭이 바뀌거나 창이 열려도 따라간다
-    const t = setInterval(tick, 200)
-    window.addEventListener('resize', tick)
-    document.addEventListener('animationstart', onAnimation, true)
-    document.addEventListener('focusin', tick)
-    document.addEventListener('focusout', tick)
+    // 떠 있는 동안(길어야 6초) 막대가 자라거나 탭이 바뀌거나 창이 열려도 따라간다 (창·시트가 나타나기 시작하면
+    // 0.2초 뒤까지 기다리지 않고 바로, 알림 자신의 움직임은 빼고). 누르는 동안은 옮기지 않는다 (src/lib/toastFollow.ts)
+    follow = followToast(
+      { doc: document, win: window, own: (node) => !!ref.current && !!node && ref.current.contains(node as Node) },
+      measure
+    )
     return () => {
-      clearInterval(t)
+      follow?.stop()
       cancelAnimationFrame(frame)
-      window.removeEventListener('resize', tick)
-      document.removeEventListener('animationstart', onAnimation, true)
-      document.removeEventListener('focusin', tick)
-      document.removeEventListener('focusout', tick)
     }
   }, [text, seq])
   if (!text) return null
@@ -158,6 +150,7 @@ export function Toast(): ReactNode {
                 error ? 'text-white' : 'text-accent'
               )}
               onClick={() => runToastAction(action)}
+              onMouseDown={keepFocus}
             >
               {action.label}
             </button>

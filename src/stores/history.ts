@@ -6,6 +6,7 @@ import { filterToQuery, matchesSearch, searchTerms, searchText, thumbPathFor } f
 import { forgetLegacy, legacyPending } from '../storage/legacy'
 import { useSettings } from './settings'
 import { forgetAllProjectImages, projectKeptImageIds, UNDO_KEEP_MS, useProjects } from '../project/store' // ── Phase 5
+import type { Project } from '../project/types'
 
 /** 한 번에 읽는 장수 (최신순 커서 페이지) */
 const PAGE = 90
@@ -200,6 +201,26 @@ export function countPruned(
     if (target.has(id)) hit++
   }
   return hit
+}
+
+/**
+ * 다음 생성 한 장이 보관 한도 정리로 지울 장수 — add 의 정리와 같은 규칙 (즐겨찾기·남길 그림 제외, 오래된 것부터).
+ * limit·projects 를 주면 그 값으로 센다: 복원하기 전에 복원 뒤를 미리 셀 때 (설정을 덮어써 한도가 바뀌거나,
+ * 프로젝트를 덮어써 그 그림을 남기던 프로젝트가 사라진다). 한도가 없으면 0
+ */
+export async function nextPruneCount(opts: { limit?: number; projects?: readonly Project[] } = {}): Promise<number> {
+  const limit = opts.limit ?? useSettings.getState().historyLimit
+  if (!(limit > 0)) return 0
+  const { history } = await getStorage()
+  const now = Date.now()
+  const held = heldUnfav(now)
+  // add 는 넣은 뒤의 장수로 센다 (+1), 되돌릴 틈 안의 뺀 그림은 세지 않는다
+  const over = (await history.count({})) + 1 - limit - held.length
+  if (over <= 0) return 0
+  const keep = projectKeptImageIds(opts.projects ? { projects: [...opts.projects] } : undefined, now)
+  for (const id of freshKeep()) keep.add(id)
+  for (const id of held) keep.add(id)
+  return (await history.oldestIds(over, keep)).length
 }
 
 /** 여러 장 빼기 전에 물어야 하는지 — 지워질 수 있는 장이 있거나 셀 수 없을 때 (risk = null) */

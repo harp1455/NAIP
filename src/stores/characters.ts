@@ -483,6 +483,76 @@ function slotCursors(cursors: CastCursors, ids: Iterable<number>): CastCursors {
   return out
 }
 
+type CursorState = { cursors?: unknown; cursorEpoch?: unknown; cursorResets?: unknown }
+
+/**
+ * 출연 설정에서 빠진 순차 슬롯의 마지막 자리 (열쇠 → 자리와 그 자리가 맞던 세대) — 이 기기 메모리에만 (저장·백업하지 않는다).
+ * 세트 불러오기·설정 적용·슬롯 내리기로 슬롯이 빠져도, 그 전에 대기열에 넣은 배치는 그 슬롯으로 돌고 되돌리기는 그 슬롯을
+ * 되살린다. 빠진 슬롯의 자리를 버리면 그 배치들이 넘긴 자리도 버려져, 대기열 배치는 첫 후보부터 다시 뽑고(같은 캐릭터를
+ * 또 그린다) 되돌린 슬롯도 그사이 나아간 자리를 잃었다. 그 슬롯을 쓰는 배치가 시작할 때(sequenceStart)와
+ * 되돌릴 때(restorableSlotCursors) 앞으로만 더한다. 그 뒤 그 순서(또는 전부)를 처음부터로 되돌렸으면 쓰지 않는다
+ */
+const parked = new Map<string, { at: number; epoch: number }>()
+/** 기억해 둘 빠진 슬롯 수 (오래된 것부터 잊는다) */
+const PARKED_MAX = 100
+
+/** 빠진 슬롯의 자리를 기억한다 — 이미 더 앞선 자리를 기억하고 있으면 그대로 */
+function park(s: CursorState, cursors: CastCursors, epoch: number): void {
+  for (const [k, at] of Object.entries(cursors)) {
+    if (!k.startsWith('slot:') || !(at > 0)) continue
+    const prev = parked.get(k)
+    parked.delete(k)
+    parked.set(k, prev && prev.at >= at && cursorStillFrom(s, k, prev.epoch) ? prev : { at, epoch })
+  }
+  for (const k of parked.keys()) {
+    if (parked.size <= PARKED_MAX) break
+    parked.delete(k)
+  }
+}
+
+/** 빠진 슬롯의 기억해 둔 자리 (없거나 그 뒤 처음부터로 되돌렸으면 0) */
+function parkedAt(s: CursorState, key: string): number {
+  const p = parked.get(key)
+  return p && cursorStillFrom(s, key, p.epoch) ? p.at : 0
+}
+
+/** 테스트용 — 앱을 다시 연 것처럼 빠진 슬롯의 자리를 잊는다 */
+export function forgetParkedCursorsForTests(): void {
+  parked.clear()
+}
+
+/**
+ * 지금 순서 자리에서 슬롯 열쇠를 뺀다 (keep에 있는 열쇠는 둔다) — 출연 설정을 통째로 바꿀 때 (세트 불러오기·되돌리기·설정 적용).
+ * 뺀 자리는 빠진 슬롯의 자리로 기억한다 (그 슬롯으로 도는 대기열 배치·되돌리기가 이어 가게)
+ */
+export function dropSlotCursors(s: CursorState, keep: ReadonlySet<string> = new Set()): CastCursors {
+  const cur = s.cursors && typeof s.cursors === 'object' ? (s.cursors as CastCursors) : {}
+  const out: CastCursors = {}
+  const gone: CastCursors = {}
+  for (const [k, v] of Object.entries(cur)) {
+    if (k.startsWith('slot:') && !keep.has(k)) gone[k] = v
+    else out[k] = v
+  }
+  park(s, cleanCursors(gone), cursorEpochOf(s))
+  return out
+}
+
+/**
+ * 배치가 시작할 때의 순서 자리 — 저장된 자리에, 그 배치의 출연 설정에는 있는데 지금 설정에서는 빠진 순차 슬롯의 자리를 더한다.
+ * 세트를 바꾸기 전에 대기열에 넣은 배치가 그 슬롯을 첫 후보부터 다시 뽑지 않고, 앞 배치가 넘긴 자리에서 이어 간다
+ */
+export function sequenceStart(plan?: { slots: readonly Pick<CastSlot, 'id'>[] } | null): CastCursors {
+  const s = useCharacters.getState()
+  const out = cleanCursors(s.cursors)
+  for (const slot of plan?.slots ?? []) {
+    const k = `slot:${slot.id}`
+    if (s.slots.some((x) => x.id === slot.id)) continue
+    const at = parkedAt(s, k)
+    if (at > (out[k] ?? 0)) out[k] = at
+  }
+  return out
+}
+
 /** 적어 둔 자리 중 그 뒤에 처음부터로 되돌리지 않은 것만 (되돌리기용) */
 function keepCursors(
   s: { cursorEpoch?: unknown; cursorResets?: unknown },
@@ -496,10 +566,13 @@ function keepCursors(
 
 /**
  * 되돌리기로 되살리는 슬롯의 순서 자리 — 그 슬롯 중 이어 가는 순차 슬롯(liveCursorKeys)의 것만, 그리고 적어 둔 때(epoch)
- * 뒤에 그 순서(또는 전부)를 처음부터로 되돌리지 않았을 때만. 슬롯 내리기·출연 세트·설정 불러오기의 되돌리기가 같이 쓴다
+ * 뒤에 그 순서(또는 전부)를 처음부터로 되돌리지 않았을 때만. 슬롯 내리기·출연 세트·설정 불러오기의 되돌리기가 같이 쓴다.
+ * 적어 둔 뒤 나아간 자리는 뒤로 돌리지 않는다 — 지금도 있는 슬롯(설정 적용이 같은 id로 남긴 슬롯)은 지금 자리,
+ * 빠져 있던 슬롯은 그사이 그 슬롯으로 돈 배치가 넘긴 자리(parked)가 더 앞이면 그것. 예전에는 적어 둔 자리로 덮어써
+ * 그사이 생성한 만큼 같은 캐릭터를 다시 그렸다
  */
 export function restorableSlotCursors(
-  s: { cursorEpoch?: unknown; cursorResets?: unknown },
+  s: CursorState,
   slots: readonly Pick<CastSlot, 'id' | 'mode' | 'wrap'>[],
   options: Pick<CastOptions, 'scope'>,
   saved: CastCursors,
@@ -507,7 +580,15 @@ export function restorableSlotCursors(
 ): CastCursors {
   const live = liveCursorKeys(slots, [], options)
   const ids = slots.filter((x) => live.has(`slot:${x.id}`)).map((x) => x.id)
-  return keepCursors(s, slotCursors(saved ?? {}, ids), epoch)
+  const kept = keepCursors(s, slotCursors(saved ?? {}, ids), epoch)
+  const now = cleanCursors(s.cursors)
+  const out: CastCursors = {}
+  for (const id of ids) {
+    const k = `slot:${id}`
+    const at = Math.max(kept[k] ?? 0, now[k] ?? 0, parkedAt(s, k))
+    if (at > 0) out[k] = at
+  }
+  return out
 }
 
 /** 라이브러리 이름순 (한글 가나다, 숫자는 크기대로) */
@@ -657,6 +738,8 @@ export const useCharacters = create<CharactersState>()(
           cursors: slotCursors(cleanCursors(s.cursors), removed.map((r) => r.slot.id)),
           epoch: cursorEpochOf(s)
         }
+        // 내린 슬롯의 자리는 기억해 둔다 — 그 슬롯으로 도는 대기열 배치와 되돌리기가 이어 간다
+        park(s, record.cursors, record.epoch)
         set((st) => ({ slots: st.slots.filter((x) => !gone.has(x.id)), cursors: pruneCursors(st.cursors, (k) => !keys.has(k)) }))
         return record
       },
@@ -750,7 +833,7 @@ export const useCharacters = create<CharactersState>()(
         set((st) => ({
           slots: fresh,
           options: clone(cs.options),
-          cursors: pruneCursors(st.cursors, (k) => !k.startsWith('slot:'))
+          cursors: dropSlotCursors(st)
         }))
         return { before, dropped, emptied, name: cs.name }
       },
@@ -762,7 +845,7 @@ export const useCharacters = create<CharactersState>()(
             slots,
             options,
             cursors: {
-              ...pruneCursors(s.cursors, (k) => !k.startsWith('slot:')),
+              ...dropSlotCursors(s),
               ...restorableSlotCursors(s, slots, options, before.cursors, before.epoch)
             }
           }
@@ -777,7 +860,15 @@ export const useCharacters = create<CharactersState>()(
         set((s) => {
           const live = liveCursorKeys(s.slots, s.characters, s.options)
           const ok: CastCursors = {}
-          for (const [k, v] of Object.entries(advance)) if (live.has(k) && cursorStillFrom(s, k, epoch)) ok[k] = v
+          const gone: CastCursors = {}
+          for (const [k, v] of Object.entries(advance)) {
+            if (!cursorStillFrom(s, k, epoch)) continue
+            if (live.has(k)) ok[k] = v
+            // 출연 설정에서 빠진 슬롯(세트를 바꾸기 전에 넣은 배치) — 버리지 않고 기억해 둔다. 아직 있는 슬롯을 다른 모드로
+            // 바꾼 것은 처음부터로 되돌렸다 (pruneDead)
+            else if (k.startsWith('slot:') && !cursorTargetExists(k, s)) gone[k] = v
+          }
+          park(s, cleanCursors(gone), epoch)
           const cursors = advanceCursors(s.cursors, ok)
           return cursors ? { cursors } : s
         }),
