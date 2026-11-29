@@ -1,5 +1,5 @@
 import { create } from 'zustand'
-import { persist } from 'zustand/middleware'
+import { createJSONStorage, persist, type StateStorage } from 'zustand/middleware'
 
 /**
  * 최근에 실제로 생성한 가변 프롬프트 (이 기기에만 — localStorage 'naip-recent-prompts', 백업에는 넣지 않는다).
@@ -44,6 +44,37 @@ export function cleanRecent(raw: unknown, limit = RECENT_LIMIT): RecentPrompt[] 
   return out
 }
 
+/**
+ * 저장 공간이 꽉 차도(저장 한도 초과) 생성을 멈추지 않는다 — zustand persist는 저장 오류를 그대로 던져, 그림을 받은 직후
+ * 이 목록을 고치는 생성 루프가 멈추고 받은 그림도 잃는다. 최근 목록은 편의 기능이라 저장 실패는 조용히 넘긴다 (메모리에는 남는다)
+ */
+export function quietStorage(get: () => StateStorage | undefined): StateStorage {
+  return {
+    getItem: (k) => {
+      try {
+        return get()?.getItem(k) ?? null
+      } catch {
+        return null
+      }
+    },
+    setItem: (k, v) => {
+      try {
+        const r = get()?.setItem(k, v)
+        if (r instanceof Promise) r.catch((e) => console.warn('최근 가변 프롬프트 저장 실패', e))
+      } catch (e) {
+        console.warn('최근 가변 프롬프트 저장 실패', e)
+      }
+    },
+    removeItem: (k) => {
+      try {
+        get()?.removeItem(k)
+      } catch {
+        // 지우지 못해도 다음 저장이 덮어쓴다
+      }
+    }
+  }
+}
+
 interface RecentPromptsState {
   additional: RecentPrompt[]
   /** 그림이 나온 가변 프롬프트를 기억한다 (이미 맨 앞이면 그대로) */
@@ -70,6 +101,7 @@ export const useRecentPrompts = create<RecentPromptsState>()(
     }),
     {
       name: 'naip-recent-prompts',
+      storage: createJSONStorage(() => quietStorage(() => (typeof localStorage === 'undefined' ? undefined : localStorage))),
       partialize: (s) => ({ additional: s.additional }),
       merge: (persisted, current) => ({
         ...current,
@@ -79,7 +111,11 @@ export const useRecentPrompts = create<RecentPromptsState>()(
   )
 )
 
-/** 생성 쪽에서 부른다 — 그림이 나온 장의 가변 프롬프트 */
+/** 생성 쪽에서 부른다 — 그림이 나온 장의 가변 프롬프트. 무슨 일이 있어도 생성(받은 그림 저장)을 멈추지 않는다 */
 export function rememberGeneratedAdditional(text: string | undefined): void {
-  if (typeof text === 'string' && text.trim()) useRecentPrompts.getState().remember(text)
+  try {
+    if (typeof text === 'string' && text.trim()) useRecentPrompts.getState().remember(text)
+  } catch (e) {
+    console.warn('최근 가변 프롬프트 기억 실패', e)
+  }
 }

@@ -149,7 +149,8 @@ function RetryRow(): ReactNode {
       >
         <RotateCcw size={14} className="shrink-0" />
         <span className="truncate">{label}</span>
-        <span className="shrink-0 text-[11px] font-normal opacity-80">· 같은 시드</span>
+        {/* 무작위 시드로 보내지 못한 장은 새 시드로 보낸다 — 그때는 "같은 시드"라고 하지 않는다 */}
+        <span className="shrink-0 text-[11px] font-normal opacity-80">· 같은 {summary.sameSeed ? '시드' : '설정'}</span>
       </button>
       <IconButton label="다시 생성 닫기" onClick={() => useRetry.getState().reset()} className="h-9 w-9">
         <X size={16} />

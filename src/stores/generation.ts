@@ -164,8 +164,6 @@ export interface PlanItem {
   size?: { width: number; height: number }
   /** 고정 시드일 때 더할 오프셋 (씬마다 0부터) */
   offset: number
-  /** 이 장에 쓸 시드 — 실패한 장을 다시 돌릴 때 그때의 시드 그대로 (없으면 고정 시드 + offset, 아니면 무작위) */
-  seed?: number
   /** ── Phase 5: 에셋 프로젝트 장 — 이 장의 프롬프트(화면 프롬프트 대신)·캐릭터·분류 표시 */
   project?: ProjectPlanItem
 }
@@ -569,11 +567,9 @@ export const useGeneration = create<GenerationState>()((set, get) => {
         // ── Phase 5: 프로젝트 장은 그 조합의 프롬프트·캐릭터로 (화면 프롬프트를 통째로 대신) — 아래 base·snap은 이 장의 것
         const { base, snap } = item.project ? projectItemRequest(batch, item.project, item.size) : batch
         const seed =
-          typeof item.seed === 'number' && Number.isFinite(item.seed)
-            ? item.seed
-            : fixedSeed === null || !Number.isFinite(fixedSeed)
-              ? randomSeed()
-              : (fixedSeed + item.offset) % 4294967296
+          fixedSeed === null || !Number.isFinite(fixedSeed)
+            ? randomSeed()
+            : (fixedSeed + item.offset) % 4294967296
         // 조각(와일드카드)은 장마다 새로 뽑는다. 다시 생성은 이미 치환이 끝난 문장을 그대로 보낸다
         const wild = (text: string): string => (batch.verbatim ? text : processWildcards(text, batch.fragments))
         // ── Phase 2: 출연 슬롯·변형을 장마다 뽑는다 (캡션을 합친 뒤 조각 치환). 씬 출연은 그 씬의 고정 슬롯
@@ -700,7 +696,7 @@ export const useGeneration = create<GenerationState>()((set, get) => {
             }
             set((s) => ({ failed: s.failed + 1, error: (e as Error).message }))
             queueStore.failed(batch.id, key, reqId)
-            failedAt.set(i, { seed, draw: drawBefore })
+            failedAt.set(i, { seed, draw: drawBefore, status })
             projectItemFailed(item) // ── Phase 5
             // 영구 오류(토큰·Anlas 부족·잘못된 요청)는 남은 장과 대기열도 같은 이유로 실패하므로 모두 멈춘다
             if (!transient) {

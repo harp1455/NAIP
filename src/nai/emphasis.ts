@@ -2,7 +2,10 @@
  * 고른 글자의 강조·약화 (프롬프트 에디터의 "강조 / 약화" 단추).
  * - 가중치가 없는 글자는 수치 가중치로 감싼다: 강조 `1.1::글자::`, 약화 `0.9::글자::` (V4 이상 — NAIP의 모든 모델이 받는다)
  * - 이미 `N::글자::` 이면 N을 0.1씩 올리고 내린다. 1이 되면 감싼 것을 벗긴다
+ * - `N::a, b, c::` 묶음 안의 태그 하나만 고르면 묶음을 나눈다: `N::a::, N±0.1::b::, N::c::` — 묶음 안에 `::`를 또 넣지 않는다
+ *   (태그 중간만 골랐으면 그 태그 전체로 넓힌다)
  * - 이미 `{글자}` / `[글자]` 이면 (NAIS3·예전 프롬프트) 그 방식 그대로 한 겹 더하거나 벗긴다 (겹당 ×1.05 / ÷1.05)
+ * - 고른 범위가 `N::` / `::` 경계에 걸치거나 묶음을 품고 있으면 바꾸지 않는다 (kind 'mixed')
  * 고른 범위 앞뒤의 공백·쉼표는 빼고 감싼다. 결과의 start·end는 감싼 안쪽 글자 — 다시 누르면 같은 글자가 한 단계 더 바뀐다
  */
 
@@ -15,19 +18,41 @@ export interface EmphasisResult {
   weight: number
 }
 
-/** 고른 글자를 감싼 가중치 — 수치(numeric) 또는 괄호 겹(brace: {}, bracket: []), 없으면 null */
+/** 숫자 가중치 묶음 `N::…::` 하나 (닫는 `::`가 없으면 글 끝까지) */
+export interface NumericGroup {
+  value: number
+  /** 숫자의 첫 글자 */
+  outerStart: number
+  /** `N::` 바로 뒤 */
+  innerStart: number
+  /** 닫는 `::` 자리 (닫지 않았으면 글 끝) */
+  innerEnd: number
+  /** 닫는 `::` 바로 뒤 (닫지 않았으면 글 끝) */
+  outerEnd: number
+  closed: boolean
+}
+
+/**
+ * 고른 글자를 감싼 가중치.
+ * numeric: `N::글자::` 통째 · group: `N::…::` 묶음 안의 일부 태그 · brace / bracket: `{}` / `[]` 겹 ·
+ * mixed: 묶음 경계에 걸쳐 바꿀 수 없다 · null: 감싼 것이 없다
+ */
 export interface EmphasisInfo {
-  kind: 'numeric' | 'brace' | 'bracket' | null
+  kind: 'numeric' | 'group' | 'brace' | 'bracket' | 'mixed' | null
   /** 수치 가중치 또는 괄호 겹 수 (감싼 것이 없으면 0) */
   value: number
-  /** 그 글자의 가중치 (1 = 보통) */
+  /** 그 글자의 가중치 (1 = 보통) — 바깥 숫자 묶음이 있으면 곱한 값 */
   weight: number
-  /** 감싼 것까지 포함한 범위 */
+  /** 감싼 것까지 포함한 범위 (group: 그 묶음 전체) */
   outerStart: number
   outerEnd: number
-  /** 안쪽 글자 범위 */
+  /** 안쪽 글자 범위 (group: 태그 단위로 넓힌 고른 범위) */
   innerStart: number
   innerEnd: number
+  /** numeric: 그 묶음 · group: 고른 태그를 품은 묶음 · brace: 바깥 숫자 묶음 */
+  group?: NumericGroup
+  /** numeric·group: 그 묶음을 다시 품은 바깥 묶음 — 있으면 1이 되어도 벗기지 않는다 (벗기면 바깥 가중치가 된다) */
+  parent?: NumericGroup
 }
 
 const STEP = 0.1
@@ -35,12 +60,12 @@ const BRACE_STEP = 1.05
 /** 강조였던 글자는 약화해도 이 아래로 내리지 않는다 (0은 글자를 없애는 것과 같다) */
 const MIN_WEIGHT = 0.1
 const MAX_WEIGHT = 5
-const NUMBER = '-?\\d+(?:\\.\\d+)?'
-/** 바로 앞이 `N::` (그 앞이 글자·숫자·점이면 다른 단어의 일부로 본다) */
-const OPEN_BEFORE = new RegExp(`(?<![\\w.])(${NUMBER})::(\\s*)$`)
-const WRAPPED = new RegExp(`^(${NUMBER})::([\\s\\S]*?)(\\s*)::$`)
+/** `N::` — 바로 앞이 글자·숫자·점이면 다른 단어의 일부로 본다 (ab1.2:: 는 가중치가 아니다) */
+const OPEN_AT = /^(-?\d+(?:\.\d+)?)::/
 const PAIRS = { brace: ['{', '}'], bracket: ['[', ']'] } as const
 type BraceKind = keyof typeof PAIRS
+const OPENERS = '{[(<'
+const CLOSERS = '}])>'
 
 /** 앞뒤 공백·쉼표를 뺀 범위 (없으면 null) */
 export function trimSelection(text: string, start: number, end: number): { start: number; end: number } | null {
@@ -51,17 +76,16 @@ export function trimSelection(text: string, start: number, end: number): { start
   return s < e ? { start: s, end: e } : null
 }
 
-/** 괄호가 짝이 맞는지 ({a} {b} 같은 것을 한 겹으로 잘못 벗기지 않게) */
+/** 괄호가 짝이 맞는지 ({a} {b} 같은 것을 한 겹으로 잘못 벗기지 않게, 묶음을 괄호 한가운데서 나누지 않게) */
 function balanced(text: string): boolean {
-  let brace = 0
-  let bracket = 0
+  const depth = [0, 0, 0, 0]
   for (const ch of text) {
-    if (ch === '{') brace++
-    else if (ch === '}' && --brace < 0) return false
-    else if (ch === '[') bracket++
-    else if (ch === ']' && --bracket < 0) return false
+    const o = OPENERS.indexOf(ch)
+    if (o >= 0) depth[o]++
+    const c = CLOSERS.indexOf(ch)
+    if (c >= 0 && --depth[c] < 0) return false
   }
-  return brace === 0 && bracket === 0
+  return depth.every((d) => d === 0)
 }
 
 /** 1.1 / 0.95 / 2 — 소수 둘째 자리까지, 뒤의 0은 뺀다 */
@@ -69,27 +93,137 @@ export function formatWeight(w: number): string {
   return String(Math.round(w * 100) / 100)
 }
 
+/** 글 안의 숫자 가중치 묶음 (여는 순서). 가중치 하이라이트(parseWeights)와 같이 `::`는 가장 안쪽 묶음을 닫는다 */
+export function numericGroups(text: string): NumericGroup[] {
+  const out: NumericGroup[] = []
+  const open: NumericGroup[] = []
+  let i = 0
+  while (i < text.length) {
+    if (open.length && text.startsWith('::', i)) {
+      const g = open.pop()!
+      g.innerEnd = i
+      g.outerEnd = i + 2
+      g.closed = true
+      i += 2
+      continue
+    }
+    const m = /[\w.]/.test(text[i - 1] ?? '') ? null : OPEN_AT.exec(text.slice(i, i + 24))
+    if (m) {
+      const g: NumericGroup = {
+        value: Number(m[1]),
+        outerStart: i,
+        innerStart: i + m[0].length,
+        innerEnd: text.length,
+        outerEnd: text.length,
+        closed: false
+      }
+      out.push(g)
+      open.push(g)
+      i += m[0].length
+      continue
+    }
+    i++
+  }
+  return out
+}
+
+/** 묶음 안의 글자 범위 (앞뒤 공백·쉼표 제외) */
+function contentOf(text: string, g: NumericGroup): { start: number; end: number } | null {
+  return trimSelection(text, g.innerStart, g.innerEnd)
+}
+
+/** 닫지 않은 묶음은 글 끝의 공백·쉼표까지 고르지 않아도 통째로 본다 */
+function groupEnd(text: string, g: NumericGroup): number {
+  return g.closed ? g.outerEnd : (contentOf(text, g)?.end ?? g.innerStart)
+}
+
+/** 고른 범위와 묶음의 관계 */
+function relation(text: string, g: NumericGroup, s: number, e: number): 'apart' | 'inside' | 'contains' | 'cross' {
+  if (e <= g.outerStart || s >= g.outerEnd) return 'apart'
+  if (g.innerStart <= s && e <= g.innerEnd) return 'inside'
+  if (s <= g.outerStart && groupEnd(text, g) <= e) return 'contains'
+  return 'cross'
+}
+
+/** 고른 범위를 품은 가장 안쪽 묶음 (except는 빼고) */
+function enclosingOf(text: string, groups: readonly NumericGroup[], s: number, e: number, except?: NumericGroup): NumericGroup | undefined {
+  let best: NumericGroup | undefined
+  for (const g of groups) {
+    if (g === except || relation(text, g, s, e) !== 'inside') continue
+    if (!best || g.outerStart > best.outerStart) best = g
+  }
+  return best
+}
+
+/** 다른 묶음의 경계에 걸치거나 묶음을 통째로 품는다 */
+function touchesGroups(text: string, groups: readonly NumericGroup[], s: number, e: number): boolean {
+  return groups.some((g) => {
+    const r = relation(text, g, s, e)
+    return r === 'cross' || r === 'contains'
+  })
+}
+
+/** 묶음 안에서 고른 범위를 쉼표·줄바꿈으로 나뉜 태그 단위로 넓힌다 (괄호 안의 쉼표는 태그 경계가 아니다) */
+function snapToTags(text: string, from: number, to: number, s: number, e: number): { start: number; end: number } {
+  // 묶음 첫 글자부터 깊이를 센다 — 깊이 0인 쉼표·줄바꿈만 경계
+  const cut: number[] = []
+  let depth = 0
+  for (let i = from; i < to; i++) {
+    const ch = text[i]
+    if (OPENERS.includes(ch)) depth++
+    else if (CLOSERS.includes(ch)) depth = Math.max(0, depth - 1)
+    else if (depth === 0 && (ch === ',' || ch === '\n')) cut.push(i)
+  }
+  let a = from
+  for (const c of cut) if (c < s) a = c + 1
+  let b = to
+  for (const c of cut)
+    if (c >= e) {
+      b = c
+      break
+    }
+  while (a < s && /\s/.test(text[a])) a++
+  while (b > e && /\s/.test(text[b - 1])) b--
+  return { start: a, end: b }
+}
+
+function mixed(s: number, e: number): EmphasisInfo {
+  return { kind: 'mixed', value: 0, weight: 1, outerStart: s, outerEnd: e, innerStart: s, innerEnd: e }
+}
+
 /** 고른 범위(앞뒤 공백·쉼표 제외)가 지금 어떤 가중치로 감싸여 있는지. 고른 글자가 없으면 null */
 export function detectEmphasis(text: string, start: number, end: number): EmphasisInfo | null {
   const sel = trimSelection(text, start, end)
   if (!sel) return null
   const { start: s, end: e } = sel
-  const chosen = text.slice(s, e)
+  const groups = numericGroups(text)
 
-  // 1) 고른 것이 `N::글자::` 통째
-  const whole = WRAPPED.exec(chosen)
-  if (whole && !whole[2].includes('::') && whole[2].trim()) {
-    const value = Number(whole[1])
-    const innerStart = s + whole[1].length + 2
-    return { kind: 'numeric', value, weight: value, outerStart: s, outerEnd: e, innerStart, innerEnd: innerStart + whole[2].length }
+  // 1) 고른 것이 `N::글자::` 통째이거나 그 안쪽 글자 전부 (통째로 고른 묶음을 먼저 — 1.2::1.5::a:::: 에서 1.5::a:: 를 고르면 1.5)
+  const exact =
+    groups.find((g) => s === g.outerStart && e === groupEnd(text, g) && contentOf(text, g)) ??
+    groups.find((g) => {
+      const c = contentOf(text, g)
+      return c && s === c.start && e === c.end
+    })
+  const c = exact && contentOf(text, exact)
+  if (exact && c) {
+    const parent = enclosingOf(text, groups, exact.outerStart, exact.outerEnd, exact)
+    return {
+      kind: 'numeric',
+      value: exact.value,
+      weight: exact.value,
+      outerStart: exact.outerStart,
+      outerEnd: exact.outerEnd,
+      innerStart: c.start,
+      innerEnd: c.end,
+      group: exact,
+      ...(parent ? { parent } : {})
+    }
   }
-  // 2) 고른 글자 바로 앞뒤가 `N::` … `::`
-  const before = OPEN_BEFORE.exec(text.slice(0, s))
-  const after = /^\s*::/.exec(text.slice(e))
-  if (before && after && !chosen.includes('::')) {
-    const value = Number(before[1])
-    return { kind: 'numeric', value, weight: value, outerStart: s - before[0].length, outerEnd: e + after[0].length, innerStart: s, innerEnd: e }
-  }
+  // 2) 묶음의 `N::`·`::`에 걸치거나 묶음을 품은 채 더 골랐다 — 감싸면 `::`가 겹친다
+  if (touchesGroups(text, groups, s, e)) return mixed(s, e)
+  const enclosing = enclosingOf(text, groups, s, e)
+
   // 3) 괄호 겹 — 고른 것 안쪽의 겹과 바로 바깥의 겹을 함께 센다 (한 종류만)
   let kind: BraceKind | null = text[s] === '{' ? 'brace' : text[s] === '[' ? 'bracket' : null
   let innerStart = s
@@ -121,22 +255,56 @@ export function detectEmphasis(text: string, start: number, end: number): Emphas
       layers++
     }
   }
-  if (!kind || !layers) return { kind: null, value: 0, weight: 1, outerStart: s, outerEnd: e, innerStart: s, innerEnd: e }
-  return {
-    kind,
-    value: layers,
-    weight: Math.pow(BRACE_STEP, kind === 'brace' ? layers : -layers),
-    outerStart,
-    outerEnd,
-    innerStart,
-    innerEnd
+  if (kind && layers) {
+    return {
+      kind,
+      value: layers,
+      weight: Math.pow(BRACE_STEP, kind === 'brace' ? layers : -layers) * (enclosing?.value ?? 1),
+      outerStart,
+      outerEnd,
+      innerStart,
+      innerEnd,
+      ...(enclosing ? { group: enclosing } : {})
+    }
   }
+
+  // 4) `N::a, b, c::` 안의 일부 — 태그 단위로 넓혀 그 태그만 묶음에서 떼어 낸다
+  if (enclosing) {
+    const whole = contentOf(text, enclosing)!
+    const snap = snapToTags(text, whole.start, whole.end, s, e)
+    if (touchesGroups(text, groups, snap.start, snap.end)) return mixed(s, e)
+    const parent = enclosingOf(text, groups, enclosing.outerStart, enclosing.outerEnd, enclosing)
+    const base = {
+      value: enclosing.value,
+      weight: enclosing.value,
+      outerStart: enclosing.outerStart,
+      outerEnd: enclosing.outerEnd,
+      innerStart: snap.start,
+      innerEnd: snap.end,
+      group: enclosing,
+      ...(parent ? { parent } : {})
+    }
+    // 태그로 넓혔더니 묶음 전부 — 묶음 자체를 한 단계
+    if (snap.start === whole.start && snap.end === whole.end) return { kind: 'numeric', ...base }
+    const before = text.slice(enclosing.innerStart, snap.start)
+    const after = text.slice(snap.end, enclosing.innerEnd)
+    if (!balanced(before) || !balanced(after) || !balanced(text.slice(snap.start, snap.end))) return mixed(s, e)
+    return { kind: 'group', ...base }
+  }
+  return { kind: null, value: 0, weight: 1, outerStart: s, outerEnd: e, innerStart: s, innerEnd: e }
+}
+
+/** 수치 가중치 한 단계 (같으면 더 바꿀 수 없다) */
+function stepWeight(current: number, dir: 1 | -1): number {
+  let next = Math.round((current + dir * STEP) * 100) / 100
+  if (current > 0) next = Math.max(MIN_WEIGHT, next)
+  return Math.max(-MAX_WEIGHT, Math.min(MAX_WEIGHT, next))
 }
 
 /** 고른 글자를 한 단계 강조(dir 1)하거나 약화(dir -1)한다. 고른 글자가 없거나 더 바꿀 수 없으면 null */
 export function adjustEmphasis(text: string, start: number, end: number, dir: 1 | -1): EmphasisResult | null {
   const info = detectEmphasis(text, start, end)
-  if (!info) return null
+  if (!info || info.kind === 'mixed') return null
   const content = text.slice(info.innerStart, info.innerEnd)
   const head = text.slice(0, info.outerStart)
   const tail = text.slice(info.outerEnd)
@@ -152,18 +320,43 @@ export function adjustEmphasis(text: string, start: number, end: number, dir: 1 
     const sign = info.kind === 'brace' ? 1 : -1
     const layers = info.value + sign * dir
     const [open, close] = PAIRS[info.kind]
-    return build(open.repeat(layers), close.repeat(layers), Math.pow(BRACE_STEP, sign * layers))
+    return build(open.repeat(layers), close.repeat(layers), Math.pow(BRACE_STEP, sign * layers) * (info.group?.value ?? 1))
   }
 
-  const current = info.kind === 'numeric' ? info.value : 1
-  let next = Math.round((current + dir * STEP) * 100) / 100
-  if (current > 0) next = Math.max(MIN_WEIGHT, next)
-  next = Math.max(-MAX_WEIGHT, Math.min(MAX_WEIGHT, next))
+  const current = info.kind ? info.value : 1
+  const next = stepWeight(current, dir)
   if (next === current) return null
-  if (next === 1) return build('', '', 1)
-  // 감싼 안쪽의 공백(`1.2:: 글자 ::`)은 그대로 둔다
-  const wrapper = info.kind === 'numeric'
-  const openSpace = wrapper ? (/::(\s*)$/.exec(text.slice(info.outerStart, info.innerStart))?.[1] ?? '') : ''
-  const close = wrapper ? (/\s*::$/.exec(text.slice(info.innerEnd, info.outerEnd))?.[0] ?? '::') : '::'
-  return build(`${formatWeight(next)}::${openSpace}`, close, next)
+  // 바깥 묶음 안에서 1로 벗기면 바깥 가중치가 된다 — 그때는 1::글자:: 로 둔다
+  const unwrap = next === 1 && !info.parent
+
+  if (info.kind === 'group') {
+    // `N::앞::, 새::고른 것::, N::뒤::` — 앞뒤에 남은 태그는 원래 묶음의 가중치 그대로
+    const g = info.group!
+    const opener = text.slice(g.outerStart, g.innerStart)
+    const closer = text.slice(g.innerEnd, g.outerEnd)
+    const beforeRaw = text.slice(g.innerStart, info.innerStart)
+    const sepBefore = /[\s,]*$/.exec(beforeRaw)![0]
+    const before = beforeRaw.slice(0, beforeRaw.length - sepBefore.length)
+    const afterRaw = text.slice(info.innerEnd, g.innerEnd)
+    const sepAfter = /^[\s,]*/.exec(afterRaw)![0]
+    const after = afterRaw.slice(sepAfter.length)
+    const lead = text.slice(0, g.outerStart) + (before.trim() ? `${opener}${before}::${sepBefore}` : '')
+    const open = unwrap ? '' : `${formatWeight(next)}::`
+    const close = unwrap ? '' : '::'
+    const rest = (after.trim() ? `${sepAfter}${opener}${after}${closer}` : '') + text.slice(g.outerEnd)
+    return {
+      text: lead + open + content + close + rest,
+      start: lead.length + open.length,
+      end: lead.length + open.length + content.length,
+      weight: next
+    }
+  }
+
+  if (unwrap) return build('', '', 1)
+  if (info.kind === 'numeric') {
+    // 감싼 안쪽의 공백(`1.2:: 글자 ::`)과 닫는 `::`(닫지 않았으면 없음)는 그대로 둔다
+    const g = info.group!
+    return build(`${formatWeight(next)}::${text.slice(g.innerStart, info.innerStart)}`, text.slice(info.innerEnd, g.outerEnd), next)
+  }
+  return build(`${formatWeight(next)}::`, '::', next)
 }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { adjustEmphasis, detectEmphasis, formatWeight, trimSelection } from '../src/nai/emphasis'
+import { adjustEmphasis, detectEmphasis, formatWeight, numericGroups, trimSelection } from '../src/nai/emphasis'
 import { parseWeights } from '../src/nai/weights'
 
 /** text에서 needle을 골라 한 번 바꾼다 */
@@ -7,6 +7,12 @@ function apply(text: string, needle: string, dir: 1 | -1): { text: string; selec
   const i = text.indexOf(needle)
   const r = adjustEmphasis(text, i, i + needle.length, dir)
   return r ? { text: r.text, selected: r.text.slice(r.start, r.end), weight: r.weight } : null
+}
+
+/** NAIP 가중치 하이라이트가 읽는 needle 첫 글자의 가중치 */
+function weightAt(text: string, needle: string): number | undefined {
+  const i = text.indexOf(needle)
+  return parseWeights(text).find((s) => s.start <= i && i < s.end)?.weight
 }
 
 /** 같은 고른 글자로 여러 번 누른다 (결과의 고른 범위를 다음에 그대로 쓴다) */
@@ -91,5 +97,85 @@ describe('emphasis', () => {
     expect(formatWeight(0.95)).toBe('0.95')
     expect(formatWeight(2)).toBe('2')
     expect(formatWeight(1.1 + 0.1 + 0.1)).toBe('1.3')
+  })
+
+  it('splits a multi-tag numeric group instead of nesting a new weight inside it', () => {
+    // 묶음 안의 태그 하나 — 묶음 가중치에서 0.1 올리고 내린다 (예전에는 1.1:: 로 다시 감싸 오히려 약해졌다)
+    // [프롬프트, 고를 태그, 방향, 결과, 바뀐 가중치, 그대로여야 할 다른 태그]
+    const cases: [string, string, 1 | -1, string, number, string[]][] = [
+      ['1.3::smile, blush::, 1girl', 'blush', 1, '1.3::smile::, 1.4::blush::, 1girl', 1.4, ['smile', '1girl']],
+      ['1.2::blue hair, long hair::', 'long hair', 1, '1.2::blue hair::, 1.3::long hair::', 1.3, ['blue hair']],
+      ['0.7::blush, sweat::', 'sweat', -1, '0.7::blush::, 0.6::sweat::', 0.6, ['blush']],
+      ['1.2::a girl, smiling::, rain', 'a girl', 1, '1.3::a girl::, 1.2::smiling::, rain', 1.3, ['smiling', 'rain']],
+      ['x, 1.2::a, b, c::, y', 'b', -1, 'x, 1.2::a::, 1.1::b::, 1.2::c::, y', 1.1, ['x', 'a', 'c', 'y']],
+      ['1.1::a, b::', 'a', -1, 'a, 1.1::b::', 1, ['b']]
+    ]
+    for (const [text, needle, dir, out, weight, others] of cases) {
+      const before = weightAt(text, needle)!
+      const r = apply(text, needle, dir)
+      expect(r?.text).toBe(out)
+      expect(r?.selected).toBe(needle)
+      expect(r?.weight).toBe(weight)
+      expect(r!.text).not.toContain('::::')
+      // 가중치 하이라이트로 읽어도 강조는 세지고 약화는 약해진다
+      const after = weightAt(r!.text, needle)!
+      expect(after).toBeCloseTo(weight)
+      expect(dir > 0 ? after > before : after < before).toBe(true)
+      // 남은 태그는 원래 가중치 그대로
+      for (const other of others) expect(weightAt(r!.text, other)).toBeCloseTo(weightAt(text, other)!)
+    }
+  })
+
+  it('shows the group weight for a tag inside a group and keeps stepping it', () => {
+    expect(detectEmphasis('1.3::smile, blush::', 12, 17)).toMatchObject({ kind: 'group', weight: 1.3 })
+    expect(press('1.3::smile, blush::, 1girl', 'blush', [1, 1])).toBe('1.3::smile::, 1.5::blush::, 1girl')
+    // 묶음 가중치로 돌아오면 그 자리의 태그는 따로 감싼 채 남는다 — 1이 되면 벗긴다
+    expect(press('1.1::smile, blush::', 'blush', [-1])).toBe('1.1::smile::, blush')
+    // 뒤쪽 공백·줄바꿈 구분도 그대로
+    expect(apply('1.2:: a,\nb ::', 'b', 1)?.text).toBe('1.2:: a::,\n1.3::b::')
+    // 닫지 않은 묶음(글 끝까지)도 나눈다
+    expect(apply('1.2::a, b', 'a', 1)?.text).toBe('1.3::a::, 1.2::b')
+  })
+
+  it('widens a partial selection inside a group to the whole tag, and to the group when that is all of it', () => {
+    const r = apply('1.2::blue hair, smile::', 'blue', 1)
+    expect(r?.text).toBe('1.3::blue hair::, 1.2::smile::')
+    expect(r?.selected).toBe('blue hair')
+    expect(apply('1.2::a girl::', 'girl', 1)).toMatchObject({ text: '1.3::a girl::', selected: 'a girl' })
+    // 괄호(조각·와일드카드) 안의 쉼표는 태그 경계가 아니다
+    expect(apply('1.2::(red, blue/green), smile::', 'blue', 1)?.text).toBe('1.3::(red, blue/green)::, 1.2::smile::')
+    expect(apply('1.2::{a, b}, c::', 'b', 1)?.text).toBe('1.3::{a, b}::, 1.2::c::')
+  })
+
+  it('refuses selections that cross a group boundary or hold a group plus more', () => {
+    const t = '1.3::smile, blush::, 1girl'
+    for (const needle of ['blush::, 1girl', '1.3::smile', '1.3', 'smile, blush::']) {
+      const i = t.indexOf(needle)
+      expect(detectEmphasis(t, i, i + needle.length)?.kind).toBe('mixed')
+      expect(adjustEmphasis(t, i, i + needle.length, 1)).toBeNull()
+    }
+    const u = 'a, 1.5::b::, c'
+    expect(detectEmphasis(u, 0, u.length)?.kind).toBe('mixed')
+    // 묶음 통째는 그대로 한 단계
+    expect(apply(u, '1.5::b::', 1)?.text).toBe('a, 1.6::b::, c')
+  })
+
+  it('handles groups nested inside groups without unwrapping to the outer weight', () => {
+    const t = '1.2::a, 1.5::b::, c::'
+    expect(apply(t, 'b', 1)?.text).toBe('1.2::a, 1.6::b::, c::')
+    // 안쪽 묶음을 1로 벗기면 바깥 1.2가 되므로 1::b:: 로 둔다
+    expect(press('1.2::a, 1.1::b::, c::', 'b', [-1])).toBe('1.2::a, 1::b::, c::')
+    expect(weightAt(press('1.2::a, 1.1::b::, c::', 'b', [-1]), 'b')).toBe(1)
+    expect(apply('1.2::1.5::a::::', '1.5::a::', 1)?.text).toBe('1.2::1.6::a::::')
+    expect(numericGroups(t).map((g) => [g.value, g.closed])).toEqual([
+      [1.2, true],
+      [1.5, true]
+    ])
+  })
+
+  it('braces inside a numeric group multiply with the group weight', () => {
+    expect(detectEmphasis('1.2::{a}, b::', 6, 7)).toMatchObject({ kind: 'brace', value: 1 })
+    expect(detectEmphasis('1.2::{a}, b::', 6, 7)?.weight).toBeCloseTo(1.26)
+    expect(apply('1.2::{a}, b::', 'a', 1)?.text).toBe('1.2::{{a}}, b::')
   })
 })

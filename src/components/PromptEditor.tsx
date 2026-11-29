@@ -274,9 +274,13 @@ export function PromptEditor(props: {
     props.onChange(r.text)
   }
   const emphasis = focused && sel ? detectEmphasis(props.value, sel.start, sel.end) : null
+  // 더 올리거나 내릴 수 없으면(×5·×0.1) 그 단추는 끈다
+  const canWeigh = (dir: 1 | -1): boolean => !!sel && adjustEmphasis(props.value, sel.start, sel.end, dir) !== null
   // 단추를 눌러도 textarea의 포커스·고른 범위를 잃지 않게 한다
   const keepFocus = (e: React.SyntheticEvent): void => e.preventDefault()
-  const tool = 'flex h-8 items-center gap-1 rounded-md px-2 text-xs text-dim active:bg-raised disabled:opacity-40'
+  const tool = 'flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-2 text-xs text-dim active:bg-raised disabled:opacity-40'
+  // 고른 글자가 있으면 강조·약화 자리를 내주려고 붙여넣기·비우기는 아이콘만 (좁은 캐릭터 변형 칸에서도 한 줄)
+  const compact = !!emphasis
 
   const text = 'p-2.5 font-mono text-[13px] leading-relaxed whitespace-pre-wrap break-words'
   return (
@@ -334,13 +338,32 @@ export function PromptEditor(props: {
       />
       </div>
       <div className="relative flex items-center justify-end gap-0.5 border-t border-line/60 px-1">
-        {emphasis ? (
+        {emphasis?.kind === 'mixed' ? (
+          <span
+            className="mr-auto min-w-0 truncate pl-1.5 text-[11px] text-dim"
+            title="고른 범위가 숫자 가중치 묶음(N::…::)의 경계에 걸치거나 묶음을 품고 있어 강조·약화할 수 없습니다. 묶음 안의 태그나 묶음 전체를 고르세요."
+          >
+            가중치 묶음(::) 경계에 걸쳐 있음
+          </span>
+        ) : emphasis ? (
           <div className="mr-auto flex min-w-0 items-center gap-0.5" onPointerDown={keepFocus} onMouseDown={keepFocus}>
-            <button type="button" className={cx(tool, 'text-fg')} aria-label={`${props.label} 강조`} onClick={() => weigh(1)}>
+            <button
+              type="button"
+              className={cx(tool, 'text-fg')}
+              aria-label={`${props.label} 강조`}
+              disabled={!canWeigh(1)}
+              onClick={() => weigh(1)}
+            >
               <ArrowUp size={14} />
               강조
             </button>
-            <button type="button" className={cx(tool, 'text-fg')} aria-label={`${props.label} 약화`} onClick={() => weigh(-1)}>
+            <button
+              type="button"
+              className={cx(tool, 'text-fg')}
+              aria-label={`${props.label} 약화`}
+              disabled={!canWeigh(-1)}
+              onClick={() => weigh(-1)}
+            >
               <ArrowDown size={14} />
               약화
             </button>
@@ -355,7 +378,7 @@ export function PromptEditor(props: {
         )}
         <button type="button" className={tool} aria-label={`${props.label} 붙여넣기`} onClick={() => void paste()}>
           <ClipboardPaste size={14} />
-          붙여넣기
+          {!compact && '붙여넣기'}
         </button>
         {cleared !== null && props.value === '' ? (
           <button
@@ -379,7 +402,7 @@ export function PromptEditor(props: {
             onClick={clear}
           >
             <Eraser size={14} />
-            비우기
+            {!compact && '비우기'}
           </button>
         )}
       </div>

@@ -134,7 +134,7 @@ describe('retry failed images', () => {
     await press(5)
     expect(useGeneration.getState().failed).toBe(2)
     const s = useRetry.getState().summary
-    expect(s).toEqual({ failed: 2, unsent: 0, interrupted: 0 })
+    expect(s).toEqual({ failed: 2, unsent: 0, interrupted: 0, sameSeed: true })
     expect(retryLabel(s!)).toBe('실패 2장 다시 생성')
     const failedSeeds = [...new Set(calls.map((c) => c.seed))].filter((_, i) => i === 1 || i === 3)
 
@@ -158,7 +158,7 @@ describe('retry failed images', () => {
     behave = (n) => (n === 1 ? new NaiHttpError('Anlas 부족', 402) : null)
     await press(4, { seed: '100' })
     expect(calls.map((c) => c.seed)).toEqual([100, 101])
-    expect(useRetry.getState().summary).toEqual({ failed: 1, unsent: 2, interrupted: 0 })
+    expect(useRetry.getState().summary).toEqual({ failed: 1, unsent: 2, interrupted: 0, sameSeed: true })
     expect(retryLabel(useRetry.getState().summary!)).toBe('못 만든 3장 다시 생성')
 
     behave = null
@@ -184,18 +184,54 @@ describe('retry failed images', () => {
     }
     await press(5)
     // 첫 장만 실패 (중지 뒤의 장은 넣지 않는다)
-    expect(useRetry.getState().summary).toEqual({ failed: 1, unsent: 0, interrupted: 0 })
+    expect(useRetry.getState().summary).toEqual({ failed: 1, unsent: 0, interrupted: 0, sameSeed: true })
+  }, 30000)
+
+  it('says 같은 설정 (not 같은 시드) when never-sent images get new random seeds', async () => {
+    behave = (n) => (n === 1 ? new NaiHttpError('Anlas 부족', 402) : null)
+    await press(4)
+    const failedSeed = calls[1].seed
+    expect(useRetry.getState().summary).toEqual({ failed: 1, unsent: 2, interrupted: 0, sameSeed: false })
+    behave = null
+    calls.length = 0
+    await useGeneration.getState().enqueueBatches(useRetry.getState().take(() => 9010))
+    await idle()
+    expect(calls).toHaveLength(3)
+    // 실패한 장은 그때의 시드, 보내지 못한 두 장은 새 무작위 시드
+    expect(calls[0].seed).toBe(failedSeed)
+    expect(useHistory.getState().items).toHaveLength(4)
+  }, 30000)
+
+  it('does not offer a resend after a bad request (400) — the same payload fails the same way', async () => {
+    behave = (n) => (n === 1 ? new NaiHttpError('잘못된 요청', 400) : null)
+    await press(4)
+    expect(calls).toHaveLength(2)
+    expect(useGeneration.getState().error).toBe('잘못된 요청')
+    expect(useRetry.getState().summary).toBeNull()
+    // 앞서 일시적 오류로 실패한 장은 그대로 남기고, 400으로 멈춘 뒤 보내지 못한 장은 넣지 않는다
+    calls.length = 0
+    let image = -1
+    let lastSeed = -1
+    behave = (_n, req) => {
+      const seed = (req as unknown as { seed: number }).seed
+      if (seed !== lastSeed) image++
+      lastSeed = seed
+      return image === 0 ? busy() : image === 2 ? new NaiHttpError('잘못된 요청', 400) : null
+    }
+    await press(5, { seed: '7' })
+    expect(useRetry.getState().summary).toEqual({ failed: 1, unsent: 0, interrupted: 0, sameSeed: true })
+    expect(failedItemsOf([{ offset: 0 }, { offset: 1 }], new Set(), new Map([[0, { seed: 1, status: 413 }]]), true)).toEqual([])
   }, 30000)
 
   it('marks images cut off mid-generation (possibly already charged)', async () => {
     behave = (n) => (n === 0 ? new StreamInterruptedError('끊겼습니다') : null)
     await press(2)
     expect(calls).toHaveLength(2)
-    expect(useRetry.getState().summary).toEqual({ failed: 1, unsent: 0, interrupted: 1 })
+    expect(useRetry.getState().summary).toEqual({ failed: 1, unsent: 0, interrupted: 1, sameSeed: true })
   })
 
   it('a new run closes the old offer', async () => {
-    behave = (n) => (n === 0 ? new NaiHttpError('bad', 400) : null)
+    behave = (n) => (n === 0 ? new NaiHttpError('Anlas 부족', 402) : null)
     await press(1)
     expect(useRetry.getState().summary).not.toBeNull()
     behave = null
@@ -236,11 +272,14 @@ describe('retry failed images', () => {
     } as unknown as Batch
     const [out] = retryBatchesFrom(
       [{ batch, items: [{ item: batch.plan[1], sent: true, seed: 42, draw }, { item: batch.plan[2], sent: false }] }],
-      () => 77
+      () => 77,
+      () => 555
     )
     expect(out.id).toBe(77)
     expect(out.label).toBe('메인 프롬프트 · 6장 · 다시 2장')
-    expect(out.plan).toEqual([{ offset: 1, seed: 42 }, { offset: 2 }])
+    // 장마다 시드를 정해 둔다 — 고정 시드 0 + offset (실패한 장은 그때의 시드, 무작위였던 보내지 못한 장은 새 시드)
+    expect(out.fixedSeed).toBe(0)
+    expect(out.plan).toEqual([{ offset: 42 }, { offset: 555 }])
     expect(out.resumeDraw).toEqual(draw)
     // 원래 배치는 그대로
     expect(batch.plan[1]).toEqual({ offset: 1, key: 1 })
@@ -269,6 +308,26 @@ describe('recent 가변 prompts', () => {
     behave = null
     await press(1, { additional: '' })
     expect(useRecentPrompts.getState().additional).toEqual([])
+  })
+
+  it('a full storage does not stop generation or lose the received image', async () => {
+    const real = localStorage.setItem
+    localStorage.setItem = (k: string, v: string) => {
+      if (k === 'naip-recent-prompts') throw new DOMException("Setting the value of 'naip-recent-prompts' exceeded the quota", 'QuotaExceededError')
+      real(k, v)
+    }
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      await press(2, { additional: 'new one' })
+    } finally {
+      localStorage.setItem = real
+      warn.mockRestore()
+    }
+    expect(calls).toHaveLength(2)
+    expect(useGeneration.getState().error).toBeNull()
+    expect(useHistory.getState().items).toHaveLength(2)
+    // 메모리에는 남는다 (다음 저장 때 다시 써 본다)
+    expect(useRecentPrompts.getState().additional.map((r) => r.text)).toEqual(['new one'])
   })
 
   it('keeps at most 20 and treats spacing differences as the same prompt', () => {
