@@ -93,10 +93,11 @@ export function answerTokenWarn(go: boolean, dontAsk: boolean): void {
 
 /**
  * 묻는 동안 알림의 되돌리기 등을 누르면 그만둔다 — 묻고 있는 배치는 누르기 전 상태(시드·슬롯·불러온 설정)로
- * 이미 만든 것이라, 그래도 생성을 누르면 화면과 다른 그림 한 장에 Anlas를 쓴다. 다시 생성을 누르면 바뀐 상태로 새로 만든다
+ * 이미 만든 것이라, 그래도 생성을 누르면 화면과 다른 그림 한 장에 Anlas를 쓴다. 다시 생성을 누르면 바뀐 상태로 새로 만든다.
+ * 알림 단추는 모두 그만두게 하고(최근 목록 되돌리기처럼 생성 내용을 바꾸지 않는 것도), 알릴 말은 물음을 닫았다는 것만 말한다
  */
 onToastAction(() => {
   if (!useTokenWarn.getState().pending) return null
   answerTokenWarn(false, false)
-  return '내용이 바뀌어 생성을 취소했습니다'
+  return '토큰 한도 물음을 닫았습니다 — 생성하려면 다시 눌러 주세요'
 })

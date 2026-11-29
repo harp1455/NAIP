@@ -20,7 +20,7 @@ import {
   type CurationMark,
   type Project
 } from '../src/project'
-import { addImage, adoptRejectRestCount, emptyItem, rejectHeldQuestion, setMarks } from '../src/project/curation'
+import { addImage, adoptRejectRestCount, deleteProjectQuestion, emptyItem, rejectHeldQuestion, setMarks } from '../src/project/curation'
 import { projectKeptImageIds, UNDO_KEEP_MS, useProjects } from '../src/project/store'
 
 let nextId = 9000
@@ -267,6 +267,26 @@ describe('bulk reject: question text and the undo window', () => {
     const many = rejectHeldQuestion(3, 5, 1000)
     expect(many).toContain('보류만 남은 조합 3개의 보류 5장')
     expect(many).toContain('히스토리 보관 한도(1,000장)')
+  })
+
+  it('deleteProjectQuestion: with a history limit it says the images lose the project hold (true: removing drops them from the keep set)', () => {
+    const off = deleteProjectQuestion('표정 시트', 0, 0)
+    expect(off).toContain('"표정 시트" 프로젝트를 삭제할까요?')
+    expect(off).toContain('만든 그림은 히스토리에 그대로 남습니다')
+    expect(off).not.toContain('보관 한도')
+    const on = deleteProjectQuestion('표정 시트', 3, 1000)
+    expect(on).not.toContain('그대로 남습니다')
+    expect(on).toContain('히스토리 보관 한도(1,000장)가 켜져 있어, 삭제한 뒤에는 이 그림들도 한도를 넘을 때 오래된 것부터 정리될 수 있습니다')
+    expect(on).toContain('즐겨찾기')
+    expect(on).toContain('이 프로젝트의 그림 3장이 아직 대기·생성 중입니다.')
+    // 말한 그대로: 지운 프로젝트의 그림은 정리에서 남기는 그림이 아니다 (아무것도 저절로 지우지는 않는다)
+    const s = useProjects.getState()
+    const id = s.create('지울 프로젝트')
+    const kept = item('K', ['adopted', 'unreviewed'])
+    useProjects.setState((st) => ({ projects: st.projects.map((p) => (p.id === id ? { ...p, items: { K: kept } } : p)) }))
+    for (const img of kept.images) expect(projectKeptImageIds().has(img.id)).toBe(true)
+    useProjects.getState().remove(id)
+    for (const img of kept.images) expect(projectKeptImageIds().has(img.id)).toBe(false)
   })
 
   it('images rejected in bulk stay out of history pruning until the undo window ends', () => {

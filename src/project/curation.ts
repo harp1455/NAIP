@@ -388,6 +388,20 @@ export function rejectHeldQuestion(combos: number, holds: number, historyLimit: 
   ].join('\n')
 }
 
+/**
+ * 프로젝트를 지우기 전에 물을 글. 그림은 히스토리에 남지만, 프로젝트가 정리에서 지켜 주던 그림(projectKeptImageIds)도
+ * 이제 다른 그림처럼 보관 한도를 따른다 — 한도가 켜져 있으면 그렇게 말한다 (지운 뒤 다음 생성에서 말없이 정리되지 않게)
+ */
+export function deleteProjectQuestion(name: string, busy: number, historyLimit: number): string {
+  return [
+    `"${name}" 프로젝트를 삭제할까요?`,
+    historyLimit > 0
+      ? `설정·선별 기록만 지워지고, 만든 그림은 히스토리에 남습니다. 다만 히스토리 보관 한도(${historyLimit.toLocaleString('ko-KR')}장)가 켜져 있어, 삭제한 뒤에는 이 그림들도 한도를 넘을 때 오래된 것부터 정리될 수 있습니다 (남길 그림은 먼저 즐겨찾기하세요).`
+      : '설정·선별 기록만 지워지고, 만든 그림은 히스토리에 그대로 남습니다.',
+    ...(busy ? [`이 프로젝트의 그림 ${busy}장이 아직 대기·생성 중입니다.`] : [])
+  ].join('\n')
+}
+
 /** 보류만 남은 조합의 보류 그림을 모두 탈락으로 (미선별이 남았으면 그대로 — 아직 고를 그림이 있다) */
 export function rejectHeld(item: AssetItem): { item: AssetItem; undo: MarkUndo } {
   if (!heldOnly(item)) return { item, undo: { key: item.key, changes: [] } }

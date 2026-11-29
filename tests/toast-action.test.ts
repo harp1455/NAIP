@@ -132,7 +132,9 @@ describe('runToastAction — a toast action while the token-limit dialog is aski
       expect(usePrompt.getState().seed).toBe('12345')
       expect(calls).toHaveLength(0)
       // 물음이 말없이 사라지지 않게 알린다 (되돌리기 자체는 알림을 띄우지 않는다)
-      expect(useToast.getState().text).toBe('내용이 바뀌어 생성을 취소했습니다')
+      expect(useToast.getState().text).toBe('토큰 한도 물음을 닫았습니다 — 생성하려면 다시 눌러 주세요')
+      // 생성 내용을 바꾸지 않는 알림 단추(최근 목록 되돌리기 등)도 물음을 닫는다 — 내용이 바뀌었다고 하지 않는다
+      expect(useToast.getState().text).not.toContain('바뀌어')
       expect(useToast.getState().action).toBeNull()
 
       const again = useGeneration.getState().start()

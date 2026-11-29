@@ -218,10 +218,11 @@ export function unfavQuestion(count: number, risk: PruneRisk | null, limit: numb
         : risk.max > risk.next
           ? `보관 한도가 ${n(limit)}장이라 이 중 ${n(risk.next)}장은 다음 생성 때, 생성을 이어 가면 최대 ${n(risk.max)}장까지 지워질 수 있습니다.`
           : `보관 한도가 ${n(limit)}장이라 이 중 ${n(risk.next)}장은 다음 생성 때 지워질 수 있습니다.`
+  // 되돌리기 단추는 잠깐(히스토리 탭의 알림, 6초) 뜬다 — 그 뒤에는 되돌릴 틈 동안 다시 즐겨찾기에 넣어야 남는다
   return [
     `선택한 ${n(count)}장을 즐겨찾기에서 뺄까요?`,
     why,
-    `뺀 뒤 ${Math.round(UNFAV_KEEP_MS / 60_000)}분 동안은 지우지 않으니 그 안에 되돌릴 수 있습니다.`
+    `뺀 뒤 잠깐 뜨는 "되돌리기"로 되돌릴 수 있습니다. 놓쳐도 ${Math.round(UNFAV_KEEP_MS / 60_000)}분 동안은 지우지 않으니 그 안에 다시 즐겨찾기에 넣으면 남습니다.`
   ].join('\n')
 }
 
