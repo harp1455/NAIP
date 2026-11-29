@@ -2,6 +2,7 @@ import { useEffect, useState, type ReactNode } from 'react'
 import { ArrowDownToLine, Clapperboard, Coins, History, Image as ImageIcon, PenLine, Settings, X } from 'lucide-react'
 import { App as CapApp } from '@capacitor/app'
 import { closeTop } from './lib/back'
+import { noteFirstUse } from './lib/lastBackup'
 import { isNative, onStopRequested } from './lib/native'
 import { watchTyping } from './lib/typing'
 import { cx } from './lib/util'
@@ -174,6 +175,8 @@ export default function App(): ReactNode {
 
   // 글을 치는 동안(키보드가 열려 화면이 줄었을 때) 아래 탭·생성 줄을 숨긴다 (index.css body.typing)
   useEffect(() => watchTyping(), [])
+  // 백업 알림 카드는 처음 연 날부터 14일 뒤에야 띄운다 (lib/lastBackup.ts)
+  useEffect(() => noteFirstUse(), [])
 
   // .typing-hide: 글을 치는 동안 숨긴다. contents 라 감싸도 배치는 그대로다
   const bar = (

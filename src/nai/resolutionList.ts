@@ -139,6 +139,15 @@ export function sizeAdjustmentText(input: { width: number; height: number }, fit
   return null
 }
 
+/**
+ * 새 해상도를 더한 뒤 알림 — applied: 생성 설정에서 더해 지금 크기로도 썼다 (그 크기로 생성된다).
+ * notice: 숨겨 둔 기본 해상도를 다시 보이게 했을 때의 알림
+ */
+export function addedResolutionText(size: { width: number; height: number }, notice?: string, applied = false): string {
+  if (notice) return applied ? `${notice} — 적용했습니다` : notice
+  return `${sizeText(size.width, size.height)}을(를) 목록에 ${applied ? '더하고 적용했습니다' : '더했습니다'}`
+}
+
 /** 이름 다듬기 — 앞뒤 공백·줄바꿈을 빼고 길이를 자른다. 비면 undefined */
 export function cleanResolutionName(name: unknown): string | undefined {
   if (typeof name !== 'string') return undefined

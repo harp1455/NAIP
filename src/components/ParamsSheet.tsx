@@ -127,11 +127,16 @@ export function ParamsSheet(props: { onClose: () => void }): ReactNode {
           {adding && (
             <ResolutionListSheet
               prefill={adding}
+              appliesAdded
               onClose={() => setAdding(null)}
               onAdded={(size) => {
                 setAdding(null)
-                // 지금 크기를 더했으면 목록 항목으로 보인다 (사용자 지정 입력을 접는다)
-                if (size.width === params.width && size.height === params.height) setCustom(false)
+                // 더한 크기를 바로 쓴다 ("적용"과 같다) — 칸에만 쳐 두고 예전(유료일 수 있는) 크기로 생성하지 않게.
+                // 목록 항목이 됐으니 사용자 지정 입력은 접는다
+                p.patchParams(size)
+                setW(String(size.width))
+                setH(String(size.height))
+                setCustom(false)
               }}
             />
           )}

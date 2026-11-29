@@ -18,8 +18,9 @@ import androidx.core.app.NotificationCompat;
  *
  * Android 15+ 는 dataSync 포그라운드 서비스를 하루 6시간(사용자가 앱을 앞으로 가져오면 다시 셈)까지만 허락한다.
  * 한도가 차면 시스템이 onTimeout 을 부르고, 몇 초 안에 멈추지 않으면 앱을 강제 종료한다 — 그래서 바로 멈추고 알린다.
- * 한도를 피하려고 다시 띄우거나 종류를 바꾸지 않는다. 남은 대기열은 웹뷰의 대기열 저장(queue-persist)에 남아
- * 앱이 닫혔으면 다음에 열 때 이어서 할지 묻고, 앱이 살아 있었으면 앱을 열면 이어서 돈다.
+ * 한도를 피하려고 뒤에서 다시 띄우거나 종류를 바꾸지 않는다. 남은 대기열은 웹뷰의 대기열 저장(queue-persist)에 남아
+ * 앱이 닫혔으면 다음에 열 때 이어서 할지 묻고, 앱이 살아 있었으면 앱을 열면 이어서 돈다 — 그때(사용자가 앱을 앞으로
+ * 가져와 시스템이 한도를 다시 채운 뒤) 생성이 아직 끝나지 않았으면 플러그인이 이 서비스를 다시 띄운다 (NaipNativePlugin.handleOnResume).
  */
 public class GenerationService extends Service {
 

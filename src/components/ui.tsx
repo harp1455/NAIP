@@ -215,6 +215,7 @@ type ToggleProps = {
 
 /**
  * 켜고 끄는 스위치. 그림은 44×24 이지만 누르는 곳은 위아래로 넓혀 48px 높이다 (::before).
+ * 옆으로는 4px 만 넓힌다 — 바로 옆 단추와 gap-1(4px)로 붙은 줄에서도 옆 단추를 덮지 않게.
  * Row 안에 스위치 하나만 두면 줄 전체(이름·설명)를 눌러도 바뀐다 — rowToggle
  */
 export function Toggle(props: ToggleProps): ReactNode {
@@ -228,7 +229,7 @@ export function Toggle(props: ToggleProps): ReactNode {
       onClick={() => props.onChange(!props.checked)}
       className={cx(
         'relative h-6 w-11 shrink-0 rounded-full transition-colors',
-        "before:absolute before:-inset-x-1.5 before:-inset-y-3 before:content-['']",
+        "before:absolute before:-inset-x-1 before:-inset-y-3 before:content-['']",
         props.checked ? 'bg-accent' : 'bg-raised'
       )}
     >
