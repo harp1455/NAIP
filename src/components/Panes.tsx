@@ -12,7 +12,7 @@ import { useScrollReset, useVirtualGrid } from '../lib/virtual'
 import { useGeneration } from '../stores/generation'
 import { useScenes } from '../stores/scenes'
 import { useSaver } from '../stores/saver'
-import { allFavorite, imageUrl, toggleFavNoted, unfavQuestion, useHistory } from '../stores/history'
+import { allFavorite, imageUrl, shouldAskUnfav, toggleFavNoted, unfavQuestion, useHistory, type PruneRisk } from '../stores/history'
 import { useSettings } from '../stores/settings'
 import { toast } from '../stores/toast'
 import { Button, Empty, IconButton } from './ui'
@@ -452,7 +452,7 @@ export function HistoryPane(): ReactNode {
     }
   }
   /**
-   * 별 단추. 빼기면 보관 한도 정리로 다음 생성 때 지워질 장이 있는지 먼저 보고, 있으면 묻는다
+   * 별 단추. 빼기면 뺀 장이 보관 한도 정리로 지워질 수 있는지 먼저 보고, 그렇다면 몇 장인지 말하며 묻는다
    * (뺀 장은 되돌릴 틈 동안 정리에서 남겨 두므로 되돌리기는 모두 되살린다)
    */
   const favSelected = async (): Promise<void> => {
@@ -460,7 +460,7 @@ export function HistoryPane(): ReactNode {
     const ids = [...selected]
     if (unfav) {
       const limit = useSettings.getState().historyLimit
-      let risk: number | null = 0
+      let risk: PruneRisk | null = { next: 0, max: 0 }
       if (limit > 0) {
         setBusy(true)
         try {
@@ -472,7 +472,7 @@ export function HistoryPane(): ReactNode {
           setBusy(false)
         }
       }
-      if (risk !== 0 && !window.confirm(unfavQuestion(ids.length, risk, limit))) return
+      if (shouldAskUnfav(risk) && !window.confirm(unfavQuestion(ids.length, risk, limit))) return
     }
     await applyFav(ids, !unfav, true)
   }
