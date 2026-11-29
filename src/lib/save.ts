@@ -7,7 +7,9 @@ import type { HistoryMeta } from './db'
 import { STRIP_CONCURRENCY, stripMetadata } from './strip'
 import { cleanFileName, isNative, saveToGallery } from './native'
 import { assignName, bumpCounters, startPlan, type NameOptions, type NamePlan } from './saveNames'
+import { getStorage } from '../storage'
 import { saveStoredToGallery } from '../storage/export'
+import { originalPath } from '../storage/history-repo'
 import { useHistory } from '../stores/history'
 import { useSaver } from '../stores/saver'
 import { useSettings } from '../stores/settings'
@@ -57,6 +59,23 @@ async function saveOne(m: HistoryMeta, name: string, opts: SaveOptions): Promise
   return `${opts.folder ? `${opts.folder}/` : ''}${name}.${ext}`
 }
 
+/**
+ * 원본 파일이 있는 장의 id — 이름(번호)을 매기기 전에 건너뛸 장을 알려고 (한 번에 크기만 묻는다).
+ * 브라우저 저장소(IndexedDB)는 크기를 알려면 파일을 통째로 읽어야 해서 묻지 않고, 알아볼 수 없을 때도 모두 있는 것으로 친다
+ * (그때는 저장하다가 알게 된다)
+ */
+async function withOriginal(metas: HistoryMeta[]): Promise<Set<number>> {
+  const all = new Set(metas.map((m) => m.id))
+  try {
+    const { files } = await getStorage()
+    if (files.kind === 'idb' || !metas.length) return all
+    const sizes = await files.sizes(metas.map((m) => originalPath(m.id, m.mime)))
+    return new Set(metas.filter((_, i) => !((sizes[i] ?? 0) < 0)).map((m) => m.id))
+  } catch {
+    return all
+  }
+}
+
 export interface SaveHooks {
   /** id들의 메타데이터 (지워진 것은 빠져도 된다) */
   load: (ids: number[]) => Promise<HistoryMeta[]>
@@ -84,12 +103,22 @@ export async function saveImages(
   let failure: Error | null = null
   for (let at = 0; at < todo.length && !failure; at += CHUNK) {
     const part = todo.slice(at, at + CHUNK)
-    const byId = new Map((await hooks.load(part)).map((m) => [m.id, m]))
+    let byId: Map<number, HistoryMeta>
+    try {
+      byId = new Map((await hooks.load(part)).map((m) => [m.id, m]))
+    } catch (e) {
+      // 메타데이터를 못 읽었다 — 여기서 멈추고 실패로 돌려준다 (다시 누르면 남은 장부터 이어서)
+      failure = e instanceof Error ? e : new Error(String(e))
+      break
+    }
+    // 원본 파일이 없는 장은 이름을 매기기 전에 건너뛴다 — 저장하지 못한 장이 번호를 차지해 번호가 비지 않게
+    const present = hooks.onMissing ? await withOriginal([...byId.values()]) : null
     // 이름은 고른 순서대로 정한다 (동시에 저장해도 번호가 순서를 따르게)
     const jobs: { m: HistoryMeta; name: string }[] = []
     for (const id of part) {
       const m = byId.get(id)
       if (!m) hooks.onGone?.(id)
+      else if (present && !present.has(id)) hooks.onMissing?.(id)
       else jobs.push({ m, name: assignName(m, opts, plan) })
     }
     let next = 0

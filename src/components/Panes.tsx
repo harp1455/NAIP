@@ -12,7 +12,8 @@ import { useScrollReset, useVirtualGrid } from '../lib/virtual'
 import { useGeneration } from '../stores/generation'
 import { useScenes } from '../stores/scenes'
 import { useSaver } from '../stores/saver'
-import { allFavorite, imageUrl, useHistory } from '../stores/history'
+import { allFavorite, imageUrl, toggleFavNoted, unfavQuestion, useHistory } from '../stores/history'
+import { useSettings } from '../stores/settings'
 import { toast } from '../stores/toast'
 import { Button, Empty, IconButton } from './ui'
 
@@ -27,7 +28,7 @@ const OVERLAY_BUTTON =
  * 히스토리 탭의 필터(씬·즐겨찾기·검색·미저장)와 상관없이 최근 목록을 쓴다 — 방금 만든 그림이 늘 보이게
  */
 export function PreviewPane(): ReactNode {
-  const { recent, total, view, recentHasMore, loadMoreRecent, toggleFav } = useHistory()
+  const { recent, total, view, recentHasMore, loadMoreRecent } = useHistory()
   const { latestId, setLatest, running, phase, preview } = useGeneration()
   const meta = recent.find((m) => m.id === latestId) ?? recent[0]
   const index = meta ? recent.findIndex((m) => m.id === meta.id) : -1
@@ -148,7 +149,7 @@ export function PreviewPane(): ReactNode {
             aria-label={meta.fav ? '즐겨찾기에서 빼기' : '즐겨찾기에 넣기'}
             aria-pressed={!!meta.fav}
             title="즐겨찾기"
-            onClick={() => void toggleFav(meta.id)}
+            onClick={() => void toggleFavNoted(meta.id, (text, error) => toast(text, error))}
             className={OVERLAY_BUTTON}
           >
             <Star size={18} className={meta.fav ? 'fill-accent text-accent' : ''} />
@@ -432,10 +433,16 @@ export function HistoryPane(): ReactNode {
     try {
       const changed = await setFav(ids, on)
       setFavIds(null) // 바뀐 것을 다시 읽는다
-      if (!changed.length) showNotice({ text: on ? '이미 모두 즐겨찾기입니다' : '즐겨찾기인 그림이 없습니다' })
+      // 되돌리기인데 덜 바뀌었으면 그 사이 지워진 장이 있는지 본다 (조용히 적게 되돌리지 않게)
+      const gone =
+        !undoable && changed.length < ids.length
+          ? ids.length - (await db.getMetas(ids).then((m) => m.length, () => ids.length))
+          : 0
+      const lost = gone > 0 ? ` (${gone}장은 이미 히스토리에서 지워져 되돌리지 못했습니다)` : ''
+      if (!changed.length) showNotice({ text: (on ? '이미 모두 즐겨찾기입니다' : '즐겨찾기인 그림이 없습니다') + lost })
       else
         showNotice({
-          text: `${changed.length}장을 즐겨찾기${on ? '에 넣었습니다' : '에서 뺐습니다'}`,
+          text: `${changed.length}장을 즐겨찾기${on ? '에 넣었습니다' : '에서 뺐습니다'}${lost}`,
           undo: undoable ? () => void applyFav(changed, !on, false) : undefined
         })
     } catch (e) {
@@ -444,8 +451,30 @@ export function HistoryPane(): ReactNode {
       setBusy(false)
     }
   }
-  const favSelected = (): void => {
-    if (selected?.size) void applyFav([...selected], !unfav, true)
+  /**
+   * 별 단추. 빼기면 보관 한도 정리로 다음 생성 때 지워질 장이 있는지 먼저 보고, 있으면 묻는다
+   * (뺀 장은 되돌릴 틈 동안 정리에서 남겨 두므로 되돌리기는 모두 되살린다)
+   */
+  const favSelected = async (): Promise<void> => {
+    if (!selected?.size) return
+    const ids = [...selected]
+    if (unfav) {
+      const limit = useSettings.getState().historyLimit
+      let risk: number | null = 0
+      if (limit > 0) {
+        setBusy(true)
+        try {
+          risk = await useHistory.getState().pruneRisk(ids)
+        } catch (e) {
+          console.warn('보관 한도 정리 대상을 셀 수 없습니다', e)
+          risk = null
+        } finally {
+          setBusy(false)
+        }
+      }
+      if (risk !== 0 && !window.confirm(unfavQuestion(ids.length, risk, limit))) return
+    }
+    await applyFav(ids, !unfav, true)
   }
 
   return (
@@ -461,7 +490,7 @@ export function HistoryPane(): ReactNode {
               label={unfav ? '선택한 이미지 즐겨찾기 빼기' : '선택한 이미지 즐겨찾기'}
               active={unfav}
               disabled={!selected.size || busy || favUnknown}
-              onClick={favSelected}
+              onClick={() => void favSelected()}
             >
               <Star size={18} className={unfav ? 'fill-accent' : ''} />
             </IconButton>

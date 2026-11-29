@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { ImagePlus, Paintbrush, Trash2 } from 'lucide-react'
 import { pickImageFiles, pngDataUrl } from '../lib/image'
 import { isV5Model, sentModelFor } from '../nai/models'
@@ -9,8 +9,19 @@ import { useSource } from '../stores/source'
 import { useHistory } from '../stores/history'
 import { useImporter } from '../stores/importer'
 import { fromSnapshot } from '../lib/apply'
+import * as db from '../lib/db'
+import type { HistoryMeta } from '../lib/db'
 import { MaskEditor } from './MaskEditor'
 import { Button, Sheet, SliderRow } from './ui'
+
+/** 읽어 둔 목록(히스토리 탭·결과 탭) 중 원본 그림 — 결과 탭에서 연 그림은 히스토리 필터에 안 맞아 히스토리 목록에 없을 수 있다 */
+export function listedOrigin(
+  lists: { items: readonly HistoryMeta[]; recent: readonly HistoryMeta[] },
+  originId: number | null
+): HistoryMeta | undefined {
+  if (originId === null) return undefined
+  return lists.items.find((m) => m.id === originId) ?? lists.recent.find((m) => m.id === originId)
+}
 
 export function SourceSheet(props: { onClose: () => void }): ReactNode {
   const s = useSource()
@@ -26,7 +37,22 @@ export function SourceSheet(props: { onClose: () => void }): ReactNode {
       ? ' V5 Full 인페인트에는 켜 둔 레퍼런스가 적용되지 않습니다.'
       : ''
   const [error, setError] = useState<string | null>(null)
-  const origin = useHistory((h) => (s.originId !== null ? h.items.find((m) => m.id === s.originId) : undefined))
+  // 원본 그림 — 히스토리 탭(필터 적용)이나 결과 탭 목록에 있으면 그것, 없으면(필터·페이지 밖) DB에서 읽는다
+  const listed = useHistory((h) => listedOrigin(h, s.originId))
+  const inList = !!listed
+  const [read, setRead] = useState<HistoryMeta | null>(null)
+  useEffect(() => {
+    setRead(null)
+    if (s.originId === null || inList) return
+    let live = true
+    db.getMeta(s.originId)
+      .then((m) => live && setRead(m))
+      .catch(() => {}) // 못 읽으면 불러오기 링크만 없다
+    return () => {
+      live = false
+    }
+  }, [s.originId, inList])
+  const origin = listed ?? (read && read.id === s.originId ? read : undefined)
 
   const pick = (): void => {
     void pickImageFiles().then(([file]) => {
