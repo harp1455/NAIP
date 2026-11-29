@@ -85,6 +85,10 @@ describe.skipIf(!hasJdk)('생성 서비스의 시작·끝 순서 (GenerationJob 
   it('진행 소식은 서비스가 돌 때만 알림을 쓰고 wake lock을 다시 잡는다', () => {
     expect(scenario('updateOnlyWithService')).toBe('ok')
   })
+
+  it('시스템이 서비스를 내리면 그사이 다시 뜬 진행 알림을 지운다 (서비스 없는 "생성 중" 알림이 남지 않는다)', () => {
+    expect(scenario('systemTeardownClearsProgress')).toBe('ok')
+  })
 })
 
 describe('생성 서비스: Android 코드의 연결 (빌드는 gradle이 확인한다)', () => {

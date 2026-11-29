@@ -222,6 +222,7 @@ public final class GenerationJobCheck {
         boolean wanted = sys.job.isWanted();
         check(wanted || (!sys.exists && !sys.fg), where + ": finished run left a service (exists=" + sys.exists + ", fg=" + sys.fg + ") " + sys.log);
         check(wanted || !sys.progressShown, where + ": finished run left the progress notification");
+        check(!sys.progressShown || sys.fg, where + ": progress notification with no foreground service behind it " + sys.log);
         check(!sys.fg || sys.inst.wake || !wanted, where + ": running service without wake lock");
         check(sys.inst == null || sys.fg || !sys.inst.wake, where + ": wake lock held without a running service");
         boolean shouldHold = wanted && !sys.job.isForeground() && !sys.fg;
@@ -490,6 +491,40 @@ public final class GenerationJobCheck {
         settled(sys, "updateOnlyWithService");
     }
 
+    /**
+     * 시스템이 도는 서비스를 내렸다 (프로세스는 산다 — 배터리 제한 등). 포그라운드 알림은 시스템이 지우지만, onDestroy 가
+     * 메인 스레드에 오기 전에 온 진행 소식(update)은 진행 알림을 다시 띄운다 — onDestroy 가 그것을 지우고, 뒤에 있으면
+     * 멈추고 알린다. 앱을 열면 서비스를 다시 띄워 이어서 한다
+     */
+    static void systemTeardownClearsProgress() {
+        for (int late = 0; late < 2; late++) {
+            Sys sys = runningInBackground();
+            FakeSvc dead = sys.inst;
+            sys.exists = false;
+            sys.fg = false;
+            sys.progressShown = false;
+            sys.main.add(new Object[] { "destroy", dead, 0 });
+            if (late == 1) sys.job.update("2/10장", 1, 10);
+            sys.drain();
+            check(!sys.progressShown, "progress notification left without a service @" + late + " " + sys.log);
+            check(
+                sys.jsHeld && sys.notices.size() == 1 && sys.notices.get(0).equals(GenerationJob.NO_SERVICE_TEXT),
+                "held with a notice @" + late + " " + sys.notices
+            );
+            // onDestroy 뒤의 진행 소식은 알림을 쓰지 않는다
+            sys.job.update("3/10장", 2, 10);
+            check(!sys.progressShown, "update after teardown posted progress @" + late);
+            // onDestroy 전의 진행 소식은 시스템이 내린 줄 모르고 쓴 것 (ORPHAN) — 위에서 지운 것을 봤으니 기록에서 뺀다
+            sys.log.removeIf(l -> l.startsWith("ORPHAN"));
+            settled(sys, "systemTeardownClearsProgress@" + late);
+            sys.resume();
+            settled(sys, "systemTeardownClearsProgress-resumed@" + late);
+            check(sys.fg && !sys.jsHeld && sys.startCalls == 2, "service back on resume @" + late + " " + sys.log);
+            sys.job.stop();
+            settled(sys, "systemTeardownClearsProgress-done@" + late);
+        }
+    }
+
     public static void main(String[] args) {
         String name = args.length > 0 ? args[0] : "";
         switch (name) {
@@ -534,6 +569,9 @@ public final class GenerationJobCheck {
                 break;
             case "updateOnlyWithService":
                 updateOnlyWithService();
+                break;
+            case "systemTeardownClearsProgress":
+                systemTeardownClearsProgress();
                 break;
             default:
                 fail("unknown scenario " + name);

@@ -220,8 +220,10 @@ final class GenerationJob {
             lastStartId = -1;
         }
         if (running != s) return;
-        // 우리가 내리지 않았는데 없어졌다 (시스템이 내렸다)
+        // 우리가 내리지 않았는데 없어졌다 (시스템이 내렸다). 그사이 온 진행 소식(update)이 진행 알림을 다시 띄웠을 수 있다 —
+        // 서비스 없이 "생성 중" 알림이 남지 않게 지운다 (생성이 이어지면 앱을 열 때 서비스를 다시 띄우며 새로 쓴다)
         running = null;
+        if (host != null) host.clearProgress();
         if (wanted) holdIfBackgroundLocked();
     }
 
