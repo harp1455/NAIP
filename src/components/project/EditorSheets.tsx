@@ -8,6 +8,7 @@ import {
   addCharacter,
   addValue,
   characterCode,
+  characterOwnTags,
   exclusionDirty,
   exclusionFromDraft,
   overrideDirty,
@@ -208,6 +209,21 @@ export function LibraryPickerSheet(props: { project: Project; onClose: () => voi
   )
 }
 
+/**
+ * 캐릭터 빼기 확인 글 — 규칙과 함께 지워지는 이 캐릭터 전용 태그도 (변형 그룹에서 가져온 값은 태그가 그 캐릭터 전용뿐이라
+ * 남은 캐릭터에게도 태그 없는 값이 된다)
+ */
+export function removeCharacterText(p: Pick<Project, 'axes'>, c: Pick<ProjectCharacter, 'id' | 'name'>): string {
+  const own = characterOwnTags(p, c.id)
+  const names = (list: string[]): string => (list.length > 3 ? `${list.slice(0, 3).join('·')} 외 ${list.length - 3}개` : list.join('·'))
+  const tags = own.labels.length
+    ? ` ${c.name} 전용 태그 ${own.labels.length}개(${names(own.labels)})도 지워집니다${
+        own.bare.length ? ` — 그중 ${own.bare.length}개(${names(own.bare)})는 공용 태그가 비어 있어 태그 없는 값이 됩니다` : ''
+      }.`
+    : ''
+  return `"${c.name}"을(를) 프로젝트에서 뺄까요? 이 캐릭터를 가리키는 제외·덮어쓰기 규칙도 지워집니다.${tags} 만든 그림은 히스토리와 "행렬에서 빠진 조합"에 남습니다.`
+}
+
 export function CharacterEditSheet(props: { project: Project; charId: string; onClose: () => void }): ReactNode {
   const p = props.project
   const c = p.characters.find((x) => x.id === props.charId)
@@ -225,7 +241,7 @@ export function CharacterEditSheet(props: { project: Project; charId: string; on
           <Button
             variant="danger"
             onClick={() => {
-              if (!window.confirm(`"${c.name}"을(를) 프로젝트에서 뺄까요? 이 캐릭터를 가리키는 제외·덮어쓰기 규칙도 지워집니다. 만든 그림은 히스토리와 "행렬에서 빠진 조합"에 남습니다.`)) return
+              if (!window.confirm(removeCharacterText(p, c))) return
               s.removeCharacter(p.id, c.id)
               props.onClose()
             }}
@@ -483,7 +499,8 @@ export function AxisEditSheet(props: { project: Project; axisId: string; onClose
  * 둘 다 없으면 (빈 프롬프트)
  */
 export function valueTagText(p: Pick<Project, 'characters'>, v: Pick<AxisValue, 'prompt' | 'perCharacter'>): string {
-  if (v.prompt.trim()) return v.prompt
+  // 손으로 고친 백업에서 prompt가 빠진 값도 목록이 멈추지 않게 (normalizeProject도 빈 글로 채운다)
+  if ((v.prompt ?? '').trim()) return v.prompt
   const own = p.characters.filter((c) => v.perCharacter?.[c.id]?.trim()).map((c) => `${c.name}: ${v.perCharacter![c.id]}`)
   return own.length ? own.join(' · ') : '(빈 프롬프트)'
 }

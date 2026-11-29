@@ -34,6 +34,11 @@ export interface AxisValue {
    * 예: 교복 — A는 "school uniform, red ribbon", B는 "school uniform, blue necktie"
    */
   perCharacter?: Record<string, string>
+  /**
+   * 캐릭터 변형 그룹 가져오기가 적은 캐릭터 전용 프롬프트 (캐릭터 id → 그때 적은 글).
+   * perCharacter가 아직 이 글 그대로면 앱이 적은 것이라, 그룹을 고친 뒤 다시 가져올 때 "적어 둔 태그를 덮어씀"으로 묻지 않는다
+   */
+  groupTags?: Record<string, string>
   /** false면 행렬에서 뺀다 (값을 지우지 않고 잠시 끄기) */
   enabled?: boolean
 }

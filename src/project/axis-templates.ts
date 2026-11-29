@@ -3,11 +3,13 @@
  * 넣은 뒤에는 보통 값처럼 고칠 수 있다. 이미 있는 축에 넣을 때는 같은 이름·파일 이름의 값을 건너뛰고
  * 빠진 것만 더한다 — 있던 값을 지우지 않는다 (변형 그룹 세트만 고른 만큼 그 캐릭터 전용 프롬프트를 적는다).
  * 변형 그룹에서 새로 더한 값의 태그는 그 캐릭터 전용으로 적고 공용 태그는 비운다 — 다른 캐릭터 조합에 그 캐릭터의
- * 의상·액세서리 태그가 붙지 않게. 넣은 것은 undoAxisTemplate로 되돌린다 (알림의 "되돌리기").
+ * 의상·액세서리 태그가 붙지 않게. 원하면(onlyOwner) 다른 캐릭터 × 새 값은 제외 규칙으로 뺀다 (태그 없는 같은 프롬프트가
+ * 값마다 한 벌씩 생성되지 않게). 그룹이 적은 전용 태그는 groupTags에 적어 두어, 다시 가져올 때 사용자가 적은 것과 가른다.
+ * 빠른 시작 세트는 그렇게 공용 태그가 빈 그룹 값을 만나면 공용 태그를 채운다. 넣은 것은 undoAxisTemplate로 되돌린다 (알림의 "되돌리기").
  */
 import { comboKey, parseComboKey } from './matrix'
-import { addAxis, addValue, keyedAxes, parseValueLines, removeAxis, removeValue } from './model'
-import type { Axis, AxisKind, AxisValue, Project } from './types'
+import { addAxis, addValue, keyedAxes, newId, parseValueLines, removeAxis, removeValue } from './model'
+import { CHARACTER_AXIS, type Axis, type AxisKind, type AxisValue, type ExclusionRule, type Project } from './types'
 
 export interface AxisTemplateValue {
   label: string
@@ -135,8 +137,13 @@ export interface PerCharacterUpdate {
   prompt: string
   /** 지금 이 캐릭터 조합에 들어가는 프롬프트 (전용 프롬프트가 없으면 공용) */
   before: string
-  /** 이 캐릭터 전용 프롬프트가 이미 있다 — 바꾸면 사용자가 적어 둔 글을 덮어쓴다 */
+  /** 사용자가 적은 이 캐릭터 전용 프롬프트가 있다 — 바꾸면 그 글을 덮어쓴다 */
   replace: boolean
+  /**
+   * 이 캐릭터 전용 프롬프트가 있지만 전에 변형 그룹 가져오기가 적은 그대로다 (AxisValue.groupTags) — 그룹을 고친 뒤
+   * 다시 가져오는 경우라 바꿔도 사용자가 적은 글은 없다 (replace가 아니다)
+   */
+  group?: true
 }
 
 /**
@@ -147,7 +154,8 @@ export type PerCharacterMode = 'all' | 'fill' | 'none'
 
 /**
  * 변형 그룹 세트를 넣을 때 이미 있는 값 중 이 캐릭터의 프롬프트가 바뀌는 것.
- * 지금 이 캐릭터 조합에 들어가는 프롬프트(전용 → 공용)와 같으면 넣지 않는다. 전용 프롬프트가 이미 있으면 replace
+ * 지금 이 캐릭터 조합에 들어가는 프롬프트(전용 → 공용)와 같으면 넣지 않는다. 사용자가 적은 전용 프롬프트가 있으면 replace,
+ * 전용 프롬프트가 전에 그룹이 적은 그대로면(groupTags) group
  */
 export function perCharacterUpdates(axis: Axis | undefined, t: AxisTemplate): PerCharacterUpdate[] {
   const who = t.fromGroup?.characterId
@@ -158,10 +166,36 @@ export function perCharacterUpdates(axis: Axis | undefined, t: AxisTemplate): Pe
     const x = sameValue(axis, v)
     if (!x || !prompt || out.some((o) => o.valueId === x.id)) continue
     const own = x.perCharacter?.[who]
-    const replace = !!own?.trim()
-    const before = replace ? own! : x.prompt
+    const hasOwn = !!own?.trim()
+    const fromGroup = hasOwn && own === x.groupTags?.[who]
+    const before = hasOwn ? own! : (x.prompt ?? '')
     const from = norm(v.label) !== norm(x.label) ? { from: v.label } : {}
-    if (before.trim() !== prompt) out.push({ valueId: x.id, label: x.label, ...from, prompt, before, replace })
+    if (before.trim() !== prompt)
+      out.push({ valueId: x.id, label: x.label, ...from, prompt, before, replace: hasOwn && !fromGroup, ...(fromGroup ? { group: true as const } : {}) })
+  }
+  return out
+}
+
+/** 빠른 시작 세트가 공용 태그를 채울 있던 값 하나 */
+export interface SharedFill {
+  valueId: string
+  label: string
+  prompt: string
+}
+
+/**
+ * 빠른 시작 세트를 넣을 때 공용 태그를 채울 있던 값 — 변형 그룹에서 가져와(groupTags) 공용 태그가 빈 값이 세트의 같은 값이면
+ * 세트의 태그를 공용으로 넣는다 (다른 캐릭터 조합도 그 태그로. 그룹 캐릭터는 전용 태그를 그대로 쓴다).
+ * 사용자가 비워 둔 공용 태그(그룹에서 오지 않은 값)는 건드리지 않는다
+ */
+export function sharedFills(axis: Axis | undefined, t: AxisTemplate): SharedFill[] {
+  if (!axis || t.fromGroup) return []
+  const out: SharedFill[] = []
+  for (const v of t.values) {
+    const x = sameValue(axis, v)
+    if (!x || !v.prompt.trim() || out.some((o) => o.valueId === x.id)) continue
+    if ((x.prompt ?? '').trim() || !Object.keys(x.groupTags ?? {}).length) continue
+    out.push({ valueId: x.id, label: x.label, prompt: v.prompt })
   }
   return out
 }
@@ -215,6 +249,13 @@ export interface TemplateOptions {
    * 만들어 그 그림을 거기에 둔다 — 교복 태그 없이 만든 그림이 "교복"으로 내보내지지 않게
    */
   keepExisting?: boolean
+  /**
+   * 변형 그룹: 태그가 있는 새 값은 그 캐릭터 조합만 만든다 — 다른 캐릭터 × 그 값들을 제외 규칙 하나로 뺀다
+   * (태그가 그 캐릭터 전용이라 다른 캐릭터 조합은 태그 없는 같은 프롬프트로 값마다 한 벌씩 생성된다).
+   * 지금까지의 그림이 옮겨 간 값은 빼지 않는다 (그 그림이 "행렬에서 빠진 조합"으로 밀려나지 않게).
+   * 그래서 다른 캐릭터가 쓸 값이 축에 하나도 없으면(새 축) 태그 없는 빈 값(keepValueFor)을 더한다 — 통째로 빠지지 않게
+   */
+  onlyOwner?: boolean
 }
 
 /**
@@ -229,8 +270,13 @@ export interface TemplateUndo {
   kept: string[]
   /** 이번에 더한 값 id (따로 만든 빈 값 포함) */
   added: string[]
-  /** 이번에 적은 캐릭터 전용 프롬프트 — 되돌릴 때 아직 wrote 그대로면 prev로 (prev가 없으면 지운다) */
-  per: { valueId: string; characterId: string; prev?: string; wrote: string }[]
+  /**
+   * 이번에 적은 캐릭터 전용 프롬프트 — 되돌릴 때 아직 wrote 그대로면 prev로 (prev가 없으면 지운다).
+   * 그룹이 적었다는 표시(groupTags)도 prevGroup으로
+   */
+  per: { valueId: string; characterId: string; prev?: string; wrote: string; prevGroup?: string }[]
+  /** 빠른 시작 세트가 채운 빈 공용 태그 — 되돌릴 때 아직 wrote 그대로면 prev로 */
+  shared?: { valueId: string; prev: string; wrote: string }[]
   /** 첫 값의 조합으로 옮긴 지금까지의 그림 (새 키 → 옛 키) */
   moved: Record<string, string>
 }
@@ -238,15 +284,28 @@ export interface TemplateUndo {
 /**
  * 세트를 넣는다 — 대상 축(templateTarget)이 있으면 빠진 값만 그 축 끝에, 없으면 새 축을 만들어 전부.
  * 값을 더하는 것은 model.addValue와 같아서(첫 값이면 지금까지의 그림을 그 값의 조합으로 옮김) 키 변화도 같다.
- * 있던 값의 이름·공용 프롬프트는 바꾸지 않는다 (변형 그룹은 opts.perCharacter만큼 그 캐릭터 전용 프롬프트를 적는다).
+ * 있던 값의 이름은 바꾸지 않고, 공용 프롬프트는 그룹에서 가져와 비어 있는 것만 빠른 시작 세트가 채운다(sharedFills).
+ * 변형 그룹은 opts.perCharacter만큼 그 캐릭터 전용 프롬프트를 적는다.
  * 변형 그룹의 새 값은 공용 프롬프트를 비우고 태그를 그 캐릭터 전용으로 적는다 — 다른 캐릭터 조합은 이 값의 태그 없이
- * 만들어진다 (그 캐릭터의 태그를 받지 않는다. 필요하면 값 편집에서 캐릭터별로 적는다)
+ * 만들어지거나(그 캐릭터의 태그를 받지 않는다. 필요하면 값 편집에서 캐릭터별로 적는다), opts.onlyOwner면 제외 규칙으로 빠진다
  */
 export function applyAxisTemplate(
   project: Project,
   t: AxisTemplate,
   opts: TemplateOptions = {}
-): { project: Project; axisId: string; added: AxisValue['id'][]; perCharacter: number; undo: TemplateUndo } {
+): {
+  project: Project
+  axisId: string
+  added: AxisValue['id'][]
+  perCharacter: number
+  /** 채운 빈 공용 태그 수 (sharedFills) */
+  shared: number
+  /** onlyOwner로 더한 제외 규칙 (다른 캐릭터 × 새 값) */
+  excluded?: ExclusionRule
+  /** onlyOwner로 다른 캐릭터가 쓸 값이 없어 더한 빈 값 id (keepValueFor — undo.added에도 들어간다) */
+  othersBase?: string
+  undo: TemplateUndo
+} {
   let p = project
   let target = opts.newAxis ? undefined : templateTarget(p, t, opts.axisId)
   const newAxis = !target
@@ -270,7 +329,10 @@ export function applyAxisTemplate(
   const per = perCharacterToApply(perCharacterUpdates(target, t), opts.perCharacter ?? 'fill')
   const who = t.fromGroup?.characterId
   const perUndo: TemplateUndo['per'] = []
-  if (per.length && who) {
+  // 빠른 시작 세트: 그룹에서 가져와 공용 태그가 빈 같은 값은 세트 태그로 채운다
+  const fills = sharedFills(target, t)
+  const sharedUndo: NonNullable<TemplateUndo['shared']> = []
+  if ((per.length && who) || fills.length) {
     p = {
       ...p,
       axes: p.axes.map((a) =>
@@ -279,11 +341,23 @@ export function applyAxisTemplate(
           : {
               ...a,
               values: a.values.map((x) => {
-                const u = per.find((o) => o.valueId === x.id)
-                if (!u) return x
+                const fill = fills.find((o) => o.valueId === x.id)
+                if (fill) {
+                  sharedUndo.push({ valueId: x.id, prev: x.prompt ?? '', wrote: fill.prompt })
+                  return { ...x, prompt: fill.prompt }
+                }
+                const u = who ? per.find((o) => o.valueId === x.id) : undefined
+                if (!u || !who) return x
                 const prev = x.perCharacter?.[who]
-                perUndo.push({ valueId: x.id, characterId: who, ...(prev !== undefined ? { prev } : {}), wrote: u.prompt })
-                return { ...x, perCharacter: { ...(x.perCharacter ?? {}), [who]: u.prompt } }
+                const prevGroup = x.groupTags?.[who]
+                perUndo.push({
+                  valueId: x.id,
+                  characterId: who,
+                  ...(prev !== undefined ? { prev } : {}),
+                  wrote: u.prompt,
+                  ...(prevGroup !== undefined ? { prevGroup } : {})
+                })
+                return { ...x, perCharacter: { ...(x.perCharacter ?? {}), [who]: u.prompt }, groupTags: { ...(x.groupTags ?? {}), [who]: u.prompt } }
               })
             }
       )
@@ -295,15 +369,18 @@ export function applyAxisTemplate(
     used.add(norm(v.label))
     if (v.slug) used.add(norm(v.slug))
   }
+  const tagged: string[] = []
   for (const v of missing) {
     const slug = v.slug && v.slugAuto ? uniqueSlug(v.slug, used) : v.slug
     used.add(norm(v.label))
     if (slug) used.add(norm(slug))
-    // 변형 그룹의 새 값: 태그는 그 캐릭터 전용, 공용 태그는 비운다
-    const tags = who && v.prompt.trim() ? { prompt: '', perCharacter: { [who]: v.prompt } } : { prompt: v.prompt }
+    // 변형 그룹의 새 값: 태그는 그 캐릭터 전용(그룹이 적었다는 표시와 함께), 공용 태그는 비운다
+    const own = who && v.prompt.trim()
+    const tags = own ? { prompt: '', perCharacter: { [who]: v.prompt }, groupTags: { [who]: v.prompt } } : { prompt: v.prompt }
     const r = addValue(p, axisId, { label: v.label, ...(slug ? { slug } : {}), ...tags })
     p = r.project
     added.push(r.id)
+    if (own) tagged.push(r.id)
   }
   // 첫 값의 조합으로 옮겨진 그림 (model.carryItemKeys) — 되돌릴 때 옛 키로
   const moved: Record<string, string> = {}
@@ -315,17 +392,51 @@ export function applyAxisTemplate(
     const from = comboKey(coords)
     if (from in project.items && !(from in p.items)) moved[key] = from
   }
+  // 다른 캐릭터 × 태그 있는 새 값은 만들지 않는다 (onlyOwner) — 지금까지의 그림이 옮겨 간 값은 빼지 않는다
+  let excluded: ExclusionRule | undefined
+  let othersBase: string | undefined
+  if (opts.onlyOwner && who && tagged.length) {
+    const others = p.characters.filter((c) => c.id !== who)
+    const carried = new Set<string>()
+    for (const key of Object.keys(p.items)) {
+      const coords = parseComboKey(key)
+      const ch = coords[CHARACTER_AXIS]
+      if (ch !== undefined && ch !== who && coords[axisId] !== undefined) carried.add(coords[axisId])
+    }
+    const values = tagged.filter((id) => !carried.has(id))
+    if (others.length && values.length) {
+      excluded = {
+        id: newId(),
+        when: { [CHARACTER_AXIS]: others.map((c) => c.id), [axisId]: values },
+        note: `${t.title}: 태그가 ${t.fromGroup!.characterName} 전용이라 다른 캐릭터 조합은 뺌`
+      }
+      p = { ...p, exclusions: [...p.exclusions, excluded] }
+      // 이 축에 다른 캐릭터가 쓸 값이 하나도 남지 않으면(새 축) 그 캐릭터들은 행렬에서 통째로 빠진다 —
+      // 태그 없는 빈 값("기본 액세서리")을 더해 거기서 한 벌만 만든다
+      const axisNow = p.axes.find((a) => a.id === axisId)!
+      if (!axisNow.values.some((v) => v.enabled !== false && !values.includes(v.id))) {
+        const r = addValue(p, axisId, keepValueFor(t))
+        p = r.project
+        added.push(r.id)
+        othersBase = r.id
+      }
+    }
+  }
   return {
     project: p,
     axisId,
     added,
     perCharacter: per.length,
-    undo: { axisId, newAxis, kept, added: [...added], per: perUndo, moved }
+    shared: fills.length,
+    excluded,
+    ...(othersBase ? { othersBase } : {}),
+    undo: { axisId, newAxis, kept, added: [...added], per: perUndo, ...(sharedUndo.length ? { shared: sharedUndo } : {}), moved }
   }
 }
 
 /**
- * 세트·변형 그룹 넣기 되돌리기 — 적은 캐릭터 전용 프롬프트를 이전 글로(그 사이 고친 것은 그대로), 더한 값을 지우고,
+ * 세트·변형 그룹 넣기 되돌리기 — 적은 캐릭터 전용 프롬프트·채운 공용 태그를 이전 글로(그 사이 고친 것은 그대로), 더한 값을
+ * 지우고(그 값만 가리키던 제외 규칙도 model.removeValue가 함께 지운다),
  * 새로 만든 축이면 축도 지우고, 첫 값의 조합으로 옮긴 그림은 옛 키로 돌린다.
  * 되돌리면 그림이 "행렬에서 빠진 조합"으로 밀려나거나 생성 대기와 어긋나는 경우는 아무것도 바꾸지 않고 null:
  * 그 사이 이 축의 값을 더하거나 지웠을 때, 더한 값의 조합에 새 그림이 생겼거나 생성 대기·생성 중일 때
@@ -352,15 +463,22 @@ export function undoAxisTemplate(project: Project, u: TemplateUndo): Project | n
         : {
             ...a,
             values: a.values.map((x) => {
+              let next: AxisValue = x
+              const fill = u.shared?.find((o) => o.valueId === x.id && x.prompt === o.wrote)
+              if (fill) next = { ...next, prompt: fill.prev }
               const mine = u.per.filter((o) => o.valueId === x.id && x.perCharacter?.[o.characterId] === o.wrote)
-              if (!mine.length) return x
+              if (!mine.length) return next
               const perCharacter = { ...x.perCharacter }
+              const groupTags = { ...x.groupTags }
               for (const o of mine) {
                 if (o.prev === undefined) delete perCharacter[o.characterId]
                 else perCharacter[o.characterId] = o.prev
+                if (o.prevGroup === undefined) delete groupTags[o.characterId]
+                else groupTags[o.characterId] = o.prevGroup
               }
-              const next: AxisValue = { ...x, perCharacter }
+              next = { ...next, perCharacter, groupTags }
               if (!Object.keys(perCharacter).length) delete next.perCharacter
+              if (!Object.keys(groupTags).length) delete next.groupTags
               return next
             })
           }
@@ -430,6 +548,14 @@ export interface TemplateResult {
   keepLabel?: string
   /** 변형 그룹의 새 값 태그를 그 캐릭터 전용으로 넣었고 다른 캐릭터가 있다 ("태그는 민지 조합에만") */
   ownTags?: boolean
+  /** onlyOwner로 조합을 뺀 다른 캐릭터 이름 ("하늘", "하늘·유령") — 있으면 "민지 조합만 만듭니다" */
+  othersOut?: string
+  /** 그 캐릭터들이 쓸 값이 없어 더한 빈 값 이름 ("기본 액세서리") */
+  othersBase?: string
+  /** 지금까지의 그림이 옮겨 가 다른 캐릭터에게도 남긴 새 값 이름 ("안경") */
+  othersKept?: string
+  /** 빠른 시작 세트가 채운 빈 공용 태그 수 (sharedFills) */
+  sharedFilled?: number
 }
 
 /**
@@ -439,11 +565,19 @@ export interface TemplateResult {
 export function templateResultText(r: TemplateResult): string {
   const keep = r.keepLabel ? `지금까지의 그림은 "${r.keepLabel}"에` : ''
   const who = r.characterName ?? '캐릭터'
-  const own = r.ownTags && r.added ? `태그는 ${who} 조합에만` : ''
+  const out = r.othersOut
+    ? `${who} 조합만 만듭니다 (${r.othersOut} 조합은 ${r.othersBase ? `태그 없는 "${r.othersBase}"만` : '제외 규칙으로 뺌'}${
+        r.othersKept ? ` · 지금까지의 그림이 있는 ${r.othersKept}만 둠` : ''
+      })`
+    : ''
+  const own = r.ownTags && r.added ? out || `태그는 ${who} 조합에만` : ''
+  const fill = r.sharedFilled ? `공용 태그가 빈 ${r.sharedFilled}개는 세트 태그로 채웠습니다` : ''
   if (r.newAxis) return [`${r.title} ${r.added}개를 넣었습니다`, own, keep].filter(Boolean).join(' · ')
   const parts: string[] = []
-  if (r.added) parts.push(`"${r.axisName}" 축에 ${r.added}개를 더했습니다${!r.perApplied && !r.perKept && !own ? ' (있던 값은 그대로)' : ''}`)
+  if (r.added)
+    parts.push(`"${r.axisName}" 축에 ${r.added}개를 더했습니다${!r.perApplied && !r.perKept && !own && !fill ? ' (있던 값은 그대로)' : ''}`)
   if (own) parts.push(own)
+  if (fill) parts.push(r.added ? fill : `"${r.axisName}" 축의 ${fill}`)
   if (r.perApplied) parts.push(`${r.added ? '' : `"${r.axisName}" 축에 `}${who} 전용 태그 ${r.perApplied}개를 넣었습니다`)
   if (r.perKept) parts.push(`있던 값 ${r.perKept}개는 그대로`)
   if (keep) parts.push(keep)

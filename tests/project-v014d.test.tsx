@@ -316,7 +316,7 @@ describe('3. undoing "이 그림 채택 · 나머지 탈락" brings back 재생�
 describe('4a. overwriting typed tags is never the main button', () => {
   const render = (p: Project, t: AxisTemplate): { primary: string[]; buttons: string[] } => {
     const html = renderToString(<PerCharacterChoice project={p} template={t} onPick={() => {}} onCancel={() => {}} />).replace(/<!-- -->/g, '')
-    const buttons = [...html.matchAll(/<button[^>]*class="([^"]*)"[^>]*>(.*?)<\/button>/g)].map((m) => ({ cls: m[1], text: m[2] }))
+    const buttons = [...html.matchAll(/<button[^>]*class="([^"]*)"[^>]*>(.*?)<\/button>/g)].map((m) => ({ cls: m[1], text: m[2].replace(/<[^>]+>/g, '') }))
     return { primary: buttons.filter((b) => b.cls.includes('bg-accent')).map((b) => b.text), buttons: buttons.map((b) => b.text) }
   }
 
