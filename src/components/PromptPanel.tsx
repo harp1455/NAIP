@@ -1,17 +1,17 @@
 import { useMemo, useState, type ReactNode } from 'react'
 import { ChevronDown, FileSearch, Image as ImageIcon, Layers, Puzzle, ScanFace, ScanText, Users, Wand2 } from 'lucide-react'
 import { modelCapabilities, promptTokenLimit, isMediumEffortModel, MEDIUM_EFFORT_FIXED, sentModelFor } from '../nai/models'
-import { mergeQualityTags, mergeUcPresetForModel, removeComments } from '../nai/presets'
 import { fromMetadata } from '../lib/apply'
 import { pickImageFiles } from '../lib/image'
 import { readImageSettings } from '../lib/metadata'
-import { useTokenCount } from '../lib/tokens'
+import { useDeferredTokenCounts } from '../lib/tokens'
 import { referencesForModel } from '../nai/reference'
 import { cx } from '../lib/util'
 import { checkPeopleCount, createDrawState, resolveCast } from '../nai/cast'
 import { useCharacters } from '../stores/characters'
 import { useDirector } from '../stores/director'
 import { useFragments } from '../stores/fragments'
+import { promptTokenTexts } from '../stores/generation'
 import { useImporter } from '../stores/importer'
 import { hasUnsavedPrompt, mergePromptParts, usePrompt } from '../stores/prompt'
 import { useRefs } from '../stores/refs'
@@ -70,7 +70,9 @@ export function PromptPanel(props: { open: (s: SheetName) => void }): ReactNode 
   const { slots, characters, options, cursors } = useCharacters()
   const refs = useRefs()
   const source = useSource()
-  const fragmentCount = useFragments((f) => f.fragments.length)
+  const fragments = useFragments((f) => f.fragments)
+  const fragmentFolders = useFragments((f) => f.folders)
+  const fragmentCount = fragments.length
   const importSettings = (): void => {
     void pickImageFiles().then(async ([file]) => {
       if (!file) return
@@ -94,15 +96,16 @@ export function PromptPanel(props: { open: (s: SheetName) => void }): ReactNode 
   const activeChars = castPreview.chars
   const activeSlots = slots.filter((x) => x.enabled).length
   const countCheck = checkPeopleCount(mergePromptParts(p), activeChars.length)
-  const merged = mergeQualityTags(removeComments(mergePromptParts(p)), p.params.qualityToggle)
-  const mergedUc = mergeUcPresetForModel(
-    medium ? '' : removeComments(p.negative),
-    medium ? MEDIUM_EFFORT_FIXED.ucPreset : p.params.ucPreset,
-    sentModel,
-    merged
+  // 토큰 수는 생성 전 토큰 경고·"보낼 문장 보기"와 같은 문장으로 센다 — 배경 투명 태그·V5 자동 문구·퀄리티 태그·UC 프리셋까지
+  // (예전에는 배경 투명 태그를 빼고 세어, 표시는 한도 아래인데 생성을 누르면 한도를 넘었다고 물었다).
+  // 보낼 문장은 치기를 멈추고 250ms 뒤에 한 번 만든다 (큰 조각 라이브러리에서도 글자마다 배치를 만들지 않게)
+  const [posCount = null, negCount = null] = useDeferredTokenCounts(
+    () => {
+      const t = promptTokenTexts()
+      return t && { model: t.model, lists: [t.positive, t.negative] }
+    },
+    [p, slots, characters, options, cursors, fragments, fragmentFolders, source.image, source.mask]
   )
-  const posCount = useTokenCount(sentModel, [merged, ...activeChars.map((c) => c.prompt)])
-  const negCount = useTokenCount(sentModel, [mergedUc, ...activeChars.map((c) => c.negative)])
 
   const preset = p.presets.find((x) => x.id === p.activePresetId)
   const edited = !!preset && hasUnsavedPrompt(p)

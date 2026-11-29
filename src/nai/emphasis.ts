@@ -8,6 +8,9 @@
  * - 고른 범위가 `N::` / `::` 경계에 걸치거나 묶음을 품고 있으면 바꾸지 않는다 (kind 'mixed')
  * - 조각 참조 `<이름>`·`<*이름>`·`<a|b>` 는 한 덩어리 — 안쪽만 골라도 `<…>` 전체로 넓힌다
  *   (`<*1.1::hair::>` 가 되면 조각을 찾지 못해 그 글자가 그대로 NovelAI로 간다)
+ * - 단어 중간에서 시작하거나 끝나면 그 단어 전체로 넓힌다 — `1girl`의 `girl`만 감싸면 `11.1::girl::`(가중치 11.1)이 되고,
+ *   `o-ring`의 `ring`만 감싸면 `o-1.1::ring::`(음수 가중치)로 읽힌다
+ * - 감싼 글자가 숫자로 끝나면 닫는 `::` 앞에 한 칸 띄운다 — `2024::` 는 닫기가 아니라 새 가중치 `2024::` 로 읽힌다
  * 고른 범위 앞뒤의 공백·쉼표는 빼고 감싼다. 결과의 start·end는 감싼 안쪽 글자 — 다시 누르면 같은 글자가 한 단계 더 바뀐다
  */
 
@@ -90,6 +93,26 @@ export function widenToReferences(text: string, start: number, end: number): { s
     if (a < e && e < b) e = b
   }
   return { start: s, end: e }
+}
+
+/** 단어를 이루는 글자 — 이 글자 바로 뒤에 `N::`를 붙이면 숫자·소수·음수 부호와 이어 읽힌다 (`1`+`1.1::` → `11.1::`, `-`+`1.1::` → `-1.1::`) */
+const WORD_CHAR = /[\p{L}\p{N}_.'-]/u
+
+/**
+ * 고른 범위가 단어 중간에서 시작하거나 끝나면 그 단어 전체로 넓힌다.
+ * 앞쪽은 바로 앞 글자가 단어 글자면(고른 첫 글자가 괄호여도 — `2(b)`) 넓힌다. 뒤쪽은 마지막 글자와 바로 뒤 글자가 모두 단어 글자일 때만
+ */
+export function widenToWords(text: string, start: number, end: number): { start: number; end: number } {
+  let s = start
+  let e = end
+  while (s > 0 && WORD_CHAR.test(text[s - 1])) s--
+  if (e > s && WORD_CHAR.test(text[e - 1])) while (e < text.length && WORD_CHAR.test(text[e])) e++
+  return { start: s, end: e }
+}
+
+/** 감싼 글자 뒤에 붙일 닫는 `::` — 숫자로 끝나면 한 칸 띄운다 (`1.1::year 2024 ::`) */
+function closerAfter(content: string): string {
+  return /\d$/.test(content) ? ' ::' : '::'
 }
 
 /** 괄호가 짝이 맞는지 ({a} {b} 같은 것을 한 겹으로 잘못 벗기지 않게, 묶음을 괄호 한가운데서 나누지 않게) */
@@ -211,7 +234,8 @@ function mixed(s: number, e: number): EmphasisInfo {
 export function detectEmphasis(text: string, start: number, end: number): EmphasisInfo | null {
   const picked = trimSelection(text, start, end)
   if (!picked) return null
-  const { start: s, end: e } = widenToReferences(text, picked.start, picked.end)
+  const ref = widenToReferences(text, picked.start, picked.end)
+  const { start: s, end: e } = widenToWords(text, ref.start, ref.end)
   const groups = numericGroups(text)
 
   // 1) 고른 것이 `N::글자::` 통째이거나 그 안쪽 글자 전부 (통째로 고른 묶음을 먼저 — 1.2::1.5::a:::: 에서 1.5::a:: 를 고르면 1.5)
@@ -356,9 +380,9 @@ export function adjustEmphasis(text: string, start: number, end: number, dir: 1 
     const afterRaw = text.slice(info.innerEnd, g.innerEnd)
     const sepAfter = /^[\s,]*/.exec(afterRaw)![0]
     const after = afterRaw.slice(sepAfter.length)
-    const lead = text.slice(0, g.outerStart) + (before.trim() ? `${opener}${before}::${sepBefore}` : '')
+    const lead = text.slice(0, g.outerStart) + (before.trim() ? `${opener}${before}${closerAfter(before)}${sepBefore}` : '')
     const open = unwrap ? '' : `${formatWeight(next)}::`
-    const close = unwrap ? '' : '::'
+    const close = unwrap ? '' : closerAfter(content)
     const rest = (after.trim() ? `${sepAfter}${opener}${after}${closer}` : '') + text.slice(g.outerEnd)
     return {
       text: lead + open + content + close + rest,
@@ -374,5 +398,5 @@ export function adjustEmphasis(text: string, start: number, end: number, dir: 1 
     const g = info.group!
     return build(`${formatWeight(next)}::${text.slice(g.innerStart, info.innerStart)}`, text.slice(info.innerEnd, g.outerEnd), next)
   }
-  return build(`${formatWeight(next)}::`, '::', next)
+  return build(`${formatWeight(next)}::`, closerAfter(content), next)
 }

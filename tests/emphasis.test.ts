@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { adjustEmphasis, detectEmphasis, formatWeight, numericGroups, trimSelection, widenToReferences } from '../src/nai/emphasis'
+import { adjustEmphasis, detectEmphasis, formatWeight, numericGroups, trimSelection, widenToReferences, widenToWords } from '../src/nai/emphasis'
 import { parseWeights } from '../src/nai/weights'
 import { processWildcards } from '../src/nai/fragments'
 
@@ -209,5 +209,66 @@ describe('emphasis', () => {
     expect(widenToReferences('>_<, smile', 1, 2)).toEqual({ start: 1, end: 2 })
     expect(apply('>_<, smile', 'smile', 1)?.text).toBe('>_<, 1.1::smile::')
     expect(apply('<a>, b, <c>', 'b', 1)?.text).toBe('<a>, 1.1::b::, <c>')
+  })
+  it('widens a selection that starts or ends inside a word, so a digit before it never joins the weight', () => {
+    // 예전: '1girl' 의 'girl' → '11.1::girl::' (가중치 11.1, 1girl의 1이 사라짐)
+    const cases: [string, string, 1 | -1, string, string][] = [
+      ['1girl, solo', 'girl', 1, '1.1::1girl::, solo', '1girl'],
+      ['1girl, solo', 'girl', -1, '0.9::1girl::, solo', '1girl'],
+      ['2girls, sitting', 'girls', 1, '1.1::2girls::, sitting', '2girls'],
+      ['masterpiece, 1990s (style), smile', '990s (style)', 1, 'masterpiece, 1.1::1990s (style)::, smile', '1990s (style)'],
+      // 숫자로 끝나면 닫는 :: 앞에 한 칸 — '2024::' 는 새 가중치로 읽힌다
+      ['year 2024, smile', '024', 1, 'year 1.1::2024 ::, smile', '2024'],
+      ['v1.5, smile', '5', 1, '1.1::v1.5 ::, smile', 'v1.5'],
+      // 음수 부호처럼 읽히는 '-' 앞도
+      ['o-ring, smile', 'ring', 1, '1.1::o-ring::, smile', 'o-ring'],
+      // 뒤쪽만 단어 중간이어도
+      ['1girl, solo', '1gi', 1, '1.1::1girl::, solo', '1girl'],
+      // 앞 글자가 숫자면 고른 첫 글자가 괄호여도
+      ['2(b), c', '(b)', 1, '1.1::2(b)::, c', '2(b)']
+    ]
+    for (const [text, needle, dir, out, selected] of cases) {
+      const r = apply(text, needle, dir)
+      expect(r?.text).toBe(out)
+      expect(r?.selected).toBe(selected)
+      // NAIP 하이라이트·묶음 읽기도 그 단어 전체를 그 가중치로 읽는다 (다른 가중치가 열리지 않는다)
+      expect(weightAt(r!.text, selected)).toBeCloseTo(dir > 0 ? 1.1 : 0.9)
+      expect(numericGroups(r!.text).map((g) => g.value)).toEqual([dir > 0 ? 1.1 : 0.9])
+      // 뒤의 태그는 그대로 보통
+      expect(weightAt(r!.text, text.slice(text.lastIndexOf(', ') + 2))).toBe(1)
+      // 반대로 누르면 원래 글로 돌아온다
+      expect(press(text, needle, [dir, dir === 1 ? -1 : 1])).toBe(text)
+    }
+    expect(widenToWords('1girl, solo', 1, 5)).toEqual({ start: 0, end: 5 })
+    expect(widenToWords('1girl, solo', 7, 11)).toEqual({ start: 7, end: 11 })
+    // 숫자로 끝난 묶음은 다시 눌러도 그 묶음 한 단계
+    expect(press('year 2024, smile', '2024', [1, 1])).toBe('year 1.2::2024 ::, smile')
+  })
+
+  it('splitting a group does not leave a digit right before a closing ::', () => {
+    const r = apply('1.2::year 2024, smile::', 'smile', 1)
+    expect(r?.text).toBe('1.2::year 2024 ::, 1.3::smile::')
+    expect(numericGroups(r!.text).map((g) => g.value)).toEqual([1.2, 1.3])
+    expect(weightAt(r!.text, 'year')).toBeCloseTo(1.2)
+    expect(weightAt(r!.text, 'smile')).toBeCloseTo(1.3)
+  })
+  it('any selection of plain tags gives one group the parsers read with the reported weight (fuzz)', () => {
+    let seed = 7
+    const rnd = (): number => ((seed = (seed * 1664525 + 1013904223) >>> 0) / 2 ** 32)
+    const WORDS = ['1girl', '2girls', 'year 2024', 'v1.5', 'o-ring', 'red hair', 'smile', '1990s (style)', 'artist:abc', "jack-o'-lantern"]
+    const words = (t: string): string => t.replace(/-?\d+(?:\.\d+)?::/g, '').replace(/::/g, '').replace(/[\s,]+/g, ' ').trim()
+    for (let n = 0; n < 3000; n++) {
+      const parts = Array.from({ length: 1 + Math.floor(rnd() * 4) }, () => WORDS[Math.floor(rnd() * WORDS.length)])
+      const text = parts.join(', ')
+      const a = Math.floor(rnd() * (text.length + 1))
+      const b = Math.floor(rnd() * (text.length + 1))
+      const dir = rnd() < 0.5 ? 1 : -1
+      const r = adjustEmphasis(text, Math.min(a, b), Math.max(a, b), dir)
+      if (!r) continue
+      const groups = numericGroups(r.text)
+      expect(groups.map((g) => g.value), `${text} [${a},${b}] → ${r.text}`).toEqual([r.weight])
+      expect(words(r.text)).toBe(words(text))
+      expect(parseWeights(r.text).find((x) => x.start <= r.start && r.start < x.end)?.weight).toBeCloseTo(r.weight)
+    }
   })
 })

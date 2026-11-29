@@ -278,11 +278,16 @@ export function PromptEditor(props: {
   const canWeigh = (dir: 1 | -1): boolean => !!sel && adjustEmphasis(props.value, sel.start, sel.end, dir) !== null
   // 단추를 눌러도 textarea의 포커스·고른 범위를 잃지 않게 한다
   const keepFocus = (e: React.SyntheticEvent): void => e.preventDefault()
-  const tool = 'flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-2 text-xs text-dim active:bg-raised disabled:opacity-40'
-  // 고른 글자가 있으면 강조·약화 자리를 내주려고 붙여넣기·비우기는 아이콘만 (좁은 캐릭터 변형 칸에서도 한 줄)
+  // 보이는 높이는 32px 그대로, 누르는 곳은 위아래 4px씩 넓혀 40px (::before) — 넓힌 곳은 툴바 줄의 위아래 여백(py-1) 안에만 있어
+  // 입력 칸 아래쪽이나 편집기 밖을 덮지 않는다 (입력 칸 맨 아래를 눌렀는데 붙여넣기가 되던 것)
+  const tool =
+    "relative flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-2 text-xs text-dim active:bg-raised disabled:opacity-40 before:absolute before:inset-x-0 before:-inset-y-1 before:content-['']"
+  // 고른 글자가 있으면 강조·약화 자리를 내주려고 붙여넣기·비우기는 아이콘만 (좁은 캐릭터 변형 칸에서도 한 줄) — 아이콘만일 때도 폭 40px
   const compact = !!emphasis
+  const iconTool = compact ? cx(tool, 'w-10 justify-center px-0') : tool
 
-  const text = 'p-2.5 font-mono text-[13px] leading-relaxed whitespace-pre-wrap break-words'
+  // 입력 칸 아래 여백은 6px로 줄인다 — 툴바 위아래 여백 8px를 더해도 편집기 높이는 4px만 는다 (뒤 글자 칠하기 층도 같은 여백)
+  const text = 'px-2.5 pt-2.5 pb-1.5 font-mono text-[13px] leading-relaxed whitespace-pre-wrap break-words'
   return (
     // data-field-box: 글을 치는 동안 알림이 이 칸과 도구 줄을 덮지 않게 한다 (lib/toastFloor.ts)
     <div data-field-box="" className="relative rounded-lg border border-line bg-field focus-within:border-accent">
@@ -338,7 +343,7 @@ export function PromptEditor(props: {
         )}
       />
       </div>
-      <div className="relative flex items-center justify-end gap-0.5 border-t border-line/60 px-1">
+      <div className="relative flex items-center justify-end gap-0.5 border-t border-line/60 px-1 py-1">
         {emphasis?.kind === 'mixed' ? (
           <span
             className="mr-auto min-w-0 truncate pl-1.5 text-[11px] text-dim"
@@ -377,7 +382,7 @@ export function PromptEditor(props: {
         ) : (
           pasteError && <span className="mr-auto pl-1.5 text-xs text-danger">클립보드를 읽지 못했습니다</span>
         )}
-        <button type="button" className={tool} aria-label={`${props.label} 붙여넣기`} onClick={() => void paste()}>
+        <button type="button" className={iconTool} aria-label={`${props.label} 붙여넣기`} onClick={() => void paste()}>
           <ClipboardPaste size={14} />
           {!compact && '붙여넣기'}
         </button>
@@ -397,7 +402,7 @@ export function PromptEditor(props: {
         ) : (
           <button
             type="button"
-            className={tool}
+            className={iconTool}
             aria-label={`${props.label} 비우기`}
             disabled={props.value === ''}
             onClick={clear}

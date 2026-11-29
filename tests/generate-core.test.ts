@@ -188,11 +188,18 @@ describe('comment lines do not swallow the next field', () => {
     expect(mergePromptParts({ base: 'a\n# x\nb', additional: '', detail: '' })).toBe('a\nb')
   })
 
-  it('fragment insertion goes on a new line after a comment line', () => {
-    expect(appendTagToField('1girl\n# 메모', '<pose>')).toBe('1girl\n# 메모\n<pose>')
+  it('fragment insertion goes before trailing comment lines, with a comma, so the sent prompt keeps the separator', () => {
+    // 예전: '1girl\n# 메모\n<pose>' — 주석을 빼면 '1girl\n<pose>' 로 쉼표 없이 이어졌다
+    expect(appendTagToField('1girl\n# 메모', '<pose>')).toBe('1girl, <pose>\n# 메모')
+    expect(appendTagToField('1girl, solo,\n# 작가 메모\n\n# 두 번째', '<hair>')).toBe('1girl, solo, <hair>\n# 작가 메모\n\n# 두 번째')
+    expect(mergePromptParts({ base: appendTagToField('1girl, solo\n# 작가 메모', '<hair>'), additional: '', detail: '' })).toBe('1girl, solo, <hair>')
+    // 가운데 주석은 그대로 두고 끝 줄에
+    expect(appendTagToField('a\n# x\nb', '<pose>')).toBe('a\n# x\nb, <pose>')
     expect(appendTagToField('1girl, ', '<pose>')).toBe('1girl, <pose>')
     expect(appendTagToField('', '<pose>')).toBe('<pose>')
+    // 주석뿐이면 새 줄에 (앞에 이을 태그가 없다)
     expect(appendTagToField('# 메모,', '<pose>')).toBe('# 메모\n<pose>')
+    expect(mergePromptParts({ base: appendTagToField('# 메모', '<pose>'), additional: '', detail: '' })).toBe('<pose>')
   })
 
   it('the request keeps 가변·디테일 and the sent payload too', async () => {

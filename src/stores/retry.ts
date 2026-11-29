@@ -92,6 +92,30 @@ export function failedItemsOf(
   return out
 }
 
+/**
+ * 보냈다가 실패한 장을 다시 뽑을 상태 — 그 장을 뽑기 전 상태(before)에, 그 장을 뽑으며 처음 정한 "배치에 한 번" 결과
+ * (슬롯·변형 그룹, 그때 쓴 순차 자리)를 더한다. 배치의 첫 장이 실패하면 before에는 아직 배치의 뽑기 결과가 없어
+ * 다시 생성이 다른 캐릭터를 새로 뽑았다 (같은 배치의 다른 장과 달라진다). 장마다 뽑는 순차·무작위는 before 그대로
+ */
+export function withBatchPicks(before: DrawSnapshot, after: DrawSnapshot): DrawSnapshot {
+  const states = new Map<string, DrawState>(
+    (before.states ?? []).map(([k, st]) => [k, { ...st, seq: { ...st.seq }, slots: { ...st.slots }, vars: { ...st.vars } }])
+  )
+  for (const [key, a] of after.states ?? []) {
+    let st = states.get(key)
+    for (const field of ['slots', 'vars'] as const) {
+      for (const [k, v] of Object.entries(a[field] ?? {})) {
+        if (st && k in st[field]) continue
+        if (!st) states.set(key, (st = { seq: {}, slots: {}, vars: {}, ...(a.cursors ? { cursors: { ...a.cursors } } : {}) }))
+        st[field][k] = v
+        // 처음 뽑을 때 쓴 순차 자리도 (그림이 나오면 그 자리의 다음으로 넘긴다)
+        if (a.seq?.[k] !== undefined) st.seq[k] = a.seq[k]
+      }
+    }
+  }
+  return { ...before, states: [...states] }
+}
+
 /** 계획 안 자리 */
 function posOf(batch: Batch, f: FailedItem): number {
   return f.pos ?? batch.plan.indexOf(f.item)
@@ -212,8 +236,8 @@ interface RetryState {
   note: (record: FailedBatch) => void
   /** 새 실행이 시작됐다 / 사용자가 닫았다 */
   reset: () => void
-  /** 다시 돌릴 배치를 꺼내고 비운다 */
-  take: (newId: () => number) => Batch[]
+  /** 다시 돌릴 배치를 꺼내고 비운다. keep을 주면 그 장만 (나머지는 버린다) */
+  take: (newId: () => number, keep?: (f: FailedItem) => boolean) => Batch[]
   /** 꺼낸 것을 생성 쪽이 받지 않았다 — 그대로 되돌려 놓는다 (그사이 새로 남은 것은 뒤에 둔다) */
   putBack: (records: readonly FailedBatch[]) => void
 }
@@ -229,8 +253,13 @@ export const useRetry = create<RetryState>()((set, get) => ({
   reset: () => {
     if (get().records.length || get().summary) set({ records: [], summary: null })
   },
-  take: (newId) => {
-    const batches = retryBatchesFrom(get().records, newId)
+  take: (newId, keep) => {
+    const records = keep
+      ? get()
+          .records.map((r) => ({ ...r, items: r.items.filter(keep) }))
+          .filter((r) => r.items.length)
+      : get().records
+    const batches = retryBatchesFrom(records, newId)
     set({ records: [], summary: null })
     return batches
   },
@@ -242,15 +271,29 @@ export const useRetry = create<RetryState>()((set, get) => ({
 
 /**
  * "다시 생성"을 눌렀다 — 꺼내면서 비우고(두 번 눌러도 한 번만 돈다) 생성 쪽에 넘긴다.
- * 생성 쪽이 받지 않으면(토큰이 없다·공간 경고에서 취소) 그대로 되돌려 놓아 고친 뒤 다시 누를 수 있다
+ * 생성 쪽이 받지 않으면(토큰이 없다·공간 경고에서 취소) 그대로 되돌려 놓아 고친 뒤 다시 누를 수 있다.
+ * skipInterrupted: 생성 도중 끊긴 장(이미 과금됐을 수 있다)은 빼고 다시 보낸다 — 뺀 장은 다시 생성 목록에서도 지운다
  */
-export async function retryFailed(newId: () => number, enqueue: (batches: Batch[]) => Promise<boolean>): Promise<boolean> {
+export async function retryFailed(
+  newId: () => number,
+  enqueue: (batches: Batch[]) => Promise<boolean>,
+  opts: { skipInterrupted?: boolean } = {}
+): Promise<boolean> {
   const { records, take } = useRetry.getState()
-  const batches = take(newId)
-  if (!batches.length) return false
+  const batches = take(newId, opts.skipInterrupted ? (f) => !f.interrupted : undefined)
+  if (!batches.length) {
+    // 뺄 장을 빼니 남은 것이 없다 — 목록은 그대로 둔다
+    useRetry.getState().putBack(records)
+    return false
+  }
   const accepted = await enqueue(batches)
   if (!accepted) useRetry.getState().putBack(records)
   return accepted
+}
+
+/** 끊긴 장을 빼면 다시 보낼 장 수 */
+export function safeRetryCount(s: RetrySummary): number {
+  return s.failed + s.unsent - s.interrupted
 }
 
 /** "실패 3장 다시 생성" / 오류로 멈춰 못 보낸 장이 있으면 "못 만든 8장 다시 생성" */
