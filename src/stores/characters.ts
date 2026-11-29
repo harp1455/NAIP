@@ -116,6 +116,10 @@ interface CharactersState extends CharactersData {
   placeCharacter: (id: number, folderId: number | null, beforeId: number | null) => LibraryPlacement | null
   /** placeCharacter 되돌리기 — 그 사이 지운 폴더였으면 미분류로 */
   restoreLibraryPlacement: (p: LibraryPlacement) => void
+  /** 라이브러리 끌어 놓기: 폴더를 beforeId 폴더 앞(null이면 맨 뒤)으로 — 바뀌었으면 바꾸기 전 폴더 순서, 그대로면 null */
+  placeFolder: (id: number, beforeId: number | null) => number[] | null
+  /** 폴더 순서를 id 목록대로 (목록에 없는 폴더는 뒤에 그대로) */
+  setFolderOrder: (ids: readonly number[]) => void
   addSlot: (slot?: Partial<Omit<CastSlot, 'id'>>) => number
   patchSlot: (id: number, p: Partial<Omit<CastSlot, 'id'>>) => void
   removeSlot: (id: number) => void
@@ -774,6 +778,24 @@ export const useCharacters = create<CharactersState>()(
         })
         get().setCharacterOrder(p.order)
       },
+      placeFolder: (id, beforeId) => {
+        const s = get()
+        const moving = s.folders.find((f) => f.id === id)
+        if (!moving || beforeId === id) return null
+        const rest = s.folders.filter((f) => f.id !== id)
+        const at = beforeId === null ? rest.length : rest.findIndex((f) => f.id === beforeId)
+        if (at < 0) return null
+        const folders = [...rest.slice(0, at), moving, ...rest.slice(at)]
+        if (folders.every((f, i) => f === s.folders[i])) return null
+        set({ folders })
+        return s.folders.map((f) => f.id)
+      },
+      setFolderOrder: (ids) =>
+        set((s) => {
+          const rank = new Map(ids.map((id, i) => [id, i]))
+          const known = s.folders.filter((f) => rank.has(f.id)).sort((a, b) => rank.get(a.id)! - rank.get(b.id)!)
+          return { folders: [...known, ...s.folders.filter((f) => !rank.has(f.id))] }
+        }),
       addSlot: (p) => {
         const slot = newSlot(p)
         set((s) => ({ slots: [...s.slots, slot] }))

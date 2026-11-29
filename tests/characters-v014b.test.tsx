@@ -533,6 +533,26 @@ describe('라이브러리 끌어 놓기 (placeCharacter)', () => {
   })
 })
 
+describe('라이브러리 폴더 끌어 놓기 (placeFolder)', () => {
+  it('다른 폴더 앞·맨 뒤로 옮기고, 제자리·없는 폴더는 null, 되돌린다', () => {
+    reset([], [char(1, '하린', { folderId: 10 })])
+    useCharacters.setState({ folders: [{ id: 10, name: '가' }, { id: 20, name: '나' }, { id: 30, name: '다' }] })
+    const ids = () => st().folders.map((f) => f.id)
+    const before = st().placeFolder(30, 10)!
+    expect(ids()).toEqual([30, 10, 20])
+    expect(st().placeFolder(30, null)).toEqual([30, 10, 20])
+    expect(ids()).toEqual([10, 20, 30])
+    expect(st().placeFolder(30, null)).toBeNull()
+    expect(st().placeFolder(10, 20)).toBeNull()
+    expect(st().placeFolder(99, null)).toBeNull()
+    expect(st().placeFolder(10, 99)).toBeNull()
+    st().setFolderOrder(before)
+    expect(ids()).toEqual([10, 20, 30])
+    // 캐릭터의 폴더는 그대로
+    expect(st().characters[0].folderId).toBe(10)
+  })
+})
+
 describe('펼쳐서 여는 구역 · 접어도 남는 입력란', () => {
   it('다른 슬롯에서 "후보"를 접어 두어도 새 슬롯·빈 슬롯은 후보를 펼쳐서 연다', () => {
     setSectionsOpen(['slot.candidates', 'slot.mode'], false)

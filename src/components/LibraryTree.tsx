@@ -23,7 +23,13 @@ interface DropTarget {
   header: boolean
 }
 
+/** 폴더를 끌 때 놓을 곳: beforeId 폴더 앞 (null = 맨 뒤, 미분류 바로 위) */
+interface FolderTarget {
+  beforeId: number | null
+}
+
 interface DragState {
+  kind: 'char' | 'folder'
   id: number
   pointerId: number
   startY: number
@@ -32,6 +38,7 @@ interface DragState {
   scroller: HTMLElement | null
   raf: number
   target: DropTarget | null
+  folderTarget: FolderTarget | null
   hover: { key: string; since: number } | null
 }
 
@@ -56,8 +63,13 @@ export function LibraryTree(props: LibraryTreeProps): ReactNode {
   const { characters, folders } = props
   const listRef = useRef<HTMLDivElement>(null)
   const drag = useRef<DragState | null>(null)
-  const [dragView, setDragView] = useState<{ id: number; dy: number } | null>(null)
+  const [dragView, setDragView] = useState<{ kind: 'char' | 'folder'; id: number; dy: number } | null>(null)
   const [target, setTarget] = useState<DropTarget | null>(null)
+  const [folderTarget, setFolderTarget] = useState<FolderTarget | null>(null)
+  const charDrag = dragView?.kind === 'char' ? dragView : null
+  const folderDrag = dragView?.kind === 'folder' ? dragView : null
+  const foldersRef = useRef(folders)
+  foldersRef.current = folders
 
   /** 폴더별 지금 화면 순서 (끌어 놓기 계산용) */
   const groupOf = (folderId: number | null): number[] =>
@@ -106,6 +118,38 @@ export function LibraryTree(props: LibraryTreeProps): ReactNode {
     return t
   }
 
+  /** 폴더를 끌 때 손가락 높이 y에서 놓을 곳 — 끄는 폴더는 빼고 가장 가까운 폴더 묶음 앞·뒤. 제자리면 null */
+  function folderTargetAt(y: number, dragId: number): FolderTarget | null {
+    const list = listRef.current
+    if (!list) return null
+    let best: HTMLElement | null = null
+    let bestD = Infinity
+    for (const n of list.querySelectorAll<HTMLElement>('[data-group]')) {
+      if (n.dataset.group === String(dragId)) continue
+      const r = n.getBoundingClientRect()
+      if (!r.height) continue
+      const d = y < r.top ? r.top - y : y > r.bottom ? y - r.bottom : 0
+      if (d < bestD) {
+        bestD = d
+        best = n
+      }
+    }
+    if (!best) return null
+    const order = foldersRef.current.map((f) => f.id)
+    const rest = order.filter((id) => id !== dragId)
+    let beforeId: number | null
+    if (!best.dataset.group) beforeId = null // 미분류 — 폴더 맨 뒤
+    else {
+      const id = Number(best.dataset.group)
+      // 펼친 폴더는 길어서 가운데 대신 머리 줄의 가운데로 앞·뒤를 가른다
+      const head = best.querySelector<HTMLElement>('[data-drop="header"]') ?? best
+      const r = head.getBoundingClientRect()
+      beforeId = y < r.top + r.height / 2 ? id : (rest[rest.indexOf(id) + 1] ?? null)
+    }
+    const next = order[order.indexOf(dragId) + 1] ?? null
+    return next === beforeId ? null : { beforeId }
+  }
+
   function tick(): void {
     const d = drag.current
     if (!d) return
@@ -117,7 +161,14 @@ export function LibraryTree(props: LibraryTreeProps): ReactNode {
       if (v) d.scroller.scrollTop += v
     }
     const dy = d.y - d.startY + (d.scroller ? d.scroller.scrollTop - d.startScroll : 0)
-    setDragView((prev) => (prev && prev.id === d.id && prev.dy === dy ? prev : { id: d.id, dy }))
+    setDragView((prev) => (prev && prev.kind === d.kind && prev.id === d.id && prev.dy === dy ? prev : { kind: d.kind, id: d.id, dy }))
+    if (d.kind === 'folder') {
+      const ft = folderTargetAt(d.y, d.id)
+      d.folderTarget = ft
+      setFolderTarget((prev) => (prev && ft && prev.beforeId === ft.beforeId ? prev : ft))
+      d.raf = requestAnimationFrame(tick)
+      return
+    }
     const t = targetAt(d.y, d.id)
     d.target = t
     setTarget((prev) =>
@@ -139,12 +190,17 @@ export function LibraryTree(props: LibraryTreeProps): ReactNode {
     if (d) cancelAnimationFrame(d.raf)
     setDragView(null)
     setTarget(null)
+    setFolderTarget(null)
     return d
   }
 
   function finish(commit: boolean): void {
     const d = stop()
-    if (!commit || !d?.target) return
+    if (commit && d?.kind === 'folder' && d.folderTarget) {
+      useCharacters.getState().placeFolder(d.id, d.folderTarget.beforeId)
+      return
+    }
+    if (!commit || !d?.target || d.kind !== 'char') return
     const store = useCharacters.getState()
     const moving = store.characters.find((c) => c.id === d.id)
     const undo = store.placeCharacter(d.id, d.target.folderId, d.target.beforeId)
@@ -160,14 +216,15 @@ export function LibraryTree(props: LibraryTreeProps): ReactNode {
     }
   }
 
-  const handleProps = (c: Character) => ({
+  const handleProps = (kind: 'char' | 'folder', id: number) => ({
     onPointerDown: (e: ReactPointerEvent<HTMLButtonElement>) => {
       if (e.button !== 0 || drag.current) return
       e.preventDefault()
       e.currentTarget.setPointerCapture?.(e.pointerId)
       const scroller = e.currentTarget.closest<HTMLElement>('.overflow-y-auto')
       drag.current = {
-        id: c.id,
+        kind,
+        id,
         pointerId: e.pointerId,
         startY: e.clientY,
         startScroll: scroller?.scrollTop ?? 0,
@@ -175,6 +232,7 @@ export function LibraryTree(props: LibraryTreeProps): ReactNode {
         scroller,
         raf: 0,
         target: null,
+        folderTarget: null,
         hover: null
       }
       drag.current.raf = requestAnimationFrame(tick)
@@ -187,7 +245,8 @@ export function LibraryTree(props: LibraryTreeProps): ReactNode {
       const d = drag.current
       if (d && d.pointerId === e.pointerId) {
         d.y = e.clientY
-        d.target = targetAt(e.clientY, d.id)
+        if (d.kind === 'folder') d.folderTarget = folderTargetAt(e.clientY, d.id)
+        else d.target = targetAt(e.clientY, d.id)
         finish(true)
       }
     },
@@ -218,14 +277,14 @@ export function LibraryTree(props: LibraryTreeProps): ReactNode {
 
   const rows = (folderId: number | null): ReactNode => {
     const list = characters.filter((c) => c.folderId === folderId)
-    const visible = list.filter((c) => c.id !== dragView?.id)
+    const visible = list.filter((c) => c.id !== charDrag?.id)
     const last = visible[visible.length - 1]?.id
-    if (!list.length || (list.length === 1 && dragView?.id === list[0].id)) {
+    if (!list.length || (list.length === 1 && charDrag?.id === list[0].id)) {
       const on = !!target && !target.header && target.folderId === folderId && target.beforeId === null
       return (
         <>
           {list.map((c) => (
-            <CharacterRow key={c.id} c={c} {...props} handle={handleProps(c)} dy={dragView?.id === c.id ? dragView.dy : undefined} />
+            <CharacterRow key={c.id} c={c} {...props} handle={handleProps('char', c.id)} dy={charDrag?.id === c.id ? charDrag.dy : undefined} />
           ))}
           <li
             data-drop="empty"
@@ -254,8 +313,8 @@ export function LibraryTree(props: LibraryTreeProps): ReactNode {
           key={c.id}
           c={c}
           {...props}
-          handle={handleProps(c)}
-          dy={dragView?.id === c.id ? dragView.dy : undefined}
+          handle={handleProps('char', c.id)}
+          dy={charDrag?.id === c.id ? charDrag.dy : undefined}
           mark={mark}
         />
       )
@@ -270,6 +329,9 @@ export function LibraryTree(props: LibraryTreeProps): ReactNode {
           folder={f}
           count={characters.filter((c) => c.folderId === f.id).length}
           highlight={!!target?.header && target.folderId === f.id}
+          handle={handleProps('folder', f.id)}
+          dy={folderDrag?.id === f.id ? folderDrag.dy : undefined}
+          mark={!!folderTarget && folderTarget.beforeId === f.id}
         >
           {rows(f.id)}
         </FolderGroup>
@@ -279,6 +341,7 @@ export function LibraryTree(props: LibraryTreeProps): ReactNode {
           folder={null}
           count={characters.filter((c) => c.folderId === null).length}
           highlight={!!target?.header && target.folderId === null}
+          mark={!!folderTarget && folderTarget.beforeId === null}
         >
           {rows(null)}
         </FolderGroup>
@@ -289,17 +352,48 @@ export function LibraryTree(props: LibraryTreeProps): ReactNode {
   )
 }
 
-function FolderGroup(props: { folder: CharFolder | null; count: number; highlight: boolean; children: ReactNode }): ReactNode {
+function FolderGroup(props: {
+  folder: CharFolder | null
+  count: number
+  highlight: boolean
+  /** 폴더를 끄는 손잡이 (미분류는 없음 — 늘 맨 뒤) */
+  handle?: Record<string, unknown>
+  /** 끄는 중이면 원래 자리에서 옮겨 간 높이 */
+  dy?: number
+  /** 폴더를 끌 때 이 묶음 앞에 놓임 */
+  mark?: boolean
+  children: ReactNode
+}): ReactNode {
   const { folder } = props
   const [open, setOpen] = useSectionOpen(libraryFolderKey(folder?.id ?? null), true)
   const name = folder?.name ?? '미분류'
+  const dragging = props.dy !== undefined
   return (
-    <div>
+    <div
+      data-group={folder?.id ?? ''}
+      style={dragging ? { transform: `translateY(${props.dy}px)` } : undefined}
+      className={cx(
+        'relative rounded-lg',
+        dragging && 'z-20 bg-raised shadow-lg shadow-black/50',
+        props.mark && 'before:absolute before:-top-[5px] before:left-1 before:right-1 before:h-0.5 before:rounded before:bg-accent'
+      )}
+    >
       <div
         data-drop="header"
         data-folder={folder?.id ?? ''}
         className={cx('flex items-center rounded-lg', props.highlight && 'bg-accent/10 ring-2 ring-accent')}
       >
+        {props.handle && (
+          <button
+            type="button"
+            aria-label={`${name} 폴더 끌어서 옮기기`}
+            title="끌어서 폴더 순서 바꾸기"
+            className="flex h-10 w-10 shrink-0 cursor-grab touch-none items-center justify-center text-dim active:cursor-grabbing"
+            {...props.handle}
+          >
+            <GripVertical size={16} />
+          </button>
+        )}
         <button
           type="button"
           aria-expanded={open}
