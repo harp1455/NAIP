@@ -17,6 +17,7 @@ import {
   progressByValue,
   projectAxes,
   projectGuide,
+  rejectHeldQuestion,
   representativeOf,
   reviewQueue,
   useProjects,
@@ -102,14 +103,7 @@ export function MatrixView(props: { project: Project; onEdit: () => void; onExpo
   // 보류만 남아 "선별 필요"에 머문 조합 (보이는 것 중) — 한 번에 탈락 (묻고, 알림에서 되돌림)
   const held = heldOnlyCombos(p, shown)
   const rejectAllHeld = (): void => {
-    const limit = useSettings.getState().historyLimit
-    const lines = [
-      `보류만 남은 조합 ${held.keys.length}개의 보류 ${held.holds}장을 모두 탈락으로 바꿀까요?`,
-      '그림은 지우지 않고 표시만 바꿉니다. 바꾼 뒤 알림의 "되돌리기"로 되돌릴 수 있습니다.',
-      '이 조합들은 채택 목표를 못 채워 "재생성 필요"가 됩니다 ("부족한 것만" 생성에 들어감).',
-      ...(limit > 0 ? [`히스토리 보관 한도(${limit.toLocaleString('ko-KR')}장)가 켜져 있어, 탈락한 그림은 한도를 넘을 때 오래된 것부터 정리될 수 있습니다.`] : [])
-    ]
-    if (!window.confirm(lines.join('\n'))) return
+    if (!window.confirm(rejectHeldQuestion(held.keys.length, held.holds, useSettings.getState().historyLimit))) return
     const undos = useProjects.getState().rejectHeld(p.id, held.keys)
     toastMarkUndo(p.id, undos, `조합 ${undos.length}개의 보류 ${held.holds}장을 탈락으로 바꿨습니다`)
   }

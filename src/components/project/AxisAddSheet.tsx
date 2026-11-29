@@ -1,7 +1,8 @@
 /**
  * 축 추가 — 빠른 시작 세트(표정 기본 세트 등), 프로젝트 캐릭터의 라이브러리 변형 그룹, 빈 축. 세트는 같은 종류의 축이
  * 있으면 그 축에 빠진 값만 더하고(있던 값은 그대로), 없으면 새 축으로 만든다. 넣은 뒤에는 축 편집 시트가 열려 바로 고칠 수 있다.
- * 이미 그림이 있는데 세트가 새 축이 되면 지금까지의 그림이 값 하나의 조합으로 들어가니, 어느 값에 둘지 먼저 묻는다
+ * 이미 그림이 있는데 세트가 새 축이 되면 지금까지의 그림이 값 하나의 조합으로 들어가니, 어느 값에 둘지 먼저 묻는다.
+ * 변형 그룹이 있던 값의 그 캐릭터 태그를 바꾸게 되면 무엇이 바뀌는지 보여 주고 먼저 묻는다 (적어 둔 전용 태그를 말없이 덮어쓰지 않게)
  */
 import { useMemo, useState, type ReactNode } from 'react'
 import { Plus, Sparkles, UserRound } from 'lucide-react'
@@ -13,12 +14,15 @@ import {
   groupTemplate,
   keepValueFor,
   missingTemplateValues,
+  perCharacterToApply,
   perCharacterUpdates,
   templateCarry,
+  templateResultText,
   templateTarget,
   useProjects,
   type AxisKind,
   type AxisTemplate,
+  type PerCharacterMode,
   type Project
 } from '../../project'
 import { useCharacters } from '../../stores/characters'
@@ -30,26 +34,35 @@ const EMPTY_KINDS: AxisKind[] = ['expression', 'outfit', 'situation', 'location'
 
 /**
  * 세트를 넣고 넣은 축 id (취소했거나 더할 것이 없으면 null).
- * keepExisting: 지금까지의 그림을 세트 첫 값 대신 따로 만든 빈 값("기본 의상")에 둔다 (CarryChoice에서 고름)
+ * keepExisting: 지금까지의 그림을 세트 첫 값 대신 따로 만든 빈 값("기본 의상")에 둔다 (CarryChoice에서 고름).
+ * perCharacter: 변형 그룹이 있던 값의 그 캐릭터 태그를 어디까지 바꿀지 (PerCharacterChoice에서 고름 — 고르지 않았으면 그대로)
  */
-export function insertTemplate(p: Project, t: AxisTemplate, opts: { keepExisting?: boolean } = {}): string | null {
+export function insertTemplate(p: Project, t: AxisTemplate, opts: { keepExisting?: boolean; perCharacter?: PerCharacterMode } = {}): string | null {
   const target = templateTarget(p, t)
   const adds = missingTemplateValues(target, t)
-  const per = perCharacterUpdates(target, t).length
-  if (!adds.length && !per) {
-    toast(`"${target?.name ?? t.axisName}" 축에 ${t.title}의 값이 이미 모두 있습니다`)
+  const updates = perCharacterUpdates(target, t)
+  const mode = opts.perCharacter ?? 'none'
+  const applied = perCharacterToApply(updates, mode).length
+  if (!adds.length && !applied) {
+    toast(updates.length ? `"${target?.name ?? t.axisName}" 축은 그대로입니다` : `"${target?.name ?? t.axisName}" 축에 ${t.title}의 값이 이미 모두 있습니다`)
     return target?.id ?? null
   }
-  const next = applyAxisTemplate(p, t, opts).project
+  const full = { ...opts, perCharacter: mode }
+  const next = applyAxisTemplate(p, t, full).project
   if (!confirmKeyChange(p, next, `${t.title}을(를) 넣으면`, true)) return null
   // 빠른 시작 세트는 id로, 변형 그룹 세트는 그대로 넘긴다 (저장소가 같은 applyAxisTemplate로 넣는다)
-  const id = useProjects.getState().applyAxisTemplate(p.id, t.fromGroup ? t : t.id, opts)
-  const keep = opts.keepExisting ? ` · 지금까지의 그림은 "${keepValueFor(t).label}"에` : ''
-  const perText = per && t.fromGroup ? ` · 같은 이름 ${per}개는 ${t.fromGroup.characterName} 전용 프롬프트로` : ''
+  const id = useProjects.getState().applyAxisTemplate(p.id, t.fromGroup ? t : t.id, full)
   toast(
-    target
-      ? `"${target.name}" 축에 ${adds.length}개를 더했습니다 (있던 값은 그대로)${perText}${keep}`
-      : `${t.title} ${adds.length}개를 넣었습니다${keep || ' — 눌러서 고칠 수 있습니다'}`
+    templateResultText({
+      axisName: target?.name ?? t.axisName,
+      newAxis: !target,
+      title: t.title,
+      added: adds.length,
+      perApplied: applied,
+      perKept: updates.length - applied,
+      characterName: t.fromGroup?.characterName,
+      keepLabel: opts.keepExisting ? keepValueFor(t).label : undefined
+    })
   )
   return id
 }
@@ -62,11 +75,68 @@ function templateNote(p: Project, t: AxisTemplate): { text: string; full: boolea
   if (!target) return { text: `새 "${t.axisName}" 축으로 ${t.values.length}개`, full: false, carry: carryText }
   const n = missingTemplateValues(target, t).length
   const per = perCharacterUpdates(target, t).length
-  const perText = per && t.fromGroup ? `같은 이름 ${per}개는 ${t.fromGroup.characterName} 전용 프롬프트로` : ''
+  const perText = per && t.fromGroup ? `${t.fromGroup.characterName} 태그가 다른 있던 값 ${per}개는 바꿀지 묻습니다` : ''
   if (n) return { text: `"${target.name}" 축에 없는 ${n}개만 더함${perText ? ` · ${perText}` : ''}`, full: false, carry: carryText }
   return per
     ? { text: `"${target.name}" 축에 모두 있음 · ${perText}`, full: false, carry: null }
     : { text: `"${target.name}" 축에 이미 모두 있음`, full: true, carry: null }
+}
+
+/**
+ * 변형 그룹을 넣기 전 — 있던 값 중 이 캐릭터의 태그가 그룹과 다른 것을 보여 주고 어떻게 할지 묻는다.
+ * 전용 태그를 이미 적어 둔 값은 "덮어씀"으로 따로 표시하고, 그것만 두고 나머지를 바꾸는 길도 준다
+ */
+export function PerCharacterChoice(props: {
+  project: Project
+  template: AxisTemplate
+  onPick: (mode: PerCharacterMode) => void
+  onCancel: () => void
+}): ReactNode {
+  const t = props.template
+  const target = templateTarget(props.project, t)
+  const updates = perCharacterUpdates(target, t)
+  const adds = missingTemplateValues(target, t).length
+  const who = t.fromGroup?.characterName ?? '캐릭터'
+  const replaces = updates.filter((u) => u.replace).length
+  const fills = updates.length - replaces
+  return (
+    <section aria-label="있던 값의 태그" className="flex flex-col gap-2 rounded-lg border border-tag-meta/40 bg-tag-meta/10 p-3">
+      <p className="text-sm">
+        "{target?.name ?? t.axisName}" 축의 있던 값 {updates.length}개는 {who} 태그가 그룹과 다릅니다. 바꿀까요?
+      </p>
+      <ul className="flex flex-col gap-1.5" aria-label="바뀌는 값">
+        {updates.map((u) => (
+          <li key={u.valueId} className="rounded-md bg-field px-2.5 py-1.5 text-xs">
+            <span className="flex items-baseline gap-1.5">
+              <b className="font-semibold">{u.label}</b>
+              <span className={u.replace ? 'text-[11px] text-danger' : 'text-[11px] text-dim'}>
+                {u.replace ? `적어 둔 ${who} 전용 태그를 덮어씀` : `공용 태그 대신 ${who} 전용으로`}
+              </span>
+            </span>
+            <span className="block break-words font-mono text-[11px] text-dim line-through">{u.before || '(비어 있음)'}</span>
+            <span className="block break-words font-mono text-[11px]">{u.prompt}</span>
+          </li>
+        ))}
+      </ul>
+      <p className="text-[11px] text-dim">바꾸면 {who} 조합에만 그룹의 태그가 들어갑니다. 공용 태그와 다른 캐릭터는 그대로입니다.</p>
+      <Button variant="primary" onClick={() => props.onPick('all')}>
+        {who} 태그로 바꾸기 ({updates.length}개)
+      </Button>
+      {replaces > 0 && fills > 0 && (
+        <Button variant="default" className="h-auto min-h-11 py-1.5" onClick={() => props.onPick('fill')}>
+          적어 둔 전용 태그 {replaces}개는 두고 {fills}개만 바꾸기
+        </Button>
+      )}
+      {adds > 0 && (
+        <Button variant="default" className="h-auto min-h-11 py-1.5" onClick={() => props.onPick('none')}>
+          있던 값은 그대로 · 새 값 {adds}개만 더하기
+        </Button>
+      )}
+      <Button variant="ghost" onClick={props.onCancel}>
+        취소
+      </Button>
+    </section>
+  )
 }
 
 /**
@@ -132,21 +202,38 @@ export function AxisAddSheet(props: { project: Project; onAdded: (axisId: string
   const library = useCharacters((s) => s.characters)
   // 프로젝트 캐릭터의 라이브러리 변형 그룹 (의상·표정 …) — 축 값으로 바로 가져온다
   const groups = useMemo(() => groupSources(p, library).map(groupTemplate), [p, library])
-  /** 지금까지의 그림을 어디에 둘지 묻는 중인 세트 */
-  const [asking, setAsking] = useState<AxisTemplate | null>(null)
+  /**
+   * 넣기 전에 묻는 중인 세트 — per: 있던 값의 캐릭터 태그를 바꿀지, carry: 지금까지의 그림을 어디에 둘지 (per 다음).
+   * mode는 per에서 고른 것
+   */
+  const [asking, setAsking] = useState<{ t: AxisTemplate; step: 'per' | 'carry'; mode?: PerCharacterMode } | null>(null)
   const done = (id: string | null): void => {
     if (!id) return
     props.onClose()
     props.onAdded(id)
   }
+  const proceed = (t: AxisTemplate, mode?: PerCharacterMode): void => {
+    if (templateCarry(p, t)) setAsking({ t, step: 'carry', mode })
+    else done(insertTemplate(p, t, { perCharacter: mode }))
+  }
   const pick = (t: AxisTemplate): void => {
-    if (templateCarry(p, t)) setAsking(t)
-    else done(insertTemplate(p, t))
+    if (perCharacterUpdates(templateTarget(p, t), t).length) setAsking({ t, step: 'per' })
+    else proceed(t)
   }
   if (asking) {
+    const a = asking
     return (
-      <Sheet title={asking.title} onClose={props.onClose}>
-        <CarryChoice project={p} template={asking} onPick={(keepExisting) => done(insertTemplate(p, asking, { keepExisting }))} onCancel={() => setAsking(null)} />
+      <Sheet title={a.t.title} onClose={props.onClose}>
+        {a.step === 'per' ? (
+          <PerCharacterChoice project={p} template={a.t} onPick={(mode) => proceed(a.t, mode)} onCancel={() => setAsking(null)} />
+        ) : (
+          <CarryChoice
+            project={p}
+            template={a.t}
+            onPick={(keepExisting) => done(insertTemplate(p, a.t, { keepExisting, perCharacter: a.mode }))}
+            onCancel={() => setAsking(null)}
+          />
+        )}
       </Sheet>
     )
   }
@@ -181,7 +268,7 @@ export function AxisAddSheet(props: { project: Project; onAdded: (axisId: string
             </ul>
             <p className="mt-1.5 text-[11px] text-dim">
               라이브러리 캐릭터에 만들어 둔 그룹의 항목을 값(이름·파일 이름·태그)으로 가져옵니다. 축에 같은 이름의 값이 이미 있고 태그가 다르면 이
-              캐릭터 전용 태그로 넣습니다.
+              캐릭터 전용 태그로 바꿀지 먼저 묻습니다.
             </p>
           </section>
         )}

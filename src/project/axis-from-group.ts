@@ -9,7 +9,10 @@ import type { AxisTemplate, AxisTemplateValue } from './axis-templates'
 import { splitLabelSlug } from './model'
 import type { AxisKind, Project } from './types'
 
-/** 변형 그룹 종류 → 축 종류 (자세·행동은 동작, 액세서리·사용자 정의는 사용자 정의) */
+/**
+ * 변형 그룹 종류 → 축 종류 (자세·행동은 동작, 액세서리·사용자 정의는 사용자 정의).
+ * 종류와 상관없이 새 축의 태그는 캐릭터 프롬프트에 넣는다 (groupTemplate의 target — 라이브러리에서도 캐릭터 프롬프트에 붙는 항목이라)
+ */
 export const GROUP_AXIS_KIND: Record<VariationKind, AxisKind> = {
   outfit: 'outfit',
   expression: 'expression',
@@ -103,6 +106,8 @@ export function groupTemplate(src: GroupSource): AxisTemplate {
     title: `${src.characterName} · ${name}`,
     axisName: name,
     values: groupValues(src.group),
+    // 변형 그룹 항목은 라이브러리에서도 캐릭터 프롬프트에 붙는다 (사용자 정의 축의 기본 "메인 프롬프트"로 옮기지 않게)
+    target: 'character',
     // 의상·표정은 이름이 달라도 같은 종류의 축에 (빠른 시작 세트와 같이), 그 밖에는 같은 이름의 축에만
     fromGroup: { characterId: src.characterId, characterName: src.characterName, strictName: kind !== 'outfit' && kind !== 'expression' }
   }

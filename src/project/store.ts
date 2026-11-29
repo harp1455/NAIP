@@ -154,6 +154,17 @@ export function addedInThisRun(imageId: number): boolean {
   return addedThisRun.has(imageId)
 }
 
+/**
+ * 한꺼번에 탈락으로 바꾼 그림 (id → 이때까지 남김, ms). 알림의 "되돌리기"를 누를 틈 동안은 히스토리 보관 한도 정리에서
+ * 지우지 않는다 — 보관 한도가 켜져 있으면 다음 생성에서 바로 지워져 되돌려도 그림이 없게 된다. 기억만 (앱을 다시 열면 비어 있다)
+ */
+const undoKept = new Map<number, number>()
+/** 되돌리기를 위해 남겨 두는 시간 — 알림(되돌리기 단추가 있으면 6초)보다 넉넉히 */
+export const UNDO_KEEP_MS = 2 * 60_000
+function keepForUndo(undos: readonly cur.MarkUndo[], now = Date.now()): void {
+  for (const u of undos) for (const c of u.changes) if (c.to === 'rejected') undoKept.set(c.id, now + UNDO_KEEP_MS)
+}
+
 export const useProjects = create<ProjectsState>()(
   persist(
     (set, get) => {
@@ -203,6 +214,8 @@ export const useProjects = create<ProjectsState>()(
         addCharacter: (projectId, c) => {
           let id: string | null = null
           update(projectId, (p) => {
+            // 이미 프로젝트에 있는 라이브러리 캐릭터는 한 번 더 넣지 않는다 (화면도 고르지 못하게 막는다)
+            if (model.libraryOwner(p, c.libraryId)) return p
             const r = model.addCharacter(p, c)
             id = r.id
             return r.project
@@ -210,10 +223,16 @@ export const useProjects = create<ProjectsState>()(
           return id
         },
         patchCharacter: (projectId, charId, patch) =>
-          update(projectId, (p) => ({
-            ...p,
-            characters: p.characters.map((c) => (c.id === charId ? { ...c, ...patch } : c))
-          })),
+          update(projectId, (p) => {
+            // 다른 프로젝트 캐릭터가 가리키는 라이브러리 캐릭터로는 바꾸지 않는다 (나머지 고친 것은 그대로)
+            let x = patch
+            if (model.libraryOwner(p, x.libraryId, charId)) {
+              const { libraryId: _, ...rest } = x
+              x = rest
+              if (!Object.keys(x).length) return p
+            }
+            return { ...p, characters: p.characters.map((c) => (c.id === charId ? { ...c, ...x } : c)) }
+          }),
         removeCharacter: (projectId, charId) => update(projectId, (p) => model.removeCharacter(p, charId)),
         moveCharacter: (projectId, charId, dir) => update(projectId, (p) => model.moveCharacter(p, charId, dir)),
 
@@ -308,6 +327,7 @@ export const useProjects = create<ProjectsState>()(
             if (r.undo.changes.length) undo = r.undo
             return r.item
           })
+          if (undo) keepForUndo([undo])
           return undo
         },
         rejectHeld: (projectId, keys) => {
@@ -322,6 +342,7 @@ export const useProjects = create<ProjectsState>()(
               return { ...acc, items: { ...acc.items, [key]: r.item } }
             }, p)
           )
+          keepForUndo(undos)
           return undos
         },
         undoMarks: (projectId, undos) =>
@@ -415,10 +436,15 @@ export function activeProject(s: Pick<ProjectsState, 'projects' | 'activeId'> = 
 
 /**
  * 히스토리 보관 한도 정리(자동 삭제)에서 지우지 않을 그림 — 프로젝트에 든 그림 중 탈락이 아닌 것(미선별·채택·보류),
- * 내보낸 것, 대표 그림. 이것들은 사용자가 직접 지울 때만 지운다 (모르는 사이에 지우면 조합이 비어 다시 생성·과금하게 된다)
+ * 내보낸 것, 대표 그림. 이것들은 사용자가 직접 지울 때만 지운다 (모르는 사이에 지우면 조합이 비어 다시 생성·과금하게 된다).
+ * 방금 한꺼번에 탈락시킨 그림도 되돌릴 틈(UNDO_KEEP_MS) 동안은 남긴다
  */
-export function projectKeptImageIds(s: Pick<ProjectsState, 'projects'> = useProjects.getState()): Set<number> {
+export function projectKeptImageIds(s: Pick<ProjectsState, 'projects'> = useProjects.getState(), now = Date.now()): Set<number> {
   const ids = new Set<number>()
+  for (const [id, until] of undoKept) {
+    if (until > now) ids.add(id)
+    else undoKept.delete(id)
+  }
   for (const p of s.projects) {
     for (const it of Object.values(p.items)) {
       if (it.representative !== undefined) ids.add(it.representative)

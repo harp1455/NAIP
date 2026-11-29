@@ -14,6 +14,7 @@ import {
   overrideDraftOf,
   overrideFromDraft,
   keyedAxes,
+  libraryOwner,
   newId,
   orphanedByEdit,
   parseValueLines,
@@ -28,6 +29,7 @@ import {
 } from '../../project'
 import { useCharacters } from '../../stores/characters'
 import { useRefs } from '../../stores/refs'
+import { toast } from '../../stores/toast'
 import { ResolutionSelect } from '../ResolutionSelect'
 import { Button, Empty, IconButton, Row, Select, Sheet, TextArea, TextInput, Toggle } from '../ui'
 import { Chip, DraftArea, DraftInput, Field, patchLatest, useUnsavedGuard } from './common'
@@ -255,8 +257,23 @@ export function CharacterEditSheet(props: { project: Project; charId: string; on
           <Select
             label="라이브러리 캐릭터"
             value={c.libraryId ?? 0}
-            options={[{ value: 0, label: '없음 (프로젝트 전용)' }, ...library.map((x) => ({ value: x.id, label: x.name }))]}
-            onChange={(v) => patch({ libraryId: v === 0 ? null : v })}
+            options={[
+              { value: 0, label: '없음 (프로젝트 전용)' },
+              ...library.map((x) => {
+                const owner = libraryOwner(p, x.id, c.id)
+                return { value: x.id, label: owner ? `${x.name} — 이미 "${owner.name}"로 있음` : x.name }
+              })
+            ]}
+            onChange={(v) => {
+              // 다른 프로젝트 캐릭터가 이미 가리키는 라이브러리 캐릭터는 고르지 못한다 (조합이 두 벌 생겨 두 배로 생성된다)
+              const owner = libraryOwner(p, v === 0 ? null : v, c.id)
+              if (owner) {
+                const name = library.find((x) => x.id === v)?.name ?? ''
+                toast(`"${name}"은(는) 이미 "${owner.name}"로 넣었습니다 — 같은 조합이 두 벌 생겨 두 배로 생성됩니다`, true)
+                return
+              }
+              patch({ libraryId: v === 0 ? null : v })
+            }}
           />
         </Field>
         {c.libraryId !== null && (

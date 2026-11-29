@@ -9,6 +9,7 @@ import { useBackClose } from '../../lib/back'
 import { cx } from '../../lib/util'
 import {
   CURATION_LABEL,
+  adoptRejectRestCount,
   adoptedImages,
   buildJob,
   curationCounts,
@@ -16,6 +17,7 @@ import {
   expandMatrix,
   heldOnly,
   itemStatus,
+  rejectHeldQuestion,
   representativeOf,
   reviewState,
   useProjects,
@@ -30,6 +32,7 @@ import { characterWarnings } from '../../project/batches'
 import { enqueueCombo } from '../../project/run'
 import { useCharacters } from '../../stores/characters'
 import { imageUrl } from '../../stores/history'
+import { useSettings } from '../../stores/settings'
 import { checkerStyle, hasAlphaBackground } from '../../lib/alpha'
 import { toast } from '../../stores/toast'
 import { Button, IconButton, Row, Select, Sheet, Stepper, Toggle } from '../ui'
@@ -195,7 +198,11 @@ export function CurationSheet(props: {
             <Button
               variant="danger"
               className="h-10 px-3 text-xs"
-              onClick={() => toastMarkUndo(p.id, useProjects.getState().rejectHeld(p.id, [key]), `보류 ${counts.hold}장을 탈락으로 바꿨습니다`)}
+              onClick={() => {
+                // 행렬의 "보류 모두 탈락"과 같이 먼저 묻는다 (보관 한도가 켜져 있으면 그것도)
+                if (!window.confirm(rejectHeldQuestion(1, counts.hold, useSettings.getState().historyLimit))) return
+                toastMarkUndo(p.id, useProjects.getState().rejectHeld(p.id, [key]), `보류 ${counts.hold}장을 탈락으로 바꿨습니다`)
+              }}
             >
               보류 {counts.hold}장 모두 탈락
             </Button>
@@ -333,9 +340,10 @@ function ReviewView(props: {
   }
   const adopted = adoptedImages(item).filter((a) => a.id !== img.id)
   const counts = curationCounts(item)
-  // 한 번에 끝내기 — 이 그림을 채택하고 아직 고르지 않은 다른 그림(미선별·보류)을 모두 탈락으로 (채택이 목표를 넘지 않을 때만)
-  const rest = item.images.filter((i) => i.id !== img.id && (i.mark === 'unreviewed' || i.mark === 'hold')).length
-  const canFinish = rest > 0 && (img.mark === 'adopted' || adopted.length < Math.max(1, props.target))
+  // 한 번에 끝내기 — 이 그림을 채택하고 아직 고르지 않은 다른 그림(미선별·보류)을 모두 탈락으로.
+  // 하고 나면 채택 목표를 채울 때만 (목표에 못 미치는데 나머지를 다 탈락시키면 바로 "재생성 필요"가 된다)
+  const rest = adoptRejectRestCount(item, img.id, props.target)
+  const canFinish = rest > 0
   // 이 조합을 다 골랐다 — 목표만큼 채택했거나 미선별 그림이 없다 (보류가 남았으면 그렇다고 알린다 — 아직 고를 조합)
   const state = reviewState(item, props.target)
   const showNext = state !== 'open' && (!!props.next || props.sequential)

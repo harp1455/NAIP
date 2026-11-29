@@ -352,6 +352,36 @@ export function adoptRejectRest(item: AssetItem, id: number): { item: AssetItem;
   return applyChanges(item, changes)
 }
 
+/**
+ * "이 그림 채택 · 나머지 탈락"으로 탈락시킬 장수 — 쓸 수 없으면 0.
+ * 하고 나면 채택이 목표를 채울 때만 쓴다 (목표 2에 채택 0이면 한 장만 채택되고 나머지가 다 탈락해 바로 "재생성 필요"가 되니 감춘다).
+ * 이미 채택한 그림이 아니면 목표를 넘겨 채택하지도 않는다
+ */
+export function adoptRejectRestCount(item: AssetItem | undefined, id: number, target: number): number {
+  const img = item?.images.find((i) => i.id === id)
+  if (!item || !img) return 0
+  const goal = Math.max(1, target)
+  const others = item.images.filter((i) => i.id !== id && i.mark === 'adopted').length
+  const rest = item.images.filter((i) => i.id !== id && undecided(i.mark)).length
+  const fits = img.mark === 'adopted' ? others + 1 >= goal : others + 1 === goal
+  return rest > 0 && fits ? rest : 0
+}
+
+/**
+ * 보류를 한꺼번에 탈락으로 바꾸기 전에 물을 글 (조합 하나 · 여러 조합 공용).
+ * 히스토리 보관 한도가 켜져 있으면 탈락한 그림이 한도 정리로 지워질 수 있다고 알린다 (지워진 뒤에는 되돌릴 수 없다)
+ */
+export function rejectHeldQuestion(combos: number, holds: number, historyLimit: number): string {
+  return [
+    combos > 1 ? `보류만 남은 조합 ${combos}개의 보류 ${holds}장을 모두 탈락으로 바꿀까요?` : `보류 ${holds}장을 모두 탈락으로 바꿀까요?`,
+    '그림은 지우지 않고 표시만 바꿉니다. 바꾼 뒤 알림의 "되돌리기"로 되돌릴 수 있습니다.',
+    `${combos > 1 ? '이 조합들은' : '이 조합은'} 채택 목표를 못 채워 "재생성 필요"가 됩니다 ("부족한 것만" 생성에 들어감).`,
+    ...(historyLimit > 0
+      ? [`히스토리 보관 한도(${historyLimit.toLocaleString('ko-KR')}장)가 켜져 있어, 탈락한 그림은 한도를 넘을 때 오래된 것부터 정리될 수 있습니다.`]
+      : [])
+  ].join('\n')
+}
+
 /** 보류만 남은 조합의 보류 그림을 모두 탈락으로 (미선별이 남았으면 그대로 — 아직 고를 그림이 있다) */
 export function rejectHeld(item: AssetItem): { item: AssetItem; undo: MarkUndo } {
   if (!heldOnly(item)) return { item, undo: { key: item.key, changes: [] } }

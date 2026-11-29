@@ -1,7 +1,7 @@
 /**
  * 축 빠른 시작 세트 — 표정·의상처럼 자주 쓰는 값 묶음 (이름 · 파일 이름 · 프롬프트 조각).
  * 넣은 뒤에는 보통 값처럼 고칠 수 있다. 이미 있는 축에 넣을 때는 같은 이름·파일 이름의 값을 건너뛰고
- * 빠진 것만 더한다 — 있던 값을 바꾸거나 지우지 않는다.
+ * 빠진 것만 더한다 — 있던 값을 지우지 않는다 (변형 그룹 세트만 고른 만큼 그 캐릭터 전용 프롬프트를 적는다).
  */
 import { addAxis, addValue, keyedAxes, parseValueLines } from './model'
 import type { Axis, AxisKind, AxisValue, Project } from './types'
@@ -23,9 +23,11 @@ export interface AxisTemplate {
   values: AxisTemplateValue[]
   /**
    * 캐릭터 변형 그룹에서 만든 세트 (axis-from-group.ts) — 이미 있는 같은 이름의 값이 다른 프롬프트면 그 캐릭터 전용 프롬프트
-   * (perCharacter)로 넣는다. strictName이면 같은 종류여도 이름이 같은 축에만 넣는다 (아니면 새 축)
+   * (perCharacter)로 넣는다 (TemplateOptions.perCharacter). strictName이면 같은 종류여도 이름이 같은 축에만 넣는다 (아니면 새 축)
    */
   fromGroup?: { characterId: string; characterName: string; strictName: boolean }
+  /** 새 축으로 만들 때 태그를 넣을 곳 (없으면 축 종류의 기본 — 변형 그룹은 늘 캐릭터 프롬프트) */
+  target?: Axis['target']
 }
 
 export const AXIS_TEMPLATES: readonly AxisTemplate[] = [
@@ -96,22 +98,47 @@ function sameValue(axis: Axis, v: AxisTemplateValue): AxisValue | undefined {
   return axis.values.find((x) => names.includes(norm(x.label)) || (!!x.slug && names.includes(norm(x.slug))))
 }
 
+/** 이미 있는 값에서 이 캐릭터의 프롬프트가 바뀌는 것 하나 (변형 그룹 세트를 넣을 때) */
+export interface PerCharacterUpdate {
+  valueId: string
+  label: string
+  /** 그룹에서 가져온 프롬프트 */
+  prompt: string
+  /** 지금 이 캐릭터 조합에 들어가는 프롬프트 (전용 프롬프트가 없으면 공용) */
+  before: string
+  /** 이 캐릭터 전용 프롬프트가 이미 있다 — 바꾸면 사용자가 적어 둔 글을 덮어쓴다 */
+  replace: boolean
+}
+
 /**
- * 변형 그룹 세트를 넣을 때 이미 있는 값 중 이 캐릭터 전용 프롬프트를 새로 적을 것 (값 id → 프롬프트).
- * 값의 공용 프롬프트·이미 적힌 전용 프롬프트와 같으면 넣지 않는다
+ * 있던 값의 캐릭터 전용 프롬프트를 어디까지 바꿀지 — all: 모두, fill: 전용 프롬프트가 아직 없는 값만
+ * (적어 둔 전용 프롬프트는 그대로), none: 있던 값은 건드리지 않고 새 값만 더한다
  */
-export function perCharacterUpdates(axis: Axis | undefined, t: AxisTemplate): { valueId: string; prompt: string }[] {
+export type PerCharacterMode = 'all' | 'fill' | 'none'
+
+/**
+ * 변형 그룹 세트를 넣을 때 이미 있는 값 중 이 캐릭터의 프롬프트가 바뀌는 것.
+ * 지금 이 캐릭터 조합에 들어가는 프롬프트(전용 → 공용)와 같으면 넣지 않는다. 전용 프롬프트가 이미 있으면 replace
+ */
+export function perCharacterUpdates(axis: Axis | undefined, t: AxisTemplate): PerCharacterUpdate[] {
   const who = t.fromGroup?.characterId
   if (!axis || !who) return []
-  const out: { valueId: string; prompt: string }[] = []
+  const out: PerCharacterUpdate[] = []
   for (const v of t.values) {
     const prompt = v.prompt.trim()
     const x = sameValue(axis, v)
-    if (!x || !prompt) continue
-    const now = x.perCharacter?.[who] ?? x.prompt
-    if (now.trim() !== prompt && !out.some((o) => o.valueId === x.id)) out.push({ valueId: x.id, prompt })
+    if (!x || !prompt || out.some((o) => o.valueId === x.id)) continue
+    const own = x.perCharacter?.[who]
+    const replace = !!own?.trim()
+    const before = replace ? own! : x.prompt
+    if (before.trim() !== prompt) out.push({ valueId: x.id, label: x.label, prompt, before, replace })
   }
   return out
+}
+
+/** 고른 방법으로 실제 바꿀 것 */
+export function perCharacterToApply(updates: readonly PerCharacterUpdate[], mode: PerCharacterMode): PerCharacterUpdate[] {
+  return mode === 'all' ? [...updates] : mode === 'fill' ? updates.filter((u) => !u.replace) : []
 }
 
 /** 여러 줄 붙여넣기 칸에 넣을 글 ("웃음 (smile): smile, open mouth") — model.parseValueLines가 그대로 읽는다 */
@@ -151,6 +178,8 @@ export function keepValueFor(t: AxisTemplate): AxisTemplateValue {
 export interface TemplateOptions {
   axisId?: string
   newAxis?: boolean
+  /** 변형 그룹 세트: 있던 값의 이 캐릭터 프롬프트를 어디까지 바꿀지 (기본 fill — 적어 둔 전용 프롬프트는 덮어쓰지 않는다) */
+  perCharacter?: PerCharacterMode
   /**
    * 세트를 넣으면 지금까지의 그림이 첫 값의 조합으로 옮겨질 때(templateCarry) 세트 값보다 먼저 빈 값(keepValueFor)을
    * 만들어 그 그림을 거기에 둔다 — 교복 태그 없이 만든 그림이 "교복"으로 내보내지지 않게
@@ -161,7 +190,7 @@ export interface TemplateOptions {
 /**
  * 세트를 넣는다 — 대상 축(templateTarget)이 있으면 빠진 값만 그 축 끝에, 없으면 새 축을 만들어 전부.
  * 값을 더하는 것은 model.addValue와 같아서(첫 값이면 지금까지의 그림을 그 값의 조합으로 옮김) 키 변화도 같다.
- * 있던 값은 바꾸지 않는다
+ * 있던 값의 이름·공용 프롬프트는 바꾸지 않는다 (변형 그룹은 opts.perCharacter만큼 그 캐릭터 전용 프롬프트를 적는다)
  */
 export function applyAxisTemplate(
   project: Project,
@@ -172,7 +201,7 @@ export function applyAxisTemplate(
   let target = opts.newAxis ? undefined : templateTarget(p, t, opts.axisId)
   if (!target) {
     const r = addAxis(p, t.kind, t.axisName)
-    p = r.project
+    p = t.target ? { ...r.project, axes: r.project.axes.map((a) => (a.id === r.id ? { ...a, target: t.target! } : a)) } : r.project
     target = p.axes.find((a) => a.id === r.id)!
   }
   const added: string[] = []
@@ -183,8 +212,9 @@ export function applyAxisTemplate(
     p = r.project
     added.push(r.id)
   }
-  // 변형 그룹: 이미 있는 같은 값이 이 캐릭터에게는 다른 프롬프트면 그 캐릭터 전용으로 (공용 프롬프트는 그대로)
-  const per = perCharacterUpdates(target, t)
+  // 변형 그룹: 이미 있는 같은 값이 이 캐릭터에게는 다른 프롬프트면 그 캐릭터 전용으로 (공용 프롬프트는 그대로).
+  // 기본은 전용 프롬프트가 아직 없는 값만 — 적어 둔 전용 프롬프트는 all일 때만 바꾼다 (화면은 먼저 묻는다)
+  const per = perCharacterToApply(perCharacterUpdates(target, t), opts.perCharacter ?? 'fill')
   const who = t.fromGroup?.characterId
   if (per.length && who) {
     const axisId = target.id
@@ -230,4 +260,35 @@ export function templateCarry(
   const axis = r.project.axes.find((a) => a.id === r.axisId)
   const label = axis?.values.find((v) => v.id === r.added[0])?.label ?? ''
   return { images, adopted, label }
+}
+
+/** 세트를 넣은 결과 (알림 글) */
+export interface TemplateResult {
+  /** 넣은 축 이름 */
+  axisName: string
+  /** 새 축을 만들었다 */
+  newAxis: boolean
+  title: string
+  /** 더한 세트 값 수 (따로 만든 빈 값은 빼고) */
+  added: number
+  /** 바꾼 캐릭터 전용 프롬프트 수 */
+  perApplied: number
+  /** 태그가 달랐지만 그대로 둔 있던 값 수 */
+  perKept: number
+  characterName?: string
+  /** 지금까지의 그림을 둔 빈 값 이름 (keepExisting) */
+  keepLabel?: string
+}
+
+/** 세트를 넣은 뒤 알림 — 더한 값 · 바꾼 전용 프롬프트 · 그대로 둔 값 ("0개를 더했습니다"라고 하지 않는다) */
+export function templateResultText(r: TemplateResult): string {
+  const keep = r.keepLabel ? `지금까지의 그림은 "${r.keepLabel}"에` : ''
+  if (r.newAxis) return `${r.title} ${r.added}개를 넣었습니다${keep ? ` · ${keep}` : ' — 눌러서 고칠 수 있습니다'}`
+  const who = r.characterName ?? '캐릭터'
+  const parts: string[] = []
+  if (r.added) parts.push(`"${r.axisName}" 축에 ${r.added}개를 더했습니다${!r.perApplied && !r.perKept ? ' (있던 값은 그대로)' : ''}`)
+  if (r.perApplied) parts.push(`${r.added ? '' : `"${r.axisName}" 축에 `}${who} 전용 태그 ${r.perApplied}개를 넣었습니다`)
+  if (r.perKept) parts.push(`있던 값 ${r.perKept}개는 그대로`)
+  if (keep) parts.push(keep)
+  return parts.length ? parts.join(' · ') : `"${r.axisName}" 축은 그대로입니다`
 }
