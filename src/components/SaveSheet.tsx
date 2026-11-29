@@ -57,10 +57,13 @@ export function SaveSheet(): ReactNode {
     const need = ids.slice(0, ROWS).filter((id) => !known.has(id))
     if (!need.length) return
     let live = true
-    void db.getMetas(need).then((metas) => {
-      if (!live) return
-      setKnown((k) => new Map([...k, ...metas.map((m) => [m.id, m] as const)]))
-    })
+    db.getMetas(need)
+      .then((metas) => {
+        if (!live) return
+        setKnown((k) => new Map([...k, ...metas.map((m) => [m.id, m] as const)]))
+      })
+      // 목록만 비어 보인다 (저장할 때 다시 읽는다)
+      .catch((e: unknown) => console.warn('저장할 그림 정보를 읽지 못했습니다', e))
     return () => {
       live = false
     }
@@ -108,19 +111,27 @@ export function SaveSheet(): ReactNode {
       plan.current = { key: planKey, plan: startPlan(opts, useSettings.getState().nameCounters, todo.length) }
     }
     const before = done.current.size
+    const namePlan = plan.current.plan
     setProgress(0)
-    const failure = await saveImages(todo, opts, plan.current.plan, done.current, {
-      load: async (part) => {
-        const have = part.map((id) => known.get(id)).filter((m): m is HistoryMeta => !!m)
-        const rest = part.filter((id) => !known.has(id))
-        return rest.length ? [...have, ...(await db.getMetas(rest))] : have
-      },
-      onSaved: () => setProgress(done.current.size - before),
-      onGone: (id) => gone.current.add(id),
-      onMissing: (id) => missing.current.add(id)
-    })
-    setProgress(null)
-    setTick((t) => t + 1)
+    let failure: Error | null
+    try {
+      failure = await saveImages(todo, opts, namePlan, done.current, {
+        load: async (part) => {
+          const have = part.map((id) => known.get(id)).filter((m): m is HistoryMeta => !!m)
+          const rest = part.filter((id) => !known.has(id))
+          return rest.length ? [...have, ...(await db.getMetas(rest))] : have
+        },
+        onSaved: () => setProgress(done.current.size - before),
+        onGone: (id) => gone.current.add(id),
+        onMissing: (id) => missing.current.add(id)
+      })
+    } catch (e) {
+      // 예상 못 한 오류도 실패로 보여 준다 — 시트가 "저장 중"으로 멈춰 닫히지 않게
+      failure = e instanceof Error ? e : new Error(String(e))
+    } finally {
+      setProgress(null)
+      setTick((t) => t + 1)
+    }
     const left = ids.filter((id) => !skip(id)).length
     if (failure && left) {
       setError(`${done.current.size}장 저장, ${left}장 남음 — ${failure.message} · 다시 누르면 남은 ${left}장만 저장합니다`)

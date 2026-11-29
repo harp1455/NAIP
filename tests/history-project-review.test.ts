@@ -300,9 +300,12 @@ describe('history limit pruning with two adds at once', () => {
     s.history.oldestIds = async (n, keep) => {
       if (first) {
         first = false
-        // 생성한 프로젝트 그림의 정리 조회가 도는 사이 디렉터 도구 결과가 따로 저장된다
-        director = useHistory.getState().add(meta(Date.now() + 5000), png())
-        await director
+        // 생성한 프로젝트 그림의 정리 조회가 도는 사이 디렉터 도구 결과가 따로 저장된다.
+        // 그 결과의 정리는 이 정리가 끝난 뒤 차례로 돈다 (정리는 하나씩) — 끝까지 기다리면 멈추므로 저장되고 조금 더까지만 기다린다
+        const directorId = Date.now() + 5000
+        director = useHistory.getState().add(meta(directorId), png())
+        await vi.waitFor(async () => expect(await s.history.get(directorId)).not.toBeNull())
+        await Promise.race([director, new Promise((r) => setTimeout(r, 200))])
       }
       return orig(n, keep)
     }

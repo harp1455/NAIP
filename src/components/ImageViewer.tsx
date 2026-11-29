@@ -27,7 +27,7 @@ import { fileNameFor } from '../lib/native'
 import { quickSaveOrOpen, useQuickSaveReady } from '../lib/save'
 import { copyImage, copyTextWithToast, describeImage, shareHistoryImages } from '../lib/share'
 import { cx } from '../lib/util'
-import { imageUrl, useHistory } from '../stores/history'
+import { imageUrl, toggleFavNoted, useHistory } from '../stores/history'
 import { useDirector } from '../stores/director'
 import { useGeneration } from '../stores/generation'
 import { useImporter } from '../stores/importer'
@@ -105,7 +105,7 @@ function InfoBlock(props: { label: string; text: string; what: string; copyText?
 
 export function ImageViewer(props: { onUseSource: () => void }): ReactNode {
   const history = useHistory()
-  const { viewing, view, remove, toggleFav } = history
+  const { viewing, view, remove } = history
   // 연 곳의 목록 안에서 넘겨 본다 — 결과 탭에서 열었으면 최근 목록(필터 무관), 히스토리 탭에서 열었으면 거른 목록
   const fromRecent = history.viewFrom === 'recent'
   const items = fromRecent ? history.recent : history.items
@@ -144,7 +144,8 @@ export function ImageViewer(props: { onUseSource: () => void }): ReactNode {
 
   useEffect(() => {
     if (!note) return
-    const t = setTimeout(() => setNote(null), 2200)
+    // 긴 알림(보관 한도 안내 등)은 읽을 틈을 더 준다
+    const t = setTimeout(() => setNote(null), note.length > 30 ? 4000 : 2200)
     return () => clearTimeout(t)
   }, [note])
 
@@ -174,11 +175,13 @@ export function ImageViewer(props: { onUseSource: () => void }): ReactNode {
           type="button"
           title="시드 복사"
           onClick={() => void copyTextWithToast(String(meta.seed), '시드를')}
-          className="flex h-10 min-w-0 flex-1 items-center rounded-md px-1 text-left font-mono text-xs text-dim active:bg-white/10 active:text-fg"
+          className="flex h-10 min-w-0 flex-1 items-center gap-1 rounded-md px-1 text-left font-mono text-xs text-dim active:bg-white/10 active:text-fg"
         >
-          <span className="truncate">
-            {meta.width}×{meta.height} · seed {meta.seed}
+          {/* 좁으면 크기가 먼저 줄어든다 — 복사하는 시드는 늘 끝까지 보이게 */}
+          <span className="min-w-0 truncate">
+            {meta.width}×{meta.height} ·
           </span>
+          <span className="shrink-0">seed {meta.seed}</span>
         </button>
         {meta.saved && (
           <span className="flex h-6 shrink-0 items-center gap-1 rounded-full bg-ok px-2 text-[11px] font-semibold text-black">
@@ -310,7 +313,7 @@ export function ImageViewer(props: { onUseSource: () => void }): ReactNode {
 
       <footer className="safe-bottom shrink-0 border-t border-line bg-panel">
         <div className="scroll-thin flex overflow-x-auto">
-          <Action label="즐겨찾기" pressed={!!meta.fav} onClick={() => void toggleFav(meta.id)}>
+          <Action label="즐겨찾기" pressed={!!meta.fav} onClick={() => void toggleFavNoted(meta.id, setNote)}>
             <Star size={19} className={meta.fav ? 'fill-accent text-accent' : ''} />
           </Action>
           {/* 지난 저장 설정으로 바로 저장 (처음·이미 저장한 장은 저장 시트). 꾹 누르면 늘 저장 시트 */}
