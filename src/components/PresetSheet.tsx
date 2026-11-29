@@ -8,11 +8,21 @@ import {
   presetSwitchMode,
   usePrompt,
   usePromptUndo,
+  undoChangesCast,
   type PresetSwitchChoice,
+  type PresetSwitchMode,
   type PromptPreset
 } from '../stores/prompt'
 import { announcePresetSwitch, PresetSwitchDialog, undoPromptWithToast } from './PresetSwitchDialog'
 import { Button, Empty, IconButton, Select, Sheet } from './ui'
+
+/** 설정마다 무엇을 하고, 알림의 "되돌리기"가 무엇을 돌려 놓는지 (프리셋 자체는 되돌리지 않는다) */
+const SWITCH_HINT: Record<PresetSwitchMode, string> = {
+  ask: '옮길 때마다 저장할지 물어봅니다',
+  saveNew: '고친 내용을 새 프리셋에 남기고 옮깁니다. 알림의 "되돌리기"로 화면을 옮기기 전으로 돌립니다. 지금 프리셋을 다시 누르면 물어봅니다',
+  saveActive:
+    '고친 내용을 지금 프리셋에 덮어쓰고 옮깁니다. 알림의 "되돌리기"는 화면만 돌리고, 덮어쓴 프리셋은 돌리지 않습니다. 지금 프리셋을 다시 누르면 물어봅니다'
+}
 
 export function PresetSheet(props: { onClose: () => void }): ReactNode {
   const p = usePrompt()
@@ -20,10 +30,13 @@ export function PresetSheet(props: { onClose: () => void }): ReactNode {
   const [asking, setAsking] = useState<PromptPreset | null>(null)
   const unsaved = hasUnsavedPrompt(p)
   // 잡아 둔 이전 프롬프트가 어느 프리셋에도 없는 내용일 때만 줄을 보인다 (저장한 것이면 그 프리셋을 고르면 된다)
+  // 설정 불러오기가 바꾼 출연 슬롯도 어디에도 저장돼 있지 않다
+  const undoCast = undoChangesCast(undo)
   const undoWorth =
     !!undo &&
     (hasUnsavedPrompt({ ...undo, presets: p.presets }) ||
-      (!!undo.additional?.trim() && undo.additional !== p.additional))
+      (!!undo.additional?.trim() && undo.additional !== p.additional) ||
+      undoCast)
 
   const switchTo = (target: PromptPreset, choice: PresetSwitchChoice): void => {
     const r = usePrompt.getState().switchPreset(target.id, choice)
@@ -34,7 +47,8 @@ export function PresetSheet(props: { onClose: () => void }): ReactNode {
   const pick = (target: PromptPreset): void => {
     const s = usePrompt.getState()
     if (!hasUnsavedPrompt(s)) return switchTo(target, 'discard')
-    const auto = autoSwitchChoice(s)
+    // 고친 지금 프리셋을 다시 누르면 자동 저장으로 정해 두었어도 묻는다 (autoSwitchChoice)
+    const auto = autoSwitchChoice(s, new Date(), target.id)
     if (auto) return switchTo(target, auto)
     setAsking(target)
   }
@@ -71,7 +85,7 @@ export function PresetSheet(props: { onClose: () => void }): ReactNode {
           >
             <Undo2 size={17} className="shrink-0 text-accent" />
             <span className="min-w-0 flex-1">
-              <span className="block text-sm">바뀌기 전 프롬프트로 되돌리기</span>
+              <span className="block text-sm">{undoCast ? '바뀌기 전 프롬프트·출연 슬롯으로 되돌리기' : '바뀌기 전 프롬프트로 되돌리기'}</span>
               <span className="block truncate font-mono text-xs text-dim">{undo.base || '(빈 프롬프트)'}</span>
             </span>
           </button>
@@ -134,7 +148,7 @@ export function PresetSheet(props: { onClose: () => void }): ReactNode {
         </ul>
         <div className="mt-3 rounded-lg border border-line bg-field p-3">
           <div className="text-sm">프리셋을 옮길 때 저장하지 않은 내용</div>
-          <div className="mt-0.5 text-xs text-dim">자동으로 저장해도 알림의 "되돌리기"로 옮기기 전으로 돌아갈 수 있습니다</div>
+          <div className="mt-0.5 text-xs text-dim">{SWITCH_HINT[presetSwitchMode(p.presetSwitch)]}</div>
           <Select
             className="mt-2"
             label="프리셋을 옮길 때 저장하지 않은 내용"

@@ -206,7 +206,7 @@ export default function App(): ReactNode {
         {(wide || shown === 'prompt') && (
           <aside
             className={cx(
-              'flex min-h-0 flex-col bg-panel',
+              'flex min-h-0 min-w-0 flex-col bg-panel',
               wide ? 'w-[400px] shrink-0 border-r border-line' : 'flex-1'
             )}
           >

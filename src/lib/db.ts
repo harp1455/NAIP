@@ -14,6 +14,12 @@ export interface SettingsSnapshot {
   chars: { name: string; prompt: string; negative: string; center?: { x: number; y: number } }[]
   /** 출연 슬롯·변형 뽑기 원본(슬롯 설정 + 캐릭터 원문, 조각 치환 전) — "재추첨 생성"이 다시 뽑는 데 쓴다 */
   cast?: CastSnapshot
+  /**
+   * 씬 생성이면 그 씬의 이름·프롬프트 원문(조각 치환 전) — 메인 프롬프트·네거티브 뒤에 붙여 보냈다 — 과,
+   * 메인 해상도(params)와 다른 크기로 보냈으면 그 크기. "설정 적용"이 메인 설정과 따로 고르게 한다.
+   * 이 칸이 생기기 전의 기록에는 없다 (출연 슬롯을 쓴 장은 cast.scene에 남아 있다)
+   */
+  scene?: { name: string; prompt: string; negative: string; size?: { width: number; height: number } }
 }
 
 export type ImageKind = 't2i' | 'i2i' | 'inpaint' | 'director' | 'upscale'

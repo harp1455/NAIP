@@ -245,6 +245,32 @@ function isAbort(e: unknown): boolean {
   return e instanceof DOMException && e.name === 'AbortError'
 }
 
+/**
+ * 히스토리에 남길 설정 스냅샷 — 씬이면 씬 프롬프트 원문과, 메인 해상도와 다른 크기로 보냈으면 그 크기(씬 해상도)를 scene에 따로 남긴다.
+ * params는 메인 설정 그대로 둔다 ("설정 적용"이 메인만·씬까지 고르게).
+ * 다시 생성은 원본 스냅샷을 물려받으므로 씬 원문이 비어 있으면(보낸 문장에 이미 들어 있다) 원본 것을 그대로 둔다
+ */
+export function recordedSnap(
+  snap: SettingsSnapshot,
+  request: Pick<GenerationRequest, 'width' | 'height'>,
+  scene?: { name: string; prompt: string; negative: string }
+): SettingsSnapshot {
+  if (!scene) return snap
+  const text = scene.prompt.trim() !== '' || scene.negative.trim() !== ''
+  const main = snap.params as { width?: unknown; height?: unknown }
+  const sized = request.width !== main.width || request.height !== main.height
+  if (!text && (snap.scene || !sized)) return snap
+  return {
+    ...snap,
+    scene: {
+      name: scene.name,
+      prompt: scene.prompt,
+      negative: scene.negative,
+      ...(sized ? { size: { width: request.width, height: request.height } } : {})
+    }
+  }
+}
+
 /** 뽑기 결과 → payload용 캐릭터 프롬프트 (text로 조각 치환, 위치는 이 모델이 받는 형태로) */
 export function resolvedPrompts(
   res: CastResolution,
@@ -953,7 +979,8 @@ export const useGeneration = create<GenerationState>()((set, get) => {
                 mime: image.type,
                 // 이번 장에 뽑힌 캐릭터(조각 치환 전)로 기록해야 "설정 적용"이 같은 출연을 되살린다.
                 // 슬롯 설정·캐릭터 원문(씬이면 씬 프롬프트 원문)도 남겨 "재추첨 생성"이 같은 조건으로 다시 뽑게 한다
-                snap:
+                // 해상도는 실제로 보낸 것(씬 해상도 등)으로, 씬 프롬프트 원문도 남겨 "설정 적용"이 그 장대로 되살린다
+                snap: recordedSnap(
                   castRes && castPlan
                     ? {
                         ...snap,
@@ -969,6 +996,9 @@ export const useGeneration = create<GenerationState>()((set, get) => {
                         }
                       }
                     : snap,
+                  request,
+                  item.scene
+                ),
                 sent: {
                   prompt: request.prompt,
                   negative: request.negativePrompt,

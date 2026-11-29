@@ -314,7 +314,7 @@ export function ImageViewer(props: { onUseSource: () => void }): ReactNode {
               const origin = meta.sceneName ?? `seed ${meta.seed}`
               if (meta.snap) {
                 view(null)
-                return useImporter.getState().open(fromSnapshot(meta.snap, meta.seed), origin)
+                return useImporter.getState().open(fromSnapshot(meta.snap, meta.seed, meta), origin)
               }
               void withBlob(async (blob) => {
                 const m = await readImageSettings(blob)

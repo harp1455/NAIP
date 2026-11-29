@@ -92,7 +92,7 @@ export function SourceSheet(props: { onClose: () => void }): ReactNode {
               <button
                 type="button"
                 className="self-center text-xs text-accent underline"
-                onClick={() => useImporter.getState().open(fromSnapshot(origin.snap!, origin.seed), `seed ${origin.seed}`)}
+                onClick={() => useImporter.getState().open(fromSnapshot(origin.snap!, origin.seed, origin), `seed ${origin.seed}`)}
               >
                 원본 그림의 프롬프트·설정·시드 골라서 불러오기
               </button>
