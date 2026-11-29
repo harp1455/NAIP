@@ -28,13 +28,25 @@ export class MissingOriginalError extends Error {
   }
 }
 
+/**
+ * 휴대폰의 파일 그대로 복사(NaipStoragePlugin.saveFileToGallery)는 원본 파일이 없으면 갤러리에 아무것도 만들지 않고
+ * "save failed: 원본 파일이 없습니다"로 거절한다 — 다른 실패(저장 공간 등)와 달리 다시 해도 안 되니 건너뛸 수 있게 알아본다
+ */
+export function isMissingOriginalRejection(e: unknown): boolean {
+  return e instanceof Error && e.message.includes('원본 파일이 없습니다')
+}
+
 /** 한 장을 저장하고 Pictures/NAIP 아래 경로를 돌려준다 */
 async function saveOne(m: HistoryMeta, name: string, opts: SaveOptions): Promise<string> {
   let ext: string
   if (isNative && !opts.strip) {
     // 메타데이터를 남길 때는 원본 파일을 그대로 복사한다 (웹뷰로 읽어 오지 않는다)
     ext = m.mime === 'image/webp' ? 'webp' : 'png'
-    await saveStoredToGallery(m.id, m.mime, `${name}.${ext}`, opts.folder || undefined)
+    try {
+      await saveStoredToGallery(m.id, m.mime, `${name}.${ext}`, opts.folder || undefined)
+    } catch (e) {
+      throw isMissingOriginalRejection(e) ? new MissingOriginalError() : e
+    }
   } else {
     const original = await db.getBlob(m.id, m.mime)
     if (!original) throw new MissingOriginalError()

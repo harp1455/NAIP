@@ -40,11 +40,12 @@ vi.mock('../src/lib/native', async (importOriginal) => {
 import type { HistoryMeta } from '../src/lib/db'
 import * as db from '../src/lib/db'
 import { quickSave, quickSaveOptions, quickSaveOrOpen, saveImages, type SaveOptions } from '../src/lib/save'
+import { ignoreReleaseClick } from '../src/lib/clickGuard'
 import { assignName, cleanNameCounters, isDefaultName, startPlan } from '../src/lib/saveNames'
 import { setStorageForTests, type Storage } from '../src/storage'
 import { memoryFileStore } from '../src/storage/files'
 import { createSqlJsDriver } from '../src/storage/sqljs'
-import { RECENT_MAX, useHistory } from '../src/stores/history'
+import { allFavorite, RECENT_MAX, useHistory } from '../src/stores/history'
 import { useSaver } from '../src/stores/saver'
 import { useSettings } from '../src/stores/settings'
 import { useToast } from '../src/stores/toast'
@@ -202,6 +203,32 @@ describe('selection and favourites', () => {
     expect((await s.history.get(11))!.fav).toBeUndefined()
     // 다른 필드는 그대로
     expect((await s.history.get(11))!.unsaved).toBe(1)
+  })
+
+  it('knows a "select all" past the loaded page is all favourites, so the star button can remove them', async () => {
+    await fresh(250, (i) => (i % 2 ? { fav: 1 } : {}))
+    const h = useHistory.getState
+    await h().setFilter({ fav: true })
+    const selected = new Set(await h().matchingIds())
+    expect(selected.size).toBe(125)
+    expect(h().items.length).toBeLessThan(selected.size)
+    // 페이지 밖 장의 즐겨찾기 여부를 모르면 "넣기"로 둔다
+    expect(allFavorite(selected, h().items, null)).toBe(false)
+    const favIds = new Set(await h().favoriteIds())
+    expect(favIds.size).toBe(125)
+    expect(allFavorite(selected, h().items, favIds)).toBe(true)
+    // 즐겨찾기가 아닌 장이 하나라도 (읽어 둔 페이지 밖에) 섞이면 "넣기"
+    expect(allFavorite(new Set([...selected, 2]), h().items, favIds)).toBe(false)
+    // 모두 빼고 되돌리기
+    const changed = await h().setFav([...selected], false)
+    expect(changed).toHaveLength(125)
+    expect(await h().favoriteIds()).toEqual([])
+    expect(allFavorite(selected, h().items, new Set(await h().favoriteIds()))).toBe(false)
+    await h().setFav(changed, true)
+    expect(await h().favoriteIds()).toHaveLength(125)
+    // 읽어 둔 장은 화면의 표시를 따른다 (DB 목록을 아직 다시 읽지 않았어도)
+    expect(allFavorite(new Set([h().items[0].id]), h().items, new Set())).toBe(true)
+    expect(allFavorite(new Set(), h().items, favIds)).toBe(false)
   })
 
   it('toggles a favourite from the stored record, keeping marks the on-screen copy lacks', async () => {
@@ -406,5 +433,60 @@ describe('saving to the gallery', () => {
     await expect(quickSave(m, quickSaveOptions()!)).rejects.toThrow('원본 파일이 없는 그림입니다')
     expect(gallery.names).toEqual([])
     expect(useSettings.getState().nameCounters).toEqual({})
+  })
+})
+
+describe('save sheet opened by a long press', () => {
+  /** 손가락·마우스로 누른 click은 detail 1, 키보드로 누른 click은 detail 0 */
+  const click = (detail: number): Event => {
+    const e = new Event('click', { cancelable: true, bubbles: true })
+    Object.defineProperty(e, 'detail', { value: detail })
+    return e
+  }
+  /** window 대신 — 붙인 듣개를 (capture까지 맞춰) 그대로 부르고 떼어 낸다 */
+  function fakeWindow(): EventTarget & { count: () => number } {
+    const on = new Map<string, Set<EventListener>>()
+    const key = (type: string, capture: unknown): string => `${type}:${capture === true || (capture as { capture?: boolean })?.capture === true}`
+    return {
+      addEventListener: (type: string, fn: EventListener, capture?: unknown) => {
+        const k = key(type, capture)
+        on.set(k, (on.get(k) ?? new Set()).add(fn))
+      },
+      removeEventListener: (type: string, fn: EventListener, capture?: unknown) => void on.get(key(type, capture))?.delete(fn),
+      dispatchEvent: (e: Event) => {
+        for (const fn of on.get(key(e.type, true)) ?? []) fn(e)
+        return !e.defaultPrevented
+      },
+      count: () => [...on.values()].reduce((n, set) => n + set.size, 0)
+    } as EventTarget & { count: () => number }
+  }
+
+  it('ignores the click of the finger that opened it, and takes the next tap', () => {
+    const win = fakeWindow()
+    const dispose = ignoreReleaseClick(win)
+    // 꾹 누르는 동안 열렸다 → 손을 떼는 click은 버린다
+    const release = click(1)
+    win.dispatchEvent(release)
+    expect(release.defaultPrevented).toBe(true)
+    // 키보드로 누른 것은 그대로
+    const key = click(0)
+    win.dispatchEvent(key)
+    expect(key.defaultPrevented).toBe(false)
+    // 새로 누르면 받는다
+    win.dispatchEvent(new Event('pointerdown'))
+    const tap = click(1)
+    win.dispatchEvent(tap)
+    expect(tap.defaultPrevented).toBe(false)
+    dispose()
+    expect(win.count()).toBe(0)
+  })
+
+  it('stops guarding once the sheet closes', () => {
+    const win = fakeWindow()
+    ignoreReleaseClick(win)()
+    expect(win.count()).toBe(0)
+    const later = click(1)
+    win.dispatchEvent(later)
+    expect(later.defaultPrevented).toBe(false)
   })
 })

@@ -78,6 +78,8 @@ interface HistoryState {
   setFilter: (filter: HistoryFilter) => Promise<void>
   /** 지금 필터(없으면 전체)에 맞는 id 전부 (최신순) — 읽어 둔 페이지 밖의 것도 */
   matchingIds: () => Promise<number[]>
+  /** 즐겨찾기인 id 전부 — 읽어 둔 페이지 밖까지 고른 선택이 모두 즐겨찾기인지 볼 때 쓴다 (id만 읽는다) */
+  favoriteIds: () => Promise<number[]>
   toggleFav: (id: number) => Promise<void>
   /** 여러 장을 즐겨찾기에 넣거나 뺀다. 실제로 바뀐 장의 id를 돌려준다 (되돌리기용) */
   setFav: (ids: number[], on: boolean) => Promise<number[]>
@@ -146,6 +148,7 @@ export const useHistory = create<HistoryState>()((set, get) => ({
     set({ filter, items, matchCount: count, hasMore: items.length === PAGE, ...(total !== null ? { total } : {}) })
   },
   matchingIds: async () => (await getStorage()).history.ids(filterToQuery(get().filter)),
+  favoriteIds: async () => (await getStorage()).history.ids({ fav: true }),
   // 화면의 사본이 아니라 DB의 것을 고친다 — 사본에는 없는 표시(프로젝트 분류 등)를 지우지 않게,
   // 목록 밖(필터·페이지 밖)의 그림도 기록되게
   toggleFav: (id) =>
@@ -344,6 +347,21 @@ export const useHistory = create<HistoryState>()((set, get) => ({
     }
   }
 }))
+
+/**
+ * 고른 장이 모두 즐겨찾기인지 (여러 장 별 단추가 "빼기"인지 "넣기"인지).
+ * 읽어 둔 장은 화면의 것으로, 읽어 두지 않은 장(모두 선택으로 페이지 밖까지 고른 것)은 favIds로 본다 — favIds를 아직 모르면 false
+ */
+export function allFavorite(selected: ReadonlySet<number>, loaded: readonly HistoryMeta[], favIds: ReadonlySet<number> | null): boolean {
+  if (!selected.size) return false
+  const shown = new Map<number, boolean>()
+  for (const m of loaded) if (selected.has(m.id)) shown.set(m.id, !!m.fav)
+  for (const id of selected) {
+    const fav = shown.get(id) ?? favIds?.has(id)
+    if (!fav) return false
+  }
+  return true
+}
 
 /** 방금 받은 원본의 object URL (최근 40장) — 파일을 다시 읽지 않고 바로 띄운다 */
 const primed = new Map<number, string>()

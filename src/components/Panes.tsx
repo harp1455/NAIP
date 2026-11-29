@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Check, CheckSquare, Copy, Download, Search, Share2, Star, Trash2, X } from 'lucide-react'
 import * as db from '../lib/db'
 import type { HistoryMeta } from '../lib/db'
@@ -12,7 +12,7 @@ import { useScrollReset, useVirtualGrid } from '../lib/virtual'
 import { useGeneration } from '../stores/generation'
 import { useScenes } from '../stores/scenes'
 import { useSaver } from '../stores/saver'
-import { imageUrl, useHistory } from '../stores/history'
+import { allFavorite, imageUrl, useHistory } from '../stores/history'
 import { toast } from '../stores/toast'
 import { Button, Empty, IconButton } from './ui'
 
@@ -296,7 +296,8 @@ function oldestFirst(ids: Iterable<number>): number[] {
 }
 
 export function HistoryPane(): ReactNode {
-  const { items, total, hasMore, loadMore, view, remove, filter, setFilter, matchCount, matchingIds, setFav } = useHistory()
+  const { items, total, hasMore, loadMore, view, remove, filter, setFilter, matchCount, matchingIds, favoriteIds, setFav } =
+    useHistory()
   const searching = !!filter && 'search' in filter
   const [query, setQuery] = useState(searching ? (filter as { search: string }).search : '')
   const [searchOpen, setSearchOpen] = useState(searching)
@@ -321,6 +322,16 @@ export function HistoryPane(): ReactNode {
   const [busy, setBusy] = useState(false)
   /** 선택 중 마지막으로 누른 칸 — 꾹 누르면 여기서부터 그 칸까지 고른다 */
   const anchor = useRef<number | null>(null)
+  /** 즐겨찾기인 id (읽어 둔 페이지 밖까지 골랐을 때만 읽는다) */
+  const [favIds, setFavIds] = useState<Set<number> | null>(null)
+  /** 여러 장 즐겨찾기의 결과 (되돌리기) — 선택 줄 바로 아래에 잠깐 */
+  const [notice, setNotice] = useState<{ text: string; undo?: () => void; seq: number } | null>(null)
+  const showNotice = (n: { text: string; undo?: () => void }): void => setNotice((o) => ({ ...n, seq: (o?.seq ?? 0) + 1 }))
+  useEffect(() => {
+    if (!notice) return
+    const t = setTimeout(() => setNotice(null), notice.undo ? 6000 : 2500)
+    return () => clearTimeout(t)
+  }, [notice])
   // 보이는 줄만 그린다 (수만 장이어도 칸 수십 개). 끝 근처까지 내려오면 다음 페이지를 읽는다
   const grid = useVirtualGrid(items.length, { min: 104, gap: 6 })
   useScrollReset(grid.ref, filter)
@@ -335,6 +346,7 @@ export function HistoryPane(): ReactNode {
   const onHold = useCallback((meta: HistoryMeta) => holdRef.current(meta), [])
   const startSelecting = (): void => {
     anchor.current = null
+    setFavIds(null)
     setSelected(new Set())
   }
   const toggle = (id: number): void => {
@@ -390,26 +402,50 @@ export function HistoryPane(): ReactNode {
       setBusy(false)
     }
   }
-  // 고른 것이 (읽어 둔 것으로 보아) 모두 즐겨찾기면 별 단추는 "빼기", 아니면 "넣기"
-  const chosen = selected ? items.filter((m) => selected.has(m.id)) : []
-  const unfav = !!selected?.size && chosen.length === selected.size && chosen.every((m) => m.fav)
-  const favSelected = async (): Promise<void> => {
-    if (!selected?.size) return
-    const on = !unfav
+  // 고른 것이 모두 즐겨찾기면 별 단추는 "빼기", 아니면 "넣기". 모두 선택으로 읽어 둔 페이지 밖까지 골랐으면
+  // 그 장들의 즐겨찾기 여부는 DB에서 id만 읽어 본다 (즐겨찾기만 보는 중에 모두 선택해도 뺄 수 있게)
+  const beyondLoaded = useMemo(() => {
+    if (!selected?.size) return false
+    let shown = 0
+    for (const m of items) if (selected.has(m.id)) shown++
+    return shown < selected.size
+  }, [selected, items])
+  useEffect(() => {
+    if (!beyondLoaded || favIds) return
+    let live = true
+    void favoriteIds()
+      .then((ids) => live && setFavIds(new Set(ids)))
+      .catch((e: unknown) => {
+        // 못 읽으면 넣기로 둔다 (단추가 계속 막혀 있지 않게)
+        console.warn('즐겨찾기 목록을 읽지 못했습니다', e)
+        if (live) setFavIds(new Set())
+      })
+    return () => {
+      live = false
+    }
+  }, [beyondLoaded, favIds, favoriteIds])
+  const unfav = useMemo(() => !!selected && allFavorite(selected, items, favIds), [selected, items, favIds])
+  const favUnknown = beyondLoaded && !favIds
+  /** 즐겨찾기를 바꾸고 결과를 선택 줄 아래에 알린다 (알림이 선택 단추들을 가리지 않게 토스트 대신) */
+  const applyFav = async (ids: number[], on: boolean, undoable: boolean): Promise<void> => {
     setBusy(true)
     try {
-      const changed = await setFav([...selected], on)
-      if (!changed.length) toast(on ? '이미 모두 즐겨찾기입니다' : '즐겨찾기인 그림이 없습니다')
+      const changed = await setFav(ids, on)
+      setFavIds(null) // 바뀐 것을 다시 읽는다
+      if (!changed.length) showNotice({ text: on ? '이미 모두 즐겨찾기입니다' : '즐겨찾기인 그림이 없습니다' })
       else
-        toast(`${changed.length}장을 즐겨찾기${on ? '에 넣었습니다' : '에서 뺐습니다'}`, false, {
-          label: '되돌리기',
-          run: () => void useHistory.getState().setFav(changed, !on)
+        showNotice({
+          text: `${changed.length}장을 즐겨찾기${on ? '에 넣었습니다' : '에서 뺐습니다'}`,
+          undo: undoable ? () => void applyFav(changed, !on, false) : undefined
         })
     } catch (e) {
       toast(`즐겨찾기를 바꾸지 못했습니다: ${(e as Error).message}`, true)
     } finally {
       setBusy(false)
     }
+  }
+  const favSelected = (): void => {
+    if (selected?.size) void applyFav([...selected], !unfav, true)
   }
 
   return (
@@ -424,8 +460,8 @@ export function HistoryPane(): ReactNode {
             <IconButton
               label={unfav ? '선택한 이미지 즐겨찾기 빼기' : '선택한 이미지 즐겨찾기'}
               active={unfav}
-              disabled={!selected.size || busy}
-              onClick={() => void favSelected()}
+              disabled={!selected.size || busy || favUnknown}
+              onClick={favSelected}
             >
               <Star size={18} className={unfav ? 'fill-accent' : ''} />
             </IconButton>
@@ -518,10 +554,33 @@ export function HistoryPane(): ReactNode {
           </>
         )}
       </div>
-      {selected && (
-        <p className="shrink-0 border-b border-line px-3 py-1.5 text-[11px] text-dim">
-          칸을 꾹 누르면 마지막으로 누른 칸부터 거기까지 한꺼번에 고릅니다
-        </p>
+      {notice ? (
+        <div
+          key={notice.seq}
+          role="status"
+          className="sheet-in flex min-h-9 shrink-0 items-center gap-1 border-b border-line bg-raised pl-3 pr-1 text-xs"
+        >
+          <span className="min-w-0 flex-1">{notice.text}</span>
+          {notice.undo && (
+            <button
+              type="button"
+              className="h-9 shrink-0 rounded-lg px-3 font-semibold text-accent active:bg-black/20"
+              onClick={() => {
+                const undo = notice.undo
+                setNotice(null)
+                undo?.()
+              }}
+            >
+              되돌리기
+            </button>
+          )}
+        </div>
+      ) : (
+        selected && (
+          <p className="flex min-h-9 shrink-0 items-center border-b border-line px-3 text-[11px] text-dim">
+            칸을 꾹 누르면 마지막으로 누른 칸부터 거기까지 한꺼번에 고릅니다
+          </p>
+        )
       )}
       {searchOpen && !selected && (
         <div className="flex shrink-0 items-center gap-1.5 border-b border-line px-3 py-2">

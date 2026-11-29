@@ -1,10 +1,11 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { Check, FolderPlus } from 'lucide-react'
 import * as db from '../lib/db'
 import type { HistoryMeta } from '../lib/db'
+import { ignoreReleaseClick } from '../lib/clickGuard'
 import { cleanFileName } from '../lib/native'
 import { saveImages, type SaveOptions } from '../lib/save'
-import { assignName, clonePlan, startPlan, type NamePlan } from '../lib/saveNames'
+import { assignName, clonePlan, defaultName, startPlan, type NamePlan } from '../lib/saveNames'
 import { cx } from '../lib/util'
 import { useSaver } from '../stores/saver'
 import { useSettings } from '../stores/settings'
@@ -37,6 +38,20 @@ export function SaveSheet(): ReactNode {
   const [, setTick] = useState(0)
   // 저장을 시작할 때 정한 이름 — 다시 누를 때도 그대로 쓴다 (설정을 바꾸면 남은 장의 이름을 새로 정한다)
   const plan = useRef<{ key: string; plan: NamePlan } | null>(null)
+
+  // 꾹 눌러 열었을 때 손을 떼는 click이 아래쪽 "N장 저장"을 누르지 않게 (새로 누른 것만 받는다)
+  useLayoutEffect(() => ignoreReleaseClick(window), [])
+
+  // 하나씩 지정으로 열리면(지난번에 그렇게 저장했으면) 칸을 비워 두지 않고 쓸 이름(날짜·시드 기본 이름)을 채워 둔다
+  useEffect(() => {
+    if (mode !== 'manual') return
+    const fill: Record<number, string> = {}
+    for (const id of ids.slice(0, ROWS)) {
+      const m = known.get(id)
+      if (m && names[id] === undefined) fill[id] = defaultName(m)
+    }
+    if (Object.keys(fill).length) setNames((n) => ({ ...fill, ...n }))
+  }, [mode, known]) // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     const need = ids.slice(0, ROWS).filter((id) => !known.has(id))
@@ -116,7 +131,8 @@ export function SaveSheet(): ReactNode {
       gone.current.size && `히스토리에서 지워진 ${gone.current.size}장`
     ].filter(Boolean)
     if (failure) toast(failure.message, true)
-    else if (unsaved.length) toast(`${done.current.size}장 저장 — ${unsaved.join(', ')}은 저장하지 못했습니다`, true)
+    else if (unsaved.length)
+      toast(`${done.current.size ? `${done.current.size}장 저장 — ` : ''}${unsaved.join(', ')}은 저장하지 못했습니다`, true)
     else if (count > 1) toast(`${done.current.size}장을 저장했습니다`)
     else if (done.current.size) toast(`저장했습니다: ${[...done.current.values()][0]}`)
     onDone?.()
@@ -242,6 +258,7 @@ export function SaveSheet(): ReactNode {
                   <TextInput
                     label={`seed ${m.seed} 파일 이름`}
                     value={names[id] ?? ''}
+                    placeholder={defaultName(m)}
                     onChange={(v) => setNames({ ...names, [id]: v })}
                     className="font-mono !text-[13px]"
                   />
