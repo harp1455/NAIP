@@ -133,7 +133,7 @@ export function PromptPanel(props: { open: (s: SheetName) => void }): ReactNode 
               aria-label="보낼 문장 보기"
               title="보낼 문장 보기"
               onClick={() => setSendOpen(true)}
-              className="flex h-8 items-center gap-1 rounded-md px-1.5 text-dim active:bg-raised"
+              className="relative flex h-8 items-center gap-1 rounded-md px-1.5 text-dim active:bg-raised before:absolute before:inset-x-0 before:-inset-y-1 before:content-['']"
             >
               <ScanText size={14} />
               보낼 문장
@@ -142,7 +142,9 @@ export function PromptPanel(props: { open: (s: SheetName) => void }): ReactNode 
           </>
         }
       >
-        <div className="flex flex-col gap-1 pl-0.5">
+        {/* 머리 줄 단추(보낼 문장·최근)는 보이는 높이 32px 그대로, 누르는 곳은 40px (::before) — 넓힌 곳이 옆 칸을 덮지 않게
+            보낼 문장 아래(pt-1)와 칸 사이(gap-2)에 4px씩 더 둔다 */}
+        <div className="flex flex-col gap-2 pl-0.5 pt-1">
           <Section title="고정" persistKey="prompt.base">
             <TextArea
               label="고정 프롬프트"

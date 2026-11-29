@@ -229,7 +229,7 @@ describe('toastFloor', () => {
 const toastBox = (over: Partial<ToastBox> = {}): ToastBox => ({
   width: 264,
   height: 44,
-  action: { left: 184, top: 4, width: 76, height: 36 },
+  action: { left: 184, top: 2, width: 76, height: 40 },
   gap: 8,
   margin: 16,
   insetTop: 0,
@@ -437,7 +437,7 @@ function orderingList(): { body: Box; toast: Box } {
 }
 
 describe('toastAlign — keep 되돌리기 off other buttons', () => {
-  const sorted = (skip: Box | null): ToastBox => toastBox({ width: 246, action: { left: 166, top: 4, width: 76, height: 36 }, skip })
+  const sorted = (skip: Box | null): ToastBox => toastBox({ width: 246, action: { left: 166, top: 2, width: 76, height: 40 }, skip })
 
   it('library ordering at 360px: centred, 되돌리기 would sit on a row ↑ — the toast moves to the left', () => {
     const { body, toast } = orderingList()
@@ -594,7 +594,7 @@ describe('placeToast — typing: the next field and toolbar near the keyboard (C
     const { body, base } = typingWithHeader()
     const { doc, win } = world(body, { h: 544, active: base })
     const box = toastBox()
-    // 늘 자리: 화면 끝(536) — 되돌리기(247~323, 488~524)가 가변 칸의 붙여넣기(227~297, 474~506) 위
+    // 늘 자리: 화면 끝(536) — 되돌리기(247~323, 486~526)가 가변 칸의 붙여넣기(227~297, 474~506) 위
     expect(placeFloor(doc, win, box)).toBe(536)
     const place = placeToast(doc, win, box)
     expect(place).toEqual({ floor: 8 + 44 + 8, align: 'center', top: true })
@@ -654,7 +654,7 @@ describe('placeToast — typing: the next field and toolbar near the keyboard (C
     // 글을 치지 않는 화면 (라이브러리 순서 바꾸기): 늘 자리 그대로 — 옆으로만 비킨다
     const { body: list, toast } = orderingList()
     const w2 = world(list, { w: 360, h: 740 })
-    const box = toastBox({ width: 246, action: { left: 166, top: 4, width: 76, height: 36 }, skip: toast })
+    const box = toastBox({ width: 246, action: { left: 166, top: 2, width: 76, height: 40 }, skip: toast })
     expect(typingTopFloor(w2.doc, w2.win, box)).toBeNull()
     expect(placeToast(w2.doc, w2.win, box)).toEqual({ floor: 676, align: 'start', top: false })
   })
