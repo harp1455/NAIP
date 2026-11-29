@@ -60,6 +60,9 @@ import { useRefs, vibeKey, type CharRef, type Vibe } from './refs'
 import { toast } from './toast'
 import { useSettings } from './settings'
 import { useSource } from './source'
+// 실패한 장 다시 생성 (src/stores/retry.ts) · 최근 가변 프롬프트 (src/stores/recentPrompts.ts)
+import { failedItemsOf, useRetry, type FailedItem } from './retry'
+import { rememberGeneratedAdditional } from './recentPrompts'
 // ── Phase 5: 에셋 프로젝트 장의 진행을 프로젝트 조합에 알린다 (src/project/queue.ts)
 import {
   projectItemFailed,
@@ -124,8 +127,11 @@ interface GenerationState {
    * withUncertain이면 "확인 필요"(보냈는데 결과를 모르는) 장도 다시 보낸다 — 사용자가 고른 경우에만
    */
   resume: (entries: ResumeEntry[], withUncertain: boolean) => Promise<void>
-  /** ── Phase 5: 미리 만든 배치(에셋 프로젝트)를 넣는다 — 생성 중이면 대기열 뒤에, 아니면 바로 돌린다 */
-  enqueueBatches: (batches: Batch[]) => Promise<void>
+  /**
+   * ── Phase 5: 미리 만든 배치(에셋 프로젝트)를 넣는다 — 생성 중이면 대기열 뒤에, 아니면 바로 돌린다.
+   * 받았으면 true (바로 돌렸으면 다 돈 뒤에), 토큰이 없거나 공간 경고에서 취소해 넣지 않았으면 false
+   */
+  enqueueBatches: (batches: Batch[]) => Promise<boolean>
   /**
    * ── Phase 5: 이 프로젝트의 장이 든 배치를 대기열에서 빼고, 지금 도는 배치가 그것이면 그 배치만 멈춘다
    * (다른 배치는 이어서 돈다). 지난 실행에서 남아 이어서 할지 아직 고르지 않은 그 프로젝트의 배치도 버린다.
@@ -754,6 +760,10 @@ export const useGeneration = create<GenerationState>()((set, get) => {
     const { base, fixedSeed, source, plan } = batch // ── Phase 5: snap은 장마다 정한다 (아래 루프)
     const count = plan.length
     const generated = new Set<number>()
+    /** 실패한 장 (계획 위치 → 그때의 시드·뽑기 상태) — 끝난 뒤 "실패 N장 다시 생성"에 남긴다 */
+    const failedAt = new Map<number, Omit<FailedItem, 'item' | 'sent'>>()
+    /** 지금 뽑는 장과 그 장을 뽑기 전 상태 — 오류로 멈추면 보내지 못한 첫 장이 어디서 뽑을지 (retry.ts) */
+    let drawing: { pos: number; draw: DrawSnapshot | null } | null = null
     set({ phase: 'preparing', total: count, done: 0, failed: 0, error: null, startedAt: Date.now(), currentLabel: batch.label })
     if (settings.background) job.update(`${batch.label} · 준비 중`, 0, count)
     const timing = { count: 0, gaps: 0, waitMs: 0, downloadMs: 0, processMs: 0, gapMs: 0, sentBytes: 0, receivedBytes: 0 }
@@ -843,6 +853,7 @@ export const useGeneration = create<GenerationState>()((set, get) => {
         let reqId = ''
         // 이 장을 뽑기 전 뽑기 상태 — "보냄"과 함께 남겨, 앱이 죽어도 이어서 생성이 같은 자리에서 이어 뽑는다
         const drawBefore = batch.verbatim ? null : drawSnapshot(drawStates, sequence)
+        drawing = { pos: i, draw: drawBefore }
         const seed =
           fixedSeed === null || !Number.isFinite(fixedSeed)
             ? randomSeed()
@@ -912,6 +923,7 @@ export const useGeneration = create<GenerationState>()((set, get) => {
             if (e instanceof StreamInterruptedError) {
               // 생성이 시작된 뒤 끊겼다 — 서버가 이미 그렸을(과금했을) 수 있어 같은 장을 다시 요청하지 않는다
               queueStore.failed(batch.id, key, reqId)
+              failedAt.set(i, { seed, draw: drawBefore, interrupted: true })
               set((s) => ({
                 failed: s.failed + 1,
                 error: `${e.message} — 이미 과금됐을 수 있어 이 장은 다시 요청하지 않았습니다`
@@ -938,6 +950,7 @@ export const useGeneration = create<GenerationState>()((set, get) => {
             }
             set((s) => ({ failed: s.failed + 1, error: (e as Error).message }))
             queueStore.failed(batch.id, key, reqId)
+            failedAt.set(i, { seed, draw: drawBefore, status })
             projectItemFailed(item) // ── Phase 5
             // 영구 오류(토큰·Anlas 부족·잘못된 요청)는 남은 장과 대기열도 같은 이유로 실패하므로 모두 멈춘다
             if (!transient) {
@@ -954,6 +967,7 @@ export const useGeneration = create<GenerationState>()((set, get) => {
         if (result) {
           const { image, payload } = result
           generated.add(i)
+          if (!item.project) rememberGeneratedAdditional(snap.additional)
           // 그림이 나왔다 — 이 장이 쓴 "배치에 한 번" 순차를 다음 배치는 다음 차례부터 (그림이 하나도 안 나온 배치는 넘기지 않는다)
           if (sequence && castRes) useCharacters.getState().commitCursors(castRes.advance, sequence.epoch)
           if (item.scene?.reserved) claim(item.scene.id, -1)
@@ -1067,6 +1081,14 @@ export const useGeneration = create<GenerationState>()((set, get) => {
       clearPreview()
       // 못 뽑은 씬 장(중지·실패)은 예약으로 돌려준다
       release(plan.filter((_, i) => !generated.has(i)))
+      // 실패한 장(오류로 멈췄으면 보내지 못한 장도)을 "다시 생성"할 수 있게 남긴다 — 중지한 뒤의 장은 넣지 않는다.
+      // 보내지 못한 첫 장은 멈춘 그 장을 뽑기 전(끝내지 못했다) 또는 지금(다음 장을 뽑을) 상태에서 이어 뽑는다
+      const stoppedAt = drawing && !generated.has(drawing.pos) && !failedAt.has(drawing.pos) ? drawing : null
+      const unsentDraw =
+        outcome !== 'fatal'
+          ? undefined
+          : (stoppedAt ?? { pos: (drawing?.pos ?? -1) + 1, draw: batch.verbatim ? null : drawSnapshot(drawStates, sequence) })
+      useRetry.getState().note({ batch, items: failedItemsOf(plan, generated, failedAt, outcome === 'fatal', unsentDraw) })
       if (timing.count > 0 && loopStarted) {
         const n = timing.count
         set({
@@ -1097,6 +1119,8 @@ export const useGeneration = create<GenerationState>()((set, get) => {
     let batches = 0
     let last: BatchOutcome = 'done'
     skipCurrent = false
+    // 지난 실행의 "실패 N장 다시 생성"은 새 실행이 시작되면 닫는다 (다시 생성 자체도 새 실행이다)
+    useRetry.getState().reset()
     for (let batch: Batch | undefined = first; batch; batch = pendingBatches.shift()) {
       syncQueue()
       controller = new AbortController()
@@ -1126,6 +1150,8 @@ export const useGeneration = create<GenerationState>()((set, get) => {
     for (const rest of pendingBatches.splice(0)) {
       release(rest.plan)
       void queueStore.drop(rest.id)
+      // 오류로 멈춰 돌지 못한 배치도 "못 만든 N장 다시 생성"에 남긴다 (나뉜 다시 생성 배치도 여기서 이어진다)
+      if (last === 'fatal') useRetry.getState().note({ batch: rest, items: failedItemsOf(rest.plan, new Set(), new Map(), true) })
     }
     syncQueue()
     const error = get().error
@@ -1194,12 +1220,12 @@ export const useGeneration = create<GenerationState>()((set, get) => {
     },
     // ── Phase 5: 미리 만든 배치 — buildBatch 대신 받은 배치를 그대로 runQueue/대기열에 (간격·중지·대기열 취소는 같다)
     enqueueBatches: async (batches) => {
-      if (!batches.length) return
+      if (!batches.length) return false
       const token = useSettings.getState().token
       if (!token) {
         for (const b of batches) release(b.plan)
         set({ error: 'API 토큰을 먼저 설정해 주세요 (설정 탭)' })
-        return
+        return false
       }
       // 배치는 id로 찾고(취소·대기열 저장) 지운다 — 대기·실행 중인 배치와 겹치면 새 id를 준다 (아직 저장 전이라 바꿔도 된다)
       const taken = new Set([...pendingBatches.map((b) => b.id), ...(current ? [current.id] : [])])
@@ -1228,10 +1254,11 @@ export const useGeneration = create<GenerationState>()((set, get) => {
       }
       if (get().running || preparingFresh) {
         if (!declined) toast(`대기열에 추가했습니다 — 배치 ${batches.length}개 · ${images}장`)
-        return
+        return !declined
       }
       const first = pendingBatches.shift()
       if (first) await runQueue(first, token)
+      return !declined
     },
     start: async (opts) => {
       const token = useSettings.getState().token

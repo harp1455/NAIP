@@ -207,9 +207,13 @@ export function RunStrip(): ReactNode {
       {g.running && (
         <div className="flex items-center gap-2">
           <div className="min-w-0 flex-1">
-            <div className="truncate text-xs">
-              {g.currentLabel} · {Math.min(settled + 1, g.total)}/{g.total}
-              {queued ? ` · 대기 ${queued}장` : ''}
+            {/* 진행 수는 앞에 따로 — 배치 이름이 길어도 잘리지 않는다 (이름만 줄임표) */}
+            <div className="flex min-w-0 items-baseline gap-1.5 text-xs">
+              <span className="shrink-0 font-mono font-semibold tabular-nums">
+                {Math.min(settled + 1, g.total)}/{g.total}
+              </span>
+              <span className="min-w-0 truncate">{g.currentLabel}</span>
+              {queued ? <span className="shrink-0 text-dim">대기 {queued}장</span> : null}
             </div>
             <div className="mt-1 h-1 overflow-hidden rounded-full bg-raised">
               <div className="h-full bg-accent transition-[width]" style={{ width: `${g.total ? (settled / g.total) * 100 : 0}%` }} />
