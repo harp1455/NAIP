@@ -440,10 +440,20 @@ export function mergePromptParts(parts: { base: string; additional: string; deta
     .join(', ')
 }
 
-/** 칸 끝에 태그를 덧붙인다 (조각 삽입) — 마지막 줄이 주석이면 새 줄에 (주석 줄에 붙으면 함께 지워진다) */
+/**
+ * 칸 끝에 태그를 덧붙인다 (조각 삽입). 끝 줄들이 주석(#)이면 그 앞의 마지막 내용 줄 끝에 ", 태그"로 넣는다 —
+ * 주석 줄에 붙이면 함께 지워지고, 주석 뒤 새 줄에 두면 주석을 뺀 뒤 쉼표 없이 앞 태그와 이어져 한 덩어리로 읽힌다.
+ * 내용 줄이 없으면(주석뿐) 새 줄에
+ */
 export function appendTagToField(text: string, tag: string): string {
   const cur = text.trim().replace(/,\s*$/, '')
   if (!cur) return tag
-  const last = cur.slice(cur.lastIndexOf('\n') + 1)
-  return last.trimStart().startsWith('#') ? `${cur}\n${tag}` : `${cur}, ${tag}`
+  const lines = cur.split('\n')
+  const isNote = (line: string): boolean => !line.trim() || line.trimStart().startsWith('#')
+  let last = lines.length - 1
+  while (last >= 0 && isNote(lines[last])) last--
+  if (last === lines.length - 1) return `${cur}, ${tag}`
+  if (last < 0) return `${cur}\n${tag}`
+  lines[last] = `${lines[last].replace(/[\s,]+$/, '')}, ${tag}`
+  return lines.join('\n')
 }
