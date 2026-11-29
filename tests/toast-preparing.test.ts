@@ -88,7 +88,7 @@ const idle = async (): Promise<void> => {
 }
 
 const long = Array.from({ length: 600 }, (_, i) => `tag${i}`).join(', ')
-const CANCELLED = '내용이 바뀌어 생성을 취소했습니다'
+const CANCELLED = '생성을 취소했습니다 — 생성하려면 다시 눌러 주세요'
 
 beforeEach(async () => {
   calls.length = 0
@@ -189,7 +189,8 @@ describe('a toast action while 생성 is still checking (확인 중…, before t
       await run
       expect(useTokenWarn.getState().pending).toBeNull()
       expect(calls).toHaveLength(0)
-      expect(useToast.getState().text).toBe(CANCELLED)
+      // 물음 창이 열려 있으면 그 창을 닫았다는 알림 하나만 (생성 쪽 알림은 겹쳐 띄우지 않는다)
+      expect(useToast.getState().text).toBe('토큰 한도 물음을 닫았습니다 — 생성하려면 다시 눌러 주세요')
     } finally {
       unhost()
     }

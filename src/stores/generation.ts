@@ -592,7 +592,7 @@ onToastAction(() => {
     check.cancelled = true
     if (!check.asking) note = true
   }
-  return note ? '내용이 바뀌어 생성을 취소했습니다' : null
+  return note ? '생성을 취소했습니다 — 생성하려면 다시 눌러 주세요' : null
 })
 
 /** 시간 안에 끝나지 않거나 실패하면 null */
