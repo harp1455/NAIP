@@ -29,7 +29,7 @@ import { copyImage, copyTextWithToast, describeImage, shareHistoryImages } from 
 import { cx } from '../lib/util'
 import { imageUrl, toggleFavNoted, useHistory } from '../stores/history'
 import { useDirector } from '../stores/director'
-import { useGeneration } from '../stores/generation'
+import { regenerateBusyNote, useGeneration } from '../stores/generation'
 import { useImporter } from '../stores/importer'
 import { useRefs, type RefType } from '../stores/refs'
 import { Sheet } from './ui'
@@ -384,7 +384,8 @@ export function ImageViewer(props: { onUseSource: () => void }): ReactNode {
             <Action
               label="다시 생성"
               onClick={() => {
-                if (useGeneration.getState().running) return setNote('생성이 끝난 뒤에 다시 눌러 주세요')
+                const busy = regenerateBusyNote()
+                if (busy) return setNote(busy)
                 void useGeneration.getState().start({ regenerate: meta })
                 setNote('같은 설정, 새 시드로 한 장 더 생성합니다')
               }}
@@ -396,7 +397,8 @@ export function ImageViewer(props: { onUseSource: () => void }): ReactNode {
             <Action
               label="재추첨 생성"
               onClick={() => {
-                if (useGeneration.getState().running) return setNote('생성이 끝난 뒤에 다시 눌러 주세요')
+                const busy = regenerateBusyNote()
+                if (busy) return setNote(busy)
                 void useGeneration.getState().start({ regenerate: meta, redraw: true })
                 setNote('같은 슬롯·변형 설정으로 다시 뽑아 한 장 더 생성합니다')
               }}

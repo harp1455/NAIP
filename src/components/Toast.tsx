@@ -150,11 +150,13 @@ export function Toast(): ReactNode {
         >
           <span className="min-w-0">{text}</span>
           {action && (
+            // 누르는 높이 40px — 위아래 2px씩 알림의 안쪽 여백으로 나가(-my-0.5) 알림 크기는 그대로다.
+            // 버튼의 상자가 곧 누르는 곳이라, 알림 자리를 고를 때(toastFloor) 재는 것도 이 40px이다
             <button
               ref={actionRef}
               type="button"
               className={cx(
-                'pointer-events-auto h-9 shrink-0 rounded-xl px-3 font-semibold active:bg-black/20',
+                'pointer-events-auto -my-0.5 h-10 shrink-0 rounded-xl px-3 font-semibold active:bg-black/20',
                 error ? 'text-white' : 'text-accent'
               )}
               onClick={() => runToastAction(action)}

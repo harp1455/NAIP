@@ -90,7 +90,7 @@ vi.mock('../src/lib/tokens', () => ({
 import { setStorageForTests } from '../src/storage'
 import { createSqlJsDriver } from '../src/storage/sqljs'
 import { memoryFileStore } from '../src/storage/files'
-import { previewNextSend, promptTokenTexts, useGeneration } from '../src/stores/generation'
+import { previewNextSend, promptTokenTexts, regenerateBusyNote, useGeneration } from '../src/stores/generation'
 import { usePrompt, withParamDefaults } from '../src/stores/prompt'
 import { useHistory } from '../src/stores/history'
 import { useSettings } from '../src/stores/settings'
@@ -312,6 +312,20 @@ describe('retry or project batch tapped while a 생성 tap is counting tokens (C
     await first
     await idle()
     expect(useGeneration.getState().preparing).toBe(false)
+    expect(sent.length).toBe(1)
+  })
+
+  it('the viewer 다시 생성 tapped during the check says why instead of being dropped silently', async () => {
+    expect(regenerateBusyNote()).toBeNull()
+    useTokenWarn.setState({ off: false })
+    tokenDelayMs = 80
+    const first = useGeneration.getState().start()
+    // start는 확인 중에 들어온 생성을 받지 않는다 — 뷰어는 이 글을 보여 주고 start를 부르지 않는다
+    expect(regenerateBusyNote()).toBe('생성 확인 중입니다 — 끝난 뒤에 다시 눌러 주세요')
+    await first
+    await idle()
+    expect(regenerateBusyNote()).toBeNull()
+    expect(regenerateBusyNote({ running: true, preparing: false })).toBe('생성이 끝난 뒤에 다시 눌러 주세요')
     expect(sent.length).toBe(1)
   })
 

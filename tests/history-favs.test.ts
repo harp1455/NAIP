@@ -228,6 +228,10 @@ describe('C1·C11: 즐겨찾기 빼기와 보관 한도 정리', () => {
     expect(q).toContain('선택한 1,200장을 즐겨찾기에서 뺄까요?')
     expect(q).toContain('보관 한도가 100장이라 이 중 1,101장은 다음 생성 때 지워질 수 있습니다')
     expect(q).toContain(`${UNFAV_KEEP_MS / 60_000}분 동안은 지우지 않으니`)
+    // 되돌리기 단추는 잠깐만 뜬다 — 2분 동안 되돌리기 단추가 있다고 하지 않고, 그 뒤의 길(다시 즐겨찾기)을 말한다
+    expect(q).toContain('잠깐 뜨는 "되돌리기"로 되돌릴 수 있습니다')
+    expect(q).toContain('그 안에 다시 즐겨찾기에 넣으면 남습니다')
+    expect(q).not.toContain('그 안에 되돌릴 수 있습니다')
     expect(unfavQuestion(3, null, 20)).toContain('보관 한도(20장)가 켜져 있어')
     // 생성을 이어 가면 더 지워질 수 있으면 그 장수도
     expect(unfavQuestion(40, { next: 21, max: 40 }, 20)).toContain(

@@ -228,12 +228,33 @@ export function templateLines(values: readonly AxisTemplateValue[]): string {
 
 /**
  * "여러 줄 추가" 칸에 세트를 불러온다 — 축에도, 칸에 이미 적은 줄에도 없는 값만 줄로 덧붙인다
- * (세트 칩을 두 번 눌러도 같은 줄이 두 번 들어가 같은 파일 이름의 값이 둘 생기지 않게). 더할 것이 없으면 text 그대로
+ * (세트 칩을 두 번 눌러도 같은 줄이 두 번 들어가 같은 파일 이름의 값이 둘 생기지 않게). 더할 것이 없으면 text 그대로.
+ * 덧붙이는 줄의 파일 이름은 축의 값과 칸에 적은 줄의 이름·파일 이름(지어낸 것 포함)과 겹치지 않게 바꾼다 — applyAxisTemplate와
+ * 같이 smile_2 (변형 그룹에서 가져온 "미소 (smile)"가 있는 축에 표정 기본 세트를 불러와도 "웃음"이 smile로 내보내지지 않게)
  */
-export function appendTemplateLines(text: string, axis: { values: readonly { label: string; slug?: string }[] }, t: AxisTemplate): string {
-  const missing = missingTemplateValues({ values: [...axis.values, ...parseValueLines(text)] }, t)
+export function appendTemplateLines(
+  text: string,
+  axis: { values: readonly { label: string; slug?: string; slugAuto?: boolean }[] },
+  t: AxisTemplate
+): string {
+  const written = parseValueLines(text)
+  const missing = missingTemplateValues({ values: [...axis.values, ...written] }, t)
   if (!missing.length) return text
-  const lines = templateLines(missing)
+  const used = new Set<string>()
+  for (const v of [...axis.values, ...written]) {
+    used.add(norm(v.label))
+    if (v.slug) used.add(norm(v.slug))
+  }
+  const lines = templateLines(
+    missing.map((v) => {
+      // 파일 이름이 없으면 표시 이름이 파일 이름이다 — 그것도 겹치면 _2를 붙인 파일 이름을 준다
+      const file = v.slug ?? v.label
+      const slug = used.has(norm(file)) ? uniqueSlug(file, used) : v.slug
+      used.add(norm(v.label))
+      if (slug) used.add(norm(slug))
+      return slug === v.slug ? v : { ...v, slug }
+    })
+  )
   return text.trim() ? `${text.replace(/\s+$/, '')}\n${lines}` : lines
 }
 

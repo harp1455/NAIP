@@ -26,7 +26,8 @@ export function RecentAdditionalButton(): ReactNode {
         aria-label="최근 가변 프롬프트"
         title="최근에 생성한 가변 프롬프트"
         onClick={() => setOpen(true)}
-        className="flex h-8 items-center gap-1 rounded-md px-2 text-xs text-dim active:bg-raised"
+        // 누르는 곳 40px — 위로만 8px 넓힌다 (바로 아래는 가변 입력 칸, 위는 앞 칸과의 틈 8px. PromptPanel)
+        className="relative flex h-8 items-center gap-1 rounded-md px-2 text-xs text-dim active:bg-raised before:absolute before:inset-x-0 before:-top-2 before:bottom-0 before:content-['']"
       >
         <History size={13} />
         최근{count ? <span className="font-mono tabular-nums">{count}</span> : null}

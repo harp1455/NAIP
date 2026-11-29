@@ -1443,6 +1443,17 @@ export const useGeneration = create<GenerationState>()((set, get) => {
   }
 })
 
+/**
+ * 뷰어의 "다시 생성"·"재추첨 생성"을 지금 받을 수 없으면 그 까닭 (받을 수 있으면 null). 생성 단추처럼 대기열에 넣지 않는다 —
+ * 생성 중이거나, 누른 생성이 보내기 전 확인(토큰 수·저장 공간) 중이면 start가 받지 않으니 (생성 단추는 그동안 "확인 중…")
+ * 눌린 것이 말없이 사라지지 않게 알린다
+ */
+export function regenerateBusyNote(s: Pick<GenerationState, 'running' | 'preparing'> = useGeneration.getState()): string | null {
+  if (s.running) return '생성이 끝난 뒤에 다시 눌러 주세요'
+  if (s.preparing) return '생성 확인 중입니다 — 끝난 뒤에 다시 눌러 주세요'
+  return null
+}
+
 /** 현재 설정 기준 예상 Anlas (상단 표시용) */
 export function estimateCurrent(
   override?: { width: number; height: number; batchCount: number }
