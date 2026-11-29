@@ -150,12 +150,19 @@ export function ImportSheet(): ReactNode {
         ) : (
           <p>이 그림에 나온 캐릭터를 고정 슬롯으로 넣습니다.</p>
         )}
-        {creates.length > 0 && (
-          <p className="mt-1 text-fg">
-            {castFrom === 'plan' && data.cast?.slots.length ? '그사이 지운 캐릭터' : '라이브러리에 없는 캐릭터'} {creates.length}명(
-            {creates.join(', ')})을 라이브러리에 다시 만듭니다 — 되돌려도 라이브러리에 남습니다.
-          </p>
-        )}
+        {creates.length > 0 &&
+          // 그때 출연 설정은 그사이 지운 캐릭터를 다시 만들고, 이 그림의 캐릭터는 없던 사본을 새로 만든다
+          (castFrom === 'plan' && data.cast?.slots.length ? (
+            <p className="mt-1 text-fg">
+              그사이 지운 캐릭터 {creates.length}명({creates.join(', ')})을 라이브러리에 다시 만듭니다 — 되돌려도 라이브러리에
+              남습니다.
+            </p>
+          ) : (
+            <p className="mt-1 text-fg">
+              라이브러리에 없는 캐릭터 {creates.length}명({creates.join(', ')})을 「가져온 캐릭터」 폴더에 새로 만듭니다 — 되돌려도
+              라이브러리에 남습니다.
+            </p>
+          ))}
         {slots.length > 0 &&
           (castFrom === 'plan' && data.cast && JSON.stringify(data.cast.slots) === JSON.stringify(slots) ? (
             <p className="mt-1">지금 출연 슬롯과 같은 설정입니다.</p>

@@ -43,7 +43,11 @@ export function CastSetSheet(props: { onClose: () => void }): ReactNode {
     if (!r) return
     props.onClose()
     toast(
-      r.dropped ? `「${r.name}」을(를) 불러왔습니다 — 지워진 캐릭터·폴더 ${r.dropped}개는 뺐습니다` : `「${r.name}」을(를) 불러왔습니다`,
+      r.dropped
+        ? `「${r.name}」을(를) 불러왔습니다 — 지워진 캐릭터·폴더 ${r.dropped}개${
+            r.emptied ? `와 후보가 모두 지워진 슬롯 ${r.emptied}개` : ''
+          }는 뺐습니다`
+        : `「${r.name}」을(를) 불러왔습니다`,
       false,
       { label: '되돌리기', run: () => useCharacters.getState().restoreSlotSetup(r.before) }
     )
@@ -64,7 +68,7 @@ export function CastSetSheet(props: { onClose: () => void }): ReactNode {
       run: () => useCharacters.getState().putCastSet(r.set, r.index)
     })
   }
-  const small = 'h-9 rounded-md px-2.5 text-xs active:bg-raised disabled:opacity-40'
+  const small = 'h-10 rounded-md px-2.5 text-xs active:bg-raised disabled:opacity-40'
 
   return (
     <Sheet title="출연 세트" onClose={props.onClose}>
@@ -152,9 +156,10 @@ export function CastSetSheet(props: { onClose: () => void }): ReactNode {
                           <span className="block truncate text-[11px] text-dim">
                             슬롯 {cs.slots.length} · {setSummary(cs, s.characters)}
                           </span>
-                          {missing > 0 && (
-                            <span className="block truncate text-[11px] text-danger">
-                              지워진 캐릭터·폴더 {missing}개 — 불러올 때 뺍니다
+                          {missing.missing > 0 && (
+                            <span className="block text-[11px] text-danger">
+                              지워진 캐릭터·폴더 {missing.missing}개
+                              {missing.emptied ? ` (후보가 모두 지워진 슬롯 ${missing.emptied}개)` : ''} — 불러올 때 뺍니다
                             </span>
                           )}
                         </span>
@@ -167,7 +172,7 @@ export function CastSetSheet(props: { onClose: () => void }): ReactNode {
                       <button
                         type="button"
                         aria-label={`${cs.name} 불러오기`}
-                        className="h-9 shrink-0 rounded-lg bg-accent px-3 text-[13px] font-medium text-accent-fg active:brightness-90"
+                        className="h-10 shrink-0 rounded-lg bg-accent px-3 text-[13px] font-medium text-accent-fg active:brightness-90"
                         onClick={() => load(cs)}
                       >
                         불러오기

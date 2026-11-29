@@ -1,4 +1,4 @@
-import { useMemo, useState, type ReactNode } from 'react'
+import { Fragment, useMemo, useState, type ReactNode } from 'react'
 import {
   ArrowDown,
   ArrowDownAZ,
@@ -107,7 +107,7 @@ function CastPreview(props: { max: number }): ReactNode {
           <>
             <button
               type="button"
-              className="flex h-9 shrink-0 items-center gap-1 rounded-md px-2 text-xs text-dim active:bg-raised"
+              className="flex h-10 shrink-0 items-center gap-1 rounded-md px-2 text-xs text-dim active:bg-raised"
               onClick={() => {
                 setN(1)
                 setSeed(Math.floor(Math.random() * 2 ** 32))
@@ -118,7 +118,7 @@ function CastPreview(props: { max: number }): ReactNode {
             </button>
             <button
               type="button"
-              className="flex h-9 shrink-0 items-center gap-1 rounded-md px-2 text-xs text-accent active:bg-raised"
+              className="flex h-10 shrink-0 items-center gap-1 rounded-md px-2 text-xs text-accent active:bg-raised"
               onClick={() => setN(n + 1)}
             >
               <Dices size={14} />
@@ -167,6 +167,24 @@ function CastPreview(props: { max: number }): ReactNode {
         </p>
       )}
     </Section>
+  )
+}
+
+/**
+ * 슬롯 줄의 설명 ("2번 · 순차 · 3명 · 다음 서연") — " · " 조각 단위로 다음 줄로 넘긴다.
+ * 한 줄 말줄임이면 좁은 화면(360px)에서 정작 중요한 "다음 서연"이 잘린다. 조각 하나가 줄보다 길면 그 조각만 줄인다
+ */
+export function SlotSubLine(props: { parts: readonly string[]; className?: string }): ReactNode {
+  return (
+    <span className={props.className}>
+      {props.parts.map((part, i) => (
+        <Fragment key={i}>
+          {/* 점은 앞 조각에 붙여 줄 머리에 오지 않게 */}
+          {i > 0 && '\u00a0· '}
+          <span className="inline-block max-w-full truncate align-top">{part}</span>
+        </Fragment>
+      ))}
+    </span>
   )
 }
 
@@ -301,7 +319,7 @@ export function CharacterSheet(props: { onClose: () => void }): ReactNode {
               <>
                 <button
                   type="button"
-                  className="flex h-8 items-center gap-1 px-1.5 text-xs text-accent"
+                  className="flex h-10 items-center gap-1 px-1.5 text-xs text-accent"
                   onClick={() => setSetsOpen(true)}
                 >
                   <Layers size={13} />
@@ -310,7 +328,7 @@ export function CharacterSheet(props: { onClose: () => void }): ReactNode {
                 {s.slots.length > 0 && (
                   <button
                     type="button"
-                    className="h-8 px-1.5 text-xs text-dim"
+                    className="h-10 px-1.5 text-xs text-dim"
                     onClick={() => toastRemovedSlots(s.takeSlots(s.slots.map((x) => x.id)))}
                   >
                     모두 내리기
@@ -347,15 +365,13 @@ export function CharacterSheet(props: { onClose: () => void }): ReactNode {
                         onClick={() => setSlotOpen({ id: slot.id, fresh: false })}
                       >
                         <span className={cx('truncate', !slot.enabled && 'text-dim')}>{sum.title}</span>
-                        <span
+                        <SlotSubLine
                           className={cx(
-                            'truncate text-[11px]',
+                            'text-[11px]',
                             problem ? 'text-danger' : slot.mode === 'fixed' || !slot.enabled ? 'text-dim' : 'text-accent'
                           )}
-                        >
-                          {i + 1}번 · {slot.enabled ? sum.sub : '비활성'}
-                          {problem ? ` · ${problem}` : ''}
-                        </span>
+                          parts={[`${i + 1}번`, ...(slot.enabled ? sum.sub.split(' · ') : ['비활성']), ...(problem ? [problem] : [])]}
+                        />
                       </button>
                       {slot.center && slot.enabled && (
                         <MapPin size={15} className="mr-1 shrink-0 text-accent" aria-label="위치 지정됨" />
@@ -426,16 +442,17 @@ export function CharacterSheet(props: { onClose: () => void }): ReactNode {
               libraryOpen &&
               s.characters.length > 1 &&
               (ordering ? (
+                // 누르는 곳은 40×44, 보이는 단추는 그대로 작게
                 <button
                   type="button"
                   aria-label="순서 바꾸기 끝"
-                  className="h-8 rounded-md bg-accent px-2.5 text-xs font-medium text-accent-fg"
+                  className="flex h-10 min-w-11 items-center justify-center"
                   onClick={() => setOrdering(false)}
                 >
-                  끝
+                  <span className="flex h-8 items-center rounded-md bg-accent px-2.5 text-xs font-medium text-accent-fg">끝</span>
                 </button>
               ) : (
-                <button type="button" className="h-8 px-1.5 text-xs text-dim" onClick={() => setOrdering(true)}>
+                <button type="button" className="h-10 px-1.5 text-xs text-dim" onClick={() => setOrdering(true)}>
                   순서 바꾸기
                 </button>
               ))
@@ -450,7 +467,7 @@ export function CharacterSheet(props: { onClose: () => void }): ReactNode {
                 </p>
                 <button
                   type="button"
-                  className="flex h-9 shrink-0 items-center gap-1 rounded-md px-2 text-xs text-accent active:bg-raised"
+                  className="flex h-10 shrink-0 items-center gap-1 rounded-md px-2 text-xs text-accent active:bg-raised"
                   disabled={lib.shown.length < 2}
                   onClick={() => {
                     const before = s.sortCharactersByName(lib.shown.map((c) => c.id))
@@ -495,7 +512,7 @@ export function CharacterSheet(props: { onClose: () => void }): ReactNode {
                 <span className="min-w-0 flex-1 truncate">폴더: {folder.name}</span>
                 <button
                   type="button"
-                  className="h-8 rounded-md px-2 active:bg-raised"
+                  className="h-10 rounded-md px-2 active:bg-raised"
                   onClick={() => {
                     const name = window.prompt('폴더 이름', folder.name)
                     if (name !== null) s.renameFolder(folder.id, name)
@@ -505,7 +522,7 @@ export function CharacterSheet(props: { onClose: () => void }): ReactNode {
                 </button>
                 <button
                   type="button"
-                  className="h-8 rounded-md px-2 text-danger active:bg-raised"
+                  className="h-10 rounded-md px-2 text-danger active:bg-raised"
                   onClick={() => {
                     const n = s.characters.filter((c) => c.folderId === folder.id).length
                     if (!window.confirm(`"${folder.name}" 폴더를 삭제할까요?`)) return
