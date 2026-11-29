@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { processWildcards } from '../nai/fragments'
 import { isV5Model } from '../nai/models'
 import { removeComments } from '../nai/presets'
@@ -81,24 +81,45 @@ export async function countPromptTokens(model: string, texts: readonly string[],
   }
 }
 
+/** 셀 문장 — 모델과, 합계를 따로 낼 목록들 (예: 프롬프트, 네거티브) */
+export interface TokenLists {
+  model: string
+  lists: readonly (readonly string[])[]
+}
+
 /**
- * 실제로 보낼 내용 기준의 합산 토큰 수 (countPromptTokens의 합계). 아직 계산 전이거나 실패하면 null.
- * resolved: 이미 보낼 문장(조각 치환·주석 제거 끝)이라 그대로 센다
+ * 토큰 수를 세어 show로 넘기는 장치 (useDeferredTokenCounts). 같은 문장은 다시 세지 않고(세는 중이면 그 결과를 기다린다),
+ * 늦게 끝난 옛 계산이 새 결과를 덮지 않는다. 목록마다 합계 하나, 셀 수 없으면 null
  */
-export function useTokenCount(model: string, texts: string[], resolved = false): number | null {
-  const [count, setCount] = useState<number | null>(null)
-  const key = texts.join('\u0000')
+export function latestTokenCounter(
+  count: (model: string, texts: readonly string[]) => Promise<TokenCounts | null>,
+  show: (counts: (number | null)[]) => void
+): (made: TokenLists | null) => void {
+  let want: string | null = null
+  return (made) => {
+    const key = made ? [made.model, ...made.lists.map((l) => l.join('\u0000'))].join('\u0001') : ''
+    if (key === want) return
+    want = key
+    if (!made) return show([])
+    void Promise.all(made.lists.map((texts) => count(made.model, texts))).then(
+      (rs) => want === key && show(rs.map((r) => (r ? r.total : null))),
+      () => want === key && show(made.lists.map(() => null))
+    )
+  }
+}
+
+/**
+ * 토큰 수 표시 — deps가 바뀐 뒤 250ms 동안 그대로면 그때 make()로 셀 문장을 만들어 센다.
+ * 보낼 문장을 만드는 일(조각 치환·배치 만들기)을 글자를 칠 때마다 하지 않는다.
+ * make()가 주는 목록마다 합계 하나 (이미 보낼 문장이라 그대로 센다). 아직 계산 전이거나 셀 수 없으면 null
+ */
+export function useDeferredTokenCounts(make: () => TokenLists | null, deps: readonly unknown[]): (number | null)[] {
+  const [counts, setCounts] = useState<(number | null)[]>([])
+  const counter = useRef<((made: TokenLists | null) => void) | null>(null)
+  counter.current ??= latestTokenCounter((model, texts) => countPromptTokens(model, texts, true), setCounts)
   useEffect(() => {
-    let live = true
-    const t = setTimeout(() => {
-      void countPromptTokens(model, key.split('\u0000'), resolved).then((r) => {
-        if (live) setCount(r ? r.total : null)
-      })
-    }, 250)
-    return () => {
-      live = false
-      clearTimeout(t)
-    }
-  }, [model, key, resolved])
-  return count
+    const t = setTimeout(() => counter.current?.(make()), 250)
+    return () => clearTimeout(t)
+  }, deps) // eslint-disable-line react-hooks/exhaustive-deps
+  return counts
 }

@@ -4,7 +4,7 @@ import { modelCapabilities, promptTokenLimit, isMediumEffortModel, MEDIUM_EFFORT
 import { fromMetadata } from '../lib/apply'
 import { pickImageFiles } from '../lib/image'
 import { readImageSettings } from '../lib/metadata'
-import { useTokenCount } from '../lib/tokens'
+import { useDeferredTokenCounts } from '../lib/tokens'
 import { referencesForModel } from '../nai/reference'
 import { cx } from '../lib/util'
 import { checkPeopleCount, createDrawState, resolveCast } from '../nai/cast'
@@ -97,13 +97,15 @@ export function PromptPanel(props: { open: (s: SheetName) => void }): ReactNode 
   const activeSlots = slots.filter((x) => x.enabled).length
   const countCheck = checkPeopleCount(mergePromptParts(p), activeChars.length)
   // 토큰 수는 생성 전 토큰 경고·"보낼 문장 보기"와 같은 문장으로 센다 — 배경 투명 태그·V5 자동 문구·퀄리티 태그·UC 프리셋까지
-  // (예전에는 배경 투명 태그를 빼고 세어, 표시는 한도 아래인데 생성을 누르면 한도를 넘었다고 물었다)
-  const tokenTexts = useMemo(
-    () => promptTokenTexts(),
-    [p, slots, characters, options, cursors, fragments, fragmentFolders, source.image, source.mask] // eslint-disable-line react-hooks/exhaustive-deps
+  // (예전에는 배경 투명 태그를 빼고 세어, 표시는 한도 아래인데 생성을 누르면 한도를 넘었다고 물었다).
+  // 보낼 문장은 치기를 멈추고 250ms 뒤에 한 번 만든다 (큰 조각 라이브러리에서도 글자마다 배치를 만들지 않게)
+  const [posCount = null, negCount = null] = useDeferredTokenCounts(
+    () => {
+      const t = promptTokenTexts()
+      return t && { model: t.model, lists: [t.positive, t.negative] }
+    },
+    [p, slots, characters, options, cursors, fragments, fragmentFolders, source.image, source.mask]
   )
-  const posCount = useTokenCount(tokenTexts?.model ?? sentModel, tokenTexts?.positive ?? [], true)
-  const negCount = useTokenCount(tokenTexts?.model ?? sentModel, tokenTexts?.negative ?? [], true)
 
   const preset = p.presets.find((x) => x.id === p.activePresetId)
   const edited = !!preset && hasUnsavedPrompt(p)

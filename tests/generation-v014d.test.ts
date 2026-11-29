@@ -84,7 +84,7 @@ vi.mock('../src/lib/tokens', () => ({
     if (tokenDelayMs) await new Promise((r) => setTimeout(r, tokenDelayMs))
     return { each: texts.map(() => 0), total: tokenTotal }
   }),
-  useTokenCount: () => null
+  useDeferredTokenCounts: () => []
 }))
 
 import { setStorageForTests } from '../src/storage'

@@ -430,6 +430,19 @@ export function composeItem(batch: Batch, item: PlanItem, model: string, seed: n
   return { request, snap, castPlan: castPlan ?? null, castRes, ...(countFix ? { countFix } : {}), notes }
 }
 
+/**
+ * 조각 라이브러리가 그대로면(같은 배열 — 스토어는 바꿀 때마다 새 배열) 치환 소스를 다시 만들지 않는다.
+ * 프롬프트 칸 토큰 표시가 글자를 고칠 때마다 배치를 만들어 보므로, 큰 라이브러리를 매번 줄로 나누지 않게 한다
+ */
+let fragmentSourceMemo: { lib: FragmentLibrary; source: FragmentSource } | null = null
+export function fragmentSourceFor(lib: FragmentLibrary): FragmentSource {
+  const m = fragmentSourceMemo
+  if (m && m.lib.fragments === lib.fragments && m.lib.folders === lib.folders) return m.source
+  const source = fragmentSourceFrom(lib)
+  fragmentSourceMemo = { lib, source }
+  return source
+}
+
 /** 순차 조각 카운터를 새 배치처럼 비운 채로 fn을 돌리고 되돌린다 (미리보기 — 동기 함수만) */
 function withFreshCounters<T>(fn: () => T): T {
   const saved = sequentialCounterEntries()
@@ -806,7 +819,7 @@ export const useGeneration = create<GenerationState>()((set, get) => {
       vibes: caps.vibes && !regen ? refs.vibes.filter((v) => v.enabled) : [],
       charRefs: regen ? [] : refs.charRefs.filter((r) => r.enabled),
       fragmentLib,
-      fragments: fragmentSourceFrom(fragmentLib),
+      fragments: fragmentSourceFor(fragmentLib),
       plan,
       verbatim: !!regen?.sent && !redraw,
       cast: regen ? (redraw?.plan ?? null) : snapshotCastPlan(),
