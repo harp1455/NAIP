@@ -25,6 +25,12 @@ export interface AxisValue {
   label: string
   /** 파일 이름·코드에 쓸 이름 (비우면 label). 예: smile */
   slug?: string
+  /**
+   * 파일 이름을 앱이 프롬프트 첫 태그에서 지어냈다 (변형 그룹의 한글 이름 항목 "미소" → smile).
+   * 세트·변형 그룹을 넣을 때 같은 값을 찾는 데 이 파일 이름은 쓰지 않는다 ("웃음 (smile)"이 "미소"로 합쳐지지 않게).
+   * 값 편집에서 파일 이름을 고치면 지운다
+   */
+  slugAuto?: true
   /** 프롬프트 조각 (예: smile, open mouth) */
   prompt: string
   /** 네거티브 조각 */
@@ -110,6 +116,13 @@ export interface ExclusionRule {
   id: string
   when: Record<string, string[]>
   note?: string
+  /**
+   * 변형 그룹을 "(그 캐릭터) 조합만"으로 넣으며 앱이 만든 규칙 — 그 캐릭터(id)의 전용 태그만 있는 값이라
+   * 다른 캐릭터 × 그 값을 뺐다 (when = 캐릭터 축 · 그 축 두 칸). 뒤에 다른 캐릭터도 그 값의 태그를 받으면
+   * (자기 그룹 가져오기가 전용 태그를 적거나 빠른 시작 세트가 공용 태그를 채우면) 그 부분을 푼다 (axis-templates).
+   * 제외 규칙 편집에서 저장하면 사용자 규칙이 되어 사라진다
+   */
+  ownerOnly?: string
 }
 
 /**

@@ -292,7 +292,7 @@ describe('2a. other characters × new group values', () => {
   it('a new axis with nothing to carry: the question says the others get one tagless "기본" value', () => {
     const p = probe()
     const html = renderToString(<OthersChoice project={p} template={minji(p, accessory())} onPick={() => {}} onCancel={() => {}} />).replace(/<!-- -->/g, '')
-    expect(buttonsOf(html)[0].text).toBe('민지 조합만 만들기 하늘 조합은 태그 없는 "기본 액세서리" 값을 더해 거기서 한 벌만 만듭니다 (나머지는 제외 규칙)')
+    expect(buttonsOf(html)[0].text).toBe('민지 조합만 만들기 태그 없는 "기본 액세서리" 값을 더해 하늘 조합은 거기서 한 벌만 만듭니다 (민지도 "기본 액세서리" 한 벌 · 나머지는 제외 규칙)')
   })
 
   it('insertTemplate with onlyOwner: toast names who was left out, undo restores', () => {
@@ -303,7 +303,7 @@ describe('2a. other characters × new group values', () => {
     expect(insertTemplate(p, minji(p, accessory()), { onlyOwner: true })).toBeTruthy()
     const now = () => useProjects.getState().projects.find((x) => x.id === id)!
     expect(now().exclusions).toHaveLength(1)
-    expect(useToast.getState().text).toBe('민지 · 액세서리 2개를 넣었습니다 · 민지 조합만 만듭니다 (하늘 조합은 태그 없는 "기본 액세서리"만)')
+    expect(useToast.getState().text).toBe('민지 · 액세서리 2개를 넣었습니다 · 민지 조합만 만듭니다 (하늘 조합은 태그 없는 "기본 액세서리"만 · 민지도 한 벌)')
     useToast.getState().action!.run()
     expect(now().exclusions).toEqual([])
     expect(now().axes).toEqual(p.axes)
@@ -312,7 +312,7 @@ describe('2a. other characters × new group values', () => {
   it('toast text: the empty value for the others and values kept for earlier images are named', () => {
     const base = { axisName: '액세서리', newAxis: true, title: '민지 · 액세서리', added: 2, perApplied: 0, perKept: 0, characterName: '민지', ownTags: true }
     expect(templateResultText({ ...base, othersOut: '하늘', othersBase: '기본 액세서리' })).toBe(
-      '민지 · 액세서리 2개를 넣었습니다 · 민지 조합만 만듭니다 (하늘 조합은 태그 없는 "기본 액세서리"만)'
+      '민지 · 액세서리 2개를 넣었습니다 · 민지 조합만 만듭니다 (하늘 조합은 태그 없는 "기본 액세서리"만 · 민지도 한 벌)'
     )
     expect(templateResultText({ ...base, othersOut: '하늘', othersKept: '안경' })).toBe(
       '민지 · 액세서리 2개를 넣었습니다 · 민지 조합만 만듭니다 (하늘 조합은 제외 규칙으로 뺌 · 지금까지의 그림이 있는 안경만 둠)'

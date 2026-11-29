@@ -18,6 +18,7 @@ import {
   libraryOwner,
   newId,
   orphanedByEdit,
+  pairExcluded,
   parseValueLines,
   projectAxes,
   useProjects,
@@ -554,7 +555,12 @@ function ValueEditSheet(props: { project: Project; axis: Axis; valueId: string; 
           <section className="flex flex-col gap-2">
             <h3 className="text-xs text-dim">캐릭터별 프롬프트 — 적으면 그 캐릭터 조합에서는 위 조각 대신 씁니다</h3>
             {p.characters.map((c) => (
-              <Field key={c.id} label={c.name}>
+              <Field
+                key={c.id}
+                label={c.name}
+                // 그 캐릭터 × 이 값이 제외 규칙으로 통째로 빠져 있으면 적은 태그가 쓰이지 않는다 (변형 그룹 "조합만"이 만든 규칙 등)
+                hint={pairExcluded(p, props.axis.id, c.id, v.id) ? '제외 규칙으로 빠진 조합 — 이 태그를 쓰려면 설정의 제외 규칙에서 풀어 주세요' : undefined}
+              >
                 <DraftInput
                   label={`${c.name}의 ${v.label} 프롬프트`}
                   value={v.perCharacter?.[c.id] ?? ''}
@@ -593,7 +599,8 @@ export function ExclusionSheet(props: { project: Project; rule: ExclusionRule | 
   const [when, setWhen] = useState<Record<string, string[]>>(props.rule?.when ?? {})
   const [note, setNote] = useState(props.rule?.note ?? '')
   const save = (): void => {
-    const rule: ExclusionRule = exclusionFromDraft(props.rule?.id ?? newId(), { when, note })
+    // 변형 그룹 "조합만"이 만든 규칙은 고른 값을 바꾸지 않았으면 그 표시를 둔다 (drafts.exclusionFromDraft)
+    const rule: ExclusionRule = exclusionFromDraft(props.rule?.id ?? newId(), { when, note }, props.rule)
     patchLatest(p.id, (latest) => ({
       exclusions: props.rule ? latest.exclusions.map((r) => (r.id === rule.id ? rule : r)) : [...latest.exclusions, rule]
     }))

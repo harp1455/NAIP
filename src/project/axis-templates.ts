@@ -5,7 +5,9 @@
  * 변형 그룹에서 새로 더한 값의 태그는 그 캐릭터 전용으로 적고 공용 태그는 비운다 — 다른 캐릭터 조합에 그 캐릭터의
  * 의상·액세서리 태그가 붙지 않게. 원하면(onlyOwner) 다른 캐릭터 × 새 값은 제외 규칙으로 뺀다 (태그 없는 같은 프롬프트가
  * 값마다 한 벌씩 생성되지 않게). 그룹이 적은 전용 태그는 groupTags에 적어 두어, 다시 가져올 때 사용자가 적은 것과 가른다.
- * 빠른 시작 세트는 그렇게 공용 태그가 빈 그룹 값을 만나면 공용 태그를 채운다. 넣은 것은 undoAxisTemplate로 되돌린다 (알림의 "되돌리기").
+ * 빠른 시작 세트는 그렇게 공용 태그가 빈 그룹 값을 만나면 공용 태그를 채운다. 그렇게 다른 캐릭터도 그 값의 태그를 받게 되면
+ * (자기 그룹의 전용 태그, 세트가 채운 공용 태그) "조합만"으로 만든 제외 규칙에서 그 부분을 푼다 (liftOwnerOnly).
+ * 앱이 지어낸 파일 이름(AxisValue.slugAuto)은 같은 값을 찾는 데 쓰지 않는다. 넣은 것은 undoAxisTemplate로 되돌린다 (알림의 "되돌리기").
  */
 import { comboKey, parseComboKey } from './matrix'
 import { addAxis, addValue, keyedAxes, newId, parseValueLines, removeAxis, removeValue } from './model'
@@ -18,9 +20,9 @@ export interface AxisTemplateValue {
   /**
    * 파일 이름을 프롬프트 첫 태그에서 지어냈다 (변형 그룹의 한글 이름 항목 — axis-from-group.groupValues).
    * 이런 파일 이름은 같은 값을 찾는 데 쓰지 않는다 ("미소"가 smile이라는 이유로 "웃음"에 합쳐지지 않게),
-   * 축에 같은 파일 이름이 있으면 smile_2처럼 바꿔 더한다
+   * 축에 같은 파일 이름이 있으면 smile_2처럼 바꿔 더한다. 축에 넣으면 값에도 남는다 (AxisValue.slugAuto)
    */
-  slugAuto?: boolean
+  slugAuto?: true
   prompt: string
 }
 
@@ -90,31 +92,43 @@ export function templatesFor(kind: AxisKind): AxisTemplate[] {
 
 const norm = (s: string | undefined): string => (s ?? '').trim().toLowerCase()
 
-/** 같은 값을 찾을 때 보는 이름 — 표시 이름과 (지어낸 것이 아닌) 파일 이름 */
-function matchNames(v: AxisTemplateValue): string[] {
+/** 같은 값을 찾을 때 보는 이름 — 표시 이름과 (지어낸 것이 아닌) 파일 이름. 세트 값·축의 값 모두 */
+function matchNames(v: { label: string; slug?: string; slugAuto?: boolean }): string[] {
   return [norm(v.label), ...(v.slug && !v.slugAuto ? [norm(v.slug)] : [])]
 }
 
 /**
  * 축에 아직 없는 세트 값 (같은 표시 이름이나 같은 파일 이름이 있으면 있는 것으로 본다).
- * 변형 그룹이 프롬프트에서 지어낸 파일 이름(slugAuto)은 보지 않는다 — 이름이 다른 값과 섞이지 않게
+ * 앱이 프롬프트에서 지어낸 파일 이름(slugAuto — 세트 쪽이든 축에 넣어 둔 값이든)은 보지 않는다 — 이름이 다른 값과 섞이지 않게
+ * ("미소"를 먼저 넣고 표정 기본 세트를 넣어도 "웃음 (smile)"이 "미소"로 합쳐지지 않는다)
  */
 export function missingTemplateValues(
-  axis: { values: readonly { label: string; slug?: string }[] } | undefined,
+  axis: { values: readonly { label: string; slug?: string; slugAuto?: boolean }[] } | undefined,
   t: AxisTemplate
 ): AxisTemplateValue[] {
   const have = new Set<string>()
-  for (const v of axis?.values ?? []) {
-    have.add(norm(v.label))
-    if (v.slug) have.add(norm(v.slug))
-  }
+  for (const v of axis?.values ?? []) for (const n of matchNames(v)) have.add(n)
   return t.values.filter((v) => !matchNames(v).some((n) => have.has(n)))
 }
 
-/** 세트 값과 같은 것으로 보는 축의 값 — missingTemplateValues와 같은 기준 (표시 이름·파일 이름 중 하나가 겹치면) */
+/** 세트 값과 같은 것으로 보는 축의 값 — missingTemplateValues와 같은 기준 (표시 이름·지어내지 않은 파일 이름 중 하나가 겹치면) */
 function sameValue(axis: Axis, v: AxisTemplateValue): AxisValue | undefined {
   const names = matchNames(v)
-  return axis.values.find((x) => names.includes(norm(x.label)) || (!!x.slug && names.includes(norm(x.slug))))
+  return axis.values.find((x) => matchNames(x).some((n) => names.includes(n)))
+}
+
+/**
+ * 이름이 다른데 같은 값으로 보는 세트 값 (괄호 안 파일 이름이 같아서) — "웃음 → 미소". 화면이 세트 줄에 알린다
+ * (더하지 않고 건너뛰거나 그 값의 빈 공용 태그를 채우니)
+ */
+export function templatePairs(axis: Axis | undefined, t: AxisTemplate): { label: string; to: string }[] {
+  if (!axis) return []
+  const out: { label: string; to: string }[] = []
+  for (const v of t.values) {
+    const x = sameValue(axis, v)
+    if (x && norm(x.label) !== norm(v.label)) out.push({ label: v.label, to: x.label })
+  }
+  return out
 }
 
 /** 축에 이미 있는 이름·파일 이름과 겹치지 않는 파일 이름 (smile → smile_2 …) */
@@ -180,6 +194,8 @@ export function perCharacterUpdates(axis: Axis | undefined, t: AxisTemplate): Pe
 export interface SharedFill {
   valueId: string
   label: string
+  /** 세트 값 이름 — 있던 값의 이름과 다를 때만 (괄호 안 파일 이름이 같아 같은 값으로 본 것) */
+  from?: string
   prompt: string
 }
 
@@ -195,7 +211,7 @@ export function sharedFills(axis: Axis | undefined, t: AxisTemplate): SharedFill
     const x = sameValue(axis, v)
     if (!x || !v.prompt.trim() || out.some((o) => o.valueId === x.id)) continue
     if ((x.prompt ?? '').trim() || !Object.keys(x.groupTags ?? {}).length) continue
-    out.push({ valueId: x.id, label: x.label, prompt: v.prompt })
+    out.push({ valueId: x.id, label: x.label, ...(norm(v.label) !== norm(x.label) ? { from: v.label } : {}), prompt: v.prompt })
   }
   return out
 }
@@ -239,6 +255,92 @@ export function keepValueFor(t: AxisTemplate): AxisTemplateValue {
   return { label: `기본 ${t.axisName}`, slug: 'default', prompt: '' }
 }
 
+/** "조합만" 제외 규칙에서 푼 캐릭터 × 값 하나 */
+export interface LiftedPair {
+  characterId: string
+  valueId: string
+}
+
+/** 바꾼 제외 규칙 (되돌리기용) — removed: 그 자리(index)에 있던 원래 규칙, added: 대신 넣은 규칙 */
+export interface RuleChange {
+  removed: { rule: ExclusionRule; index: number }[]
+  added: ExclusionRule[]
+}
+
+/**
+ * 앱이 "그 캐릭터 조합만"으로 만든 제외 규칙(ExclusionRule.ownerOnly)에서 chars × values 조합을 푼다 — 그 캐릭터들도 이제
+ * 이 값의 태그를 받을 때 (자기 그룹이 전용 태그를 적었거나 — chars, 빠른 시작 세트가 공용 태그를 채웠을 때 — chars 없이 규칙의
+ * 모든 캐릭터). 규칙을 만든 이유(태그 없는 같은 프롬프트가 값마다 한 벌씩)가 사라졌으니.
+ * 규칙은 캐릭터 × 값의 곱이라 일부만 풀면 "남은 캐릭터 × 모든 값"과 "푼 캐릭터 × 남은 값" 둘로 나눈다 (같은 메모·표시).
+ * 사용자가 만들거나 고친 규칙(표시 없음)은 건드리지 않는다. lifted는 그래도 다른 규칙이 통째로 빼는 쌍은 뺀다
+ */
+export function liftOwnerOnly(
+  exclusions: readonly ExclusionRule[],
+  axisId: string,
+  values: readonly string[],
+  chars?: readonly string[]
+): { exclusions: ExclusionRule[]; lifted: LiftedPair[]; change: RuleChange } {
+  const out: ExclusionRule[] = []
+  const pairs: LiftedPair[] = []
+  const change: RuleChange = { removed: [], added: [] }
+  exclusions.forEach((r, index) => {
+    const cs = r.when[CHARACTER_AXIS]
+    const vs = r.when[axisId]
+    const liftC = cs && chars ? cs.filter((c) => chars.includes(c)) : (cs ?? [])
+    const liftV = vs ? vs.filter((v) => values.includes(v)) : []
+    if (!r.ownerOnly || Object.keys(r.when).length !== 2 || !cs || !vs || !liftC.length || !liftV.length) {
+      out.push(r)
+      return
+    }
+    const restC = cs.filter((c) => !liftC.includes(c))
+    const restV = vs.filter((v) => !liftV.includes(v))
+    const piece = (c: string[], v: string[]): ExclusionRule => ({ ...r, id: newId(), when: { [CHARACTER_AXIS]: c, [axisId]: v } })
+    const pieces = [...(restC.length ? [piece(restC, vs)] : []), ...(restV.length ? [piece(liftC, restV)] : [])]
+    change.removed.push({ rule: r, index })
+    change.added.push(...pieces)
+    out.push(...pieces)
+    for (const characterId of liftC) for (const valueId of liftV) pairs.push({ characterId, valueId })
+  })
+  if (!change.removed.length) return { exclusions: [...exclusions], lifted: [], change }
+  // 다른 규칙(사용자 규칙 등)이 그 캐릭터 × 값을 통째로 빼고 있으면 풀렸다고 하지 않는다
+  const lifted = pairs.filter((x) => !pairExcluded({ exclusions: out }, axisId, x.characterId, x.valueId))
+  return { exclusions: out, lifted, change }
+}
+
+/**
+ * 이 캐릭터 × 값 조합이 제외 규칙 하나로 통째로 빠져 있다 (캐릭터 축 · 이 축 두 칸만 보는 규칙 — 다른 축 값과 상관없이).
+ * ownerOnly면 앱이 "조합만"으로 만든 규칙만 (그 캐릭터가 이 값의 태그를 받으면 liftOwnerOnly가 푼다)
+ */
+export function pairExcluded(
+  p: Pick<Project, 'exclusions'>,
+  axisId: string,
+  characterId: string,
+  valueId: string,
+  ownerOnly = false
+): boolean {
+  return p.exclusions.some(
+    (r) =>
+      (!ownerOnly || !!r.ownerOnly) &&
+      Object.keys(r.when).length === 2 &&
+      !!r.when[CHARACTER_AXIS]?.includes(characterId) &&
+      !!r.when[axisId]?.includes(valueId)
+  )
+}
+
+/** 제외 규칙이 같은가 (축·값 순서와 상관없이) — 되돌리기가 그 사이 고친 규칙을 덮지 않게 */
+function sameRule(a: ExclusionRule, b: ExclusionRule): boolean {
+  const shape = (r: ExclusionRule): string =>
+    JSON.stringify([
+      r.id,
+      Object.keys(r.when)
+        .sort()
+        .map((k) => [k, [...r.when[k]].sort()]),
+      r.note ?? '',
+      r.ownerOnly ?? ''
+    ])
+  return shape(a) === shape(b)
+}
+
 export interface TemplateOptions {
   axisId?: string
   newAxis?: boolean
@@ -277,6 +379,8 @@ export interface TemplateUndo {
   per: { valueId: string; characterId: string; prev?: string; wrote: string; prevGroup?: string }[]
   /** 빠른 시작 세트가 채운 빈 공용 태그 — 되돌릴 때 아직 wrote 그대로면 prev로 */
   shared?: { valueId: string; prev: string; wrote: string }[]
+  /** "조합만" 제외 규칙에서 푼 것 (liftOwnerOnly) — 되돌릴 때 넣은 규칙이 그대로일 때만 원래 규칙으로 */
+  rules?: RuleChange
   /** 첫 값의 조합으로 옮긴 지금까지의 그림 (새 키 → 옛 키) */
   moved: Record<string, string>
 }
@@ -304,6 +408,8 @@ export function applyAxisTemplate(
   excluded?: ExclusionRule
   /** onlyOwner로 다른 캐릭터가 쓸 값이 없어 더한 빈 값 id (keepValueFor — undo.added에도 들어간다) */
   othersBase?: string
+  /** 그 캐릭터도 이제 태그를 받아 "조합만" 제외 규칙에서 푼 캐릭터 × 값 (liftOwnerOnly) */
+  lifted: LiftedPair[]
   undo: TemplateUndo
 } {
   let p = project
@@ -363,7 +469,13 @@ export function applyAxisTemplate(
       )
     }
   }
-  // 지어낸 파일 이름은 축에 이미 있는 이름·파일 이름과 겹치지 않게 (내보낼 파일 이름이 같아지지 않게)
+  // 그 캐릭터가 이제 태그를 받는 있던 값은 "조합만" 제외 규칙에서 푼다 — 그룹이 적은 전용 태그는 그 캐릭터만,
+  // 세트가 채운 공용 태그는 규칙의 모든 캐릭터 (규칙을 만든 이유인 "태그 없는 같은 프롬프트"가 사라졌다)
+  const liftIds = who ? perUndo.map((o) => o.valueId) : sharedUndo.map((o) => o.valueId)
+  const lift = liftIds.length ? liftOwnerOnly(p.exclusions, axisId, liftIds, who ? [who] : undefined) : undefined
+  if (lift?.change.removed.length) p = { ...p, exclusions: lift.exclusions }
+  // 새 값의 파일 이름은 축에 이미 있는 이름·파일 이름(지어낸 것 포함)과 겹치지 않게 (내보낼 파일 이름이 같아지지 않게).
+  // 같은 값으로 보는 이름은 이미 missing에서 빠졌으니, 여기서 겹치는 것은 지어낸 파일 이름이나 그것과 겹친 괄호 안 이름뿐이다
   const used = new Set<string>()
   for (const v of p.axes.find((a) => a.id === axisId)!.values) {
     used.add(norm(v.label))
@@ -371,13 +483,15 @@ export function applyAxisTemplate(
   }
   const tagged: string[] = []
   for (const v of missing) {
-    const slug = v.slug && v.slugAuto ? uniqueSlug(v.slug, used) : v.slug
+    // 파일 이름이 없으면 표시 이름이 파일 이름이다 — 그것도 겹치면 _2를 붙인 파일 이름을 준다
+    const file = v.slug ?? v.label
+    const slug = used.has(norm(file)) ? uniqueSlug(file, used) : v.slug
     used.add(norm(v.label))
     if (slug) used.add(norm(slug))
     // 변형 그룹의 새 값: 태그는 그 캐릭터 전용(그룹이 적었다는 표시와 함께), 공용 태그는 비운다
     const own = who && v.prompt.trim()
     const tags = own ? { prompt: '', perCharacter: { [who]: v.prompt }, groupTags: { [who]: v.prompt } } : { prompt: v.prompt }
-    const r = addValue(p, axisId, { label: v.label, ...(slug ? { slug } : {}), ...tags })
+    const r = addValue(p, axisId, { label: v.label, ...(slug ? { slug, ...(v.slugAuto ? { slugAuto: true as const } : {}) } : {}), ...tags })
     p = r.project
     added.push(r.id)
     if (own) tagged.push(r.id)
@@ -408,7 +522,8 @@ export function applyAxisTemplate(
       excluded = {
         id: newId(),
         when: { [CHARACTER_AXIS]: others.map((c) => c.id), [axisId]: values },
-        note: `${t.title}: 태그가 ${t.fromGroup!.characterName} 전용이라 다른 캐릭터 조합은 뺌`
+        note: `${t.title}: 태그가 ${t.fromGroup!.characterName} 전용이라 다른 캐릭터 조합은 뺌`,
+        ownerOnly: who
       }
       p = { ...p, exclusions: [...p.exclusions, excluded] }
       // 이 축에 다른 캐릭터가 쓸 값이 하나도 남지 않으면(새 축) 그 캐릭터들은 행렬에서 통째로 빠진다 —
@@ -430,7 +545,17 @@ export function applyAxisTemplate(
     shared: fills.length,
     excluded,
     ...(othersBase ? { othersBase } : {}),
-    undo: { axisId, newAxis, kept, added: [...added], per: perUndo, ...(sharedUndo.length ? { shared: sharedUndo } : {}), moved }
+    lifted: lift?.lifted ?? [],
+    undo: {
+      axisId,
+      newAxis,
+      kept,
+      added: [...added],
+      per: perUndo,
+      ...(sharedUndo.length ? { shared: sharedUndo } : {}),
+      ...(lift?.change.removed.length ? { rules: lift.change } : {}),
+      moved
+    }
   }
 }
 
@@ -455,8 +580,20 @@ export function undoAxisTemplate(project: Project, u: TemplateUndo): Project | n
     if (it.queued > 0 || it.generating > 0) return null
     if (!(it.key in u.moved) && it.images.length) return null
   }
+  // 푼 "조합만" 규칙: 대신 넣은 규칙을 그 사이 고치거나 지웠으면 되돌리지 않는다 (사용자가 고친 것을 덮지 않게)
+  const rules = u.rules
+  if (rules && !rules.added.every((a) => project.exclusions.some((r) => r.id === a.id && sameRule(r, a)))) return null
+  let exclusions = project.exclusions
+  if (rules) {
+    const drop = new Set(rules.added.map((r) => r.id))
+    const next = exclusions.filter((r) => !drop.has(r.id))
+    for (const { rule, index } of [...rules.removed].sort((a, b) => a.index - b.index))
+      if (!next.some((r) => r.id === rule.id)) next.splice(Math.min(index, next.length), 0, rule)
+    exclusions = next
+  }
   let p: Project = {
     ...project,
+    exclusions,
     axes: project.axes.map((a) =>
       a.id !== u.axisId
         ? a
@@ -556,6 +693,8 @@ export interface TemplateResult {
   othersKept?: string
   /** 빠른 시작 세트가 채운 빈 공용 태그 수 (sharedFills) */
   sharedFilled?: number
+  /** 그 캐릭터도 태그를 받게 되어 "조합만" 제외 규칙에서 푼 것 ("하늘 × 미소·윙크") */
+  lifted?: string
 }
 
 /**
@@ -566,7 +705,7 @@ export function templateResultText(r: TemplateResult): string {
   const keep = r.keepLabel ? `지금까지의 그림은 "${r.keepLabel}"에` : ''
   const who = r.characterName ?? '캐릭터'
   const out = r.othersOut
-    ? `${who} 조합만 만듭니다 (${r.othersOut} 조합은 ${r.othersBase ? `태그 없는 "${r.othersBase}"만` : '제외 규칙으로 뺌'}${
+    ? `${who} 조합만 만듭니다 (${r.othersOut} 조합은 ${r.othersBase ? `태그 없는 "${r.othersBase}"만 · ${who}도 한 벌` : '제외 규칙으로 뺌'}${
         r.othersKept ? ` · 지금까지의 그림이 있는 ${r.othersKept}만 둠` : ''
       })`
     : ''
@@ -579,6 +718,7 @@ export function templateResultText(r: TemplateResult): string {
   if (own) parts.push(own)
   if (fill) parts.push(r.added ? fill : `"${r.axisName}" 축의 ${fill}`)
   if (r.perApplied) parts.push(`${r.added ? '' : `"${r.axisName}" 축에 `}${who} 전용 태그 ${r.perApplied}개를 넣었습니다`)
+  if (r.lifted) parts.push(`제외됐던 ${r.lifted} 조합도 만듭니다`)
   if (r.perKept) parts.push(`있던 값 ${r.perKept}개는 그대로`)
   if (keep) parts.push(keep)
   return parts.length ? parts.join(' · ') : `"${r.axisName}" 축은 그대로입니다`

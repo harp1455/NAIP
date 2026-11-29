@@ -4,7 +4,9 @@
  * 이미 그림이 있는데 세트가 새 축이 되면 지금까지의 그림이 값 하나의 조합으로 들어가니, 어느 값에 둘지 먼저 묻는다.
  * 변형 그룹이 있던 값의 그 캐릭터 태그를 바꾸게 되면 무엇이 바뀌는지 보여 주고 먼저 묻는다 (적어 둔 전용 태그를 말없이 덮어쓰지 않게).
  * 변형 그룹의 태그는 그 캐릭터 조합에만 들어간다 (새 값도). 다른 캐릭터가 있으면 그 캐릭터들 × 새 값 조합을 만들지 먼저 묻는다
- * (만들면 태그 없는 같은 프롬프트가 값마다 한 벌씩 생성된다 — 기본은 제외 규칙으로 빼기). 넣은 뒤 알림의 "되돌리기"로 되돌린다
+ * (만들면 태그 없는 같은 프롬프트가 값마다 한 벌씩 생성된다 — 기본은 제외 규칙으로 빼기). 뒤에 그 캐릭터들도 그 값의 태그를 받게 되면
+ * (자기 그룹의 전용 태그, 빠른 시작 세트가 채운 공용 태그) 그 제외를 풀고, 세트 줄·질문·알림이 "제외됐던 하늘 × 미소 조합도 만듦"이라고 알린다.
+ * 넣은 뒤 알림의 "되돌리기"로 되돌린다
  */
 import { useMemo, useState, type ReactNode } from 'react'
 import { Plus, Sparkles, UserRound } from 'lucide-react'
@@ -16,15 +18,18 @@ import {
   groupTemplate,
   keepValueFor,
   missingTemplateValues,
+  pairExcluded,
   perCharacterToApply,
   perCharacterUpdates,
   sharedFills,
   templateCarry,
   templateResultText,
+  templatePairs,
   templateTarget,
   useProjects,
   type AxisKind,
   type AxisTemplate,
+  type LiftedPair,
   type PerCharacterMode,
   type Project
 } from '../../project'
@@ -83,7 +88,8 @@ export function insertTemplate(
       othersOut: outIds.length ? nameList(p.characters.filter((c) => outIds.includes(c.id))) : undefined,
       othersBase: pre.othersBase ? labelOf(pre.othersBase) : undefined,
       othersKept: keptForImages.length ? keptForImages.map(labelOf).join('·') : undefined,
-      sharedFilled: fills
+      sharedFilled: fills,
+      lifted: pre.lifted.length ? liftText(p, axisAfter, pre.lifted) : undefined
     }),
     false,
     {
@@ -109,6 +115,33 @@ function nameList(list: readonly { name: string }[]): string {
   return list.length > 2 ? `${head} 외 ${list.length - 2}명` : head
 }
 
+/** "미소·윙크", 넷 넘으면 "미소·윙크·화남·울음 외 2개" */
+function labelList(labels: readonly string[]): string {
+  const head = labels.slice(0, 4).join('·')
+  return labels.length > 4 ? `${head} 외 ${labels.length - 4}개` : head
+}
+
+/**
+ * 제외 규칙에서 푼 캐릭터 × 값 — 같은 값들을 푼 캐릭터끼리 묶어 "하늘 × 미소·윙크", "하늘·유령 × 윙크".
+ * 묶음이 셋 이상이면 앞의 둘만 보이고 "외"를 붙인다
+ */
+function liftText(p: Project, axis: { values: readonly { id: string; label: string }[] } | undefined, pairs: readonly LiftedPair[]): string {
+  const byChar = new Map<string, string[]>()
+  for (const x of pairs) byChar.set(x.characterId, [...(byChar.get(x.characterId) ?? []), x.valueId])
+  const groups = new Map<string, { chars: string[]; values: string[] }>()
+  for (const [c, values] of byChar) {
+    const key = values.join(',')
+    const g = groups.get(key) ?? { chars: [], values }
+    g.chars.push(c)
+    groups.set(key, g)
+  }
+  const label = (id: string): string => axis?.values.find((v) => v.id === id)?.label ?? '?'
+  const parts = [...groups.values()].map(
+    (g) => `${nameList(g.chars.map((c) => ({ name: p.characters.find((x) => x.id === c)?.name ?? '?' })))} × ${labelList(g.values.map(label))}`
+  )
+  return parts.length > 2 ? `${parts.slice(0, 2).join(', ')} 외` : parts.join(', ')
+}
+
 /**
  * 세트 한 줄 설명 — 어디에 무엇이 들어가는지 (지금까지의 그림이 옮겨지면 그것도).
  * 변형 그룹이 새 값을 더하고 다른 캐릭터가 있으면 그 캐릭터들 조합은 태그 없이 만들어진다고 (others)
@@ -122,12 +155,21 @@ function templateNote(p: Project, t: AxisTemplate): { text: string; full: boolea
   const others = asksOthers(p, t) ? `태그는 ${t.fromGroup!.characterName} 조합에만 · ${nameList(rest)} 조합을 만들지 먼저 묻습니다` : null
   if (!target) return { text: `새 "${t.axisName}" 축으로 ${t.values.length}개`, full: false, carry: carryText, others }
   const n = missing.length
-  const per = perCharacterUpdates(target, t).length
+  const updates = perCharacterUpdates(target, t)
+  const per = updates.length
   const perText = per && t.fromGroup ? `${t.fromGroup.characterName} 태그가 다른 있던 값 ${per}개는 바꿀지 묻습니다` : ''
-  // 빠른 시작 세트: 그룹에서 가져와 공용 태그가 빈 값은 세트 태그로 채운다
+  // 빠른 시작 세트: 그룹에서 가져와 공용 태그가 빈 값은 세트 태그로 채운다 (이름이 다르면 "미소←웃음")
   const fills = sharedFills(target, t)
-  const fillText = fills.length ? `공용 태그가 빈 ${fills.length}개(${fills.map((f) => f.label).join('·')})는 세트 태그로 채움` : ''
-  const extra = [perText, fillText].filter(Boolean).join(' · ')
+  const fillText = fills.length
+    ? `공용 태그가 빈 ${fills.length}개(${fills.map((f) => (f.from ? `${f.label}←${f.from}` : f.label)).join('·')})는 세트 태그로 채움`
+    : ''
+  // 채우면 다른 캐릭터도 그 태그를 받으니 "조합만" 제외 규칙에서 그 값을 푼다
+  const lifted = fills.length ? applyAxisTemplate(p, t).lifted : []
+  const liftNote = lifted.length ? `제외됐던 ${liftText(p, target, lifted)} 조합도 만듦` : ''
+  // 이름이 다른데 괄호 안 파일 이름이 같아 있는 값으로 보는 것 (위에서 이미 이름을 보인 것은 빼고)
+  const pairs = templatePairs(target, t).filter((x) => !fills.some((f) => f.from === x.label) && !updates.some((u) => u.from === x.label))
+  const pairText = pairs.length ? `같은 파일 이름이라 있는 값으로 봄: ${pairs.map((x) => `${x.label}→${x.to}`).join('·')}` : ''
+  const extra = [perText, fillText, liftNote, pairText].filter(Boolean).join(' · ')
   if (n) return { text: `"${target.name}" 축에 없는 ${n}개만 더함${extra ? ` · ${extra}` : ''}`, full: false, carry: carryText, others }
   return extra
     ? { text: `"${target.name}" 축에 모두 있음 · ${extra}`, full: false, carry: null, others: null }
@@ -143,7 +185,8 @@ function asksOthers(p: Project, t: AxisTemplate): boolean {
  * 변형 그룹을 넣기 전 — 있던 값 중 이 캐릭터의 태그가 그룹과 다른 것을 보여 주고 어떻게 할지 묻는다.
  * 전용 태그를 이미 적어 둔 값은 "덮어씀"으로 따로 표시하고, 그것만 두고 나머지를 바꾸는 길도 준다.
  * 적어 둔 전용 태그를 덮어쓰게 되면 덮어쓰지 않는 쪽이 주 단추이고 덮어쓰기는 맨 아래 보통 단추다.
- * 그룹 항목 이름이 값 이름과 다르면(괄호 안 파일 이름이 같아 같은 값으로 본 것) "웃음 ← 미소"처럼 함께 보인다
+ * 그룹 항목 이름이 값 이름과 다르면(괄호 안 파일 이름이 같아 같은 값으로 본 것) "웃음 ← 미소"처럼 함께 보인다.
+ * 앞서 다른 캐릭터의 그룹을 "조합만"으로 넣어 이 캐릭터 × 그 값이 빠져 있으면 바꿀 때 그 제외를 푼다고 알린다
  */
 export function PerCharacterChoice(props: {
   project: Project
@@ -189,6 +232,9 @@ export function PerCharacterChoice(props: {
               <span className={u.replace ? 'text-[11px] text-danger' : 'text-[11px] text-dim'}>
                 {u.replace ? `적어 둔 ${who} 전용 태그를 덮어씀` : u.group ? `전에 그룹에서 넣은 태그를 새 태그로` : `공용 태그 대신 ${who} 전용으로`}
               </span>
+              {target && t.fromGroup && pairExcluded(props.project, target.id, t.fromGroup.characterId, u.valueId, true) && (
+                <span className="text-[11px] text-tag-meta">바꾸면 제외됐던 {who} 조합도 만듦</span>
+              )}
             </span>
             <span className="block break-words font-mono text-[11px] text-dim line-through">{u.before || '(비어 있음)'}</span>
             <span className="block break-words font-mono text-[11px]">{u.prompt}</span>
@@ -244,7 +290,7 @@ export function OthersChoice(props: { project: Project; template: AxisTemplate; 
         <span>{who} 조합만 만들기</span>
         <span className="whitespace-normal text-[11px] font-normal opacity-80">
           {base
-            ? `${others} 조합은 태그 없는 "${base}" 값을 더해 거기서 한 벌만 만듭니다 (나머지는 제외 규칙)`
+            ? `태그 없는 "${base}" 값을 더해 ${others} 조합은 거기서 한 벌만 만듭니다 (${who}도 "${base}" 한 벌 · 나머지는 제외 규칙)`
             : `${others} × 새 값은 제외 규칙으로 뺍니다 (설정의 제외 규칙에서 지울 수 있음)`}
         </span>
       </Button>

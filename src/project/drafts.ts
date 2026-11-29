@@ -9,9 +9,14 @@ export interface ExclusionDraft {
   note: string
 }
 
-export function exclusionFromDraft(id: string, d: ExclusionDraft): ExclusionRule {
+/**
+ * 초안 → 저장할 규칙. prev(고치던 규칙)가 변형 그룹 "조합만"이 만든 규칙(ownerOnly)이면 고른 값을 바꾸지 않았을 때만
+ * 그 표시를 둔다 (뒤에 그 캐릭터가 태그를 받으면 앱이 풀 수 있게). 값을 바꿔 저장하면 사용자 규칙이 된다
+ */
+export function exclusionFromDraft(id: string, d: ExclusionDraft, prev?: ExclusionRule | null): ExclusionRule {
   const when = Object.fromEntries(Object.entries(d.when).filter(([, v]) => v.length))
-  return { id, when, ...(d.note.trim() ? { note: d.note.trim() } : {}) }
+  const rule: ExclusionRule = { id, when, ...(d.note.trim() ? { note: d.note.trim() } : {}) }
+  return prev?.ownerOnly && exclusionShape({ when }) === exclusionShape({ when: prev.when }) ? { ...rule, ownerOnly: prev.ownerOnly } : rule
 }
 
 /** 축마다 값 순서와 상관없이 같은지 보려고 정렬한 모양 */

@@ -277,7 +277,7 @@ export const useProjects = create<ProjectsState>()(
           update(projectId, (p) => ({
             ...p,
             axes: p.axes.map((a) =>
-              a.id === axisId ? { ...a, values: a.values.map((v) => (v.id === valueId ? { ...v, ...patch } : v)) } : a
+              a.id === axisId ? { ...a, values: a.values.map((v) => (v.id === valueId ? model.patchedValue(v, patch) : v)) } : a
             )
           })),
         removeValue: (projectId, axisId, valueId) => update(projectId, (p) => model.removeValue(p, axisId, valueId)),

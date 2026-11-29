@@ -292,6 +292,16 @@ export function addValue(
   }
 }
 
+/**
+ * 값 고치기 — 파일 이름을 바꾸면 "앱이 지어낸 파일 이름" 표시(slugAuto)는 지운다 (사용자가 정한 파일 이름이 되어,
+ * 세트·변형 그룹을 넣을 때 같은 파일 이름의 값을 같은 값으로 본다)
+ */
+export function patchedValue(v: AxisValue, patch: Partial<Omit<AxisValue, 'id'>>): AxisValue {
+  const next: AxisValue = { ...v, ...patch }
+  if ('slug' in patch && (patch.slug ?? '') !== (v.slug ?? '')) delete next.slugAuto
+  return next
+}
+
 /** 값을 가리키는 제외·덮어쓰기·분류 규칙 정리 */
 function removeValueRefs(p: Project, axisId: string, valueId: string): Project {
   return {

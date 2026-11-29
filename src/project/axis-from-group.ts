@@ -71,32 +71,46 @@ const plainName = (s: string): boolean => /^[A-Za-z0-9 _-]+$/.test(s)
 
 /**
  * 그룹 항목 → 축 값. 이름은 항목 이름(괄호 안은 여러 줄 붙여넣기처럼 파일 이름), 없으면 프롬프트 첫 조각.
- * 파일 이름은 괄호 안 → (이름이 한글 등이면) 프롬프트 첫 태그. 같은 이름·파일 이름이 겹치면 뒤에 _2 / " 2"를 붙인다.
+ * 파일 이름은 괄호 안 → (이름이 한글 등이면) 프롬프트 첫 태그. 같은 이름·파일 이름이 겹치면 뒤에 _2 / " 2"를 붙인다 —
+ * 사용자가 정한 파일 이름(괄호 안, 영문 이름 그대로)이 먼저이고, 프롬프트에서 지어낸 것이 비켜 간다
+ * ("미소: smile, …"가 앞에 있어도 뒤의 "웃음2 (smile)"은 smile 그대로 — 축의 smile 값과 같은 값으로 보인다).
  * 프롬프트에서 지어낸 파일 이름은 slugAuto — 축의 있던 값과 같은지 볼 때 쓰지 않는다 ("미소"·"웃음"이 둘 다 smile이어도
  * 다른 값). 이름도 프롬프트도 빈 항목("없음" 선택지)은 뺀다
  */
 export function groupValues(group: VariationGroup): AxisTemplateValue[] {
-  const out: AxisTemplateValue[] = []
   const labels = new Set<string>()
-  const slugs = new Set<string>()
+  const files = new Set<string>()
   const unique = (base: string, used: Set<string>, sep: string): string => {
     let name = base
     for (let n = 2; used.has(name.toLowerCase()); n++) name = `${base}${sep}${n}`
     used.add(name.toLowerCase())
     return name
   }
+  const rows: { label: string; prompt: string; given?: string; auto: boolean }[] = []
   for (const item of group.items) {
     const prompt = item.prompt.trim()
     const split = splitLabelSlug(item.label)
     const rawLabel = split.label || prompt.split(',')[0].trim().slice(0, 30)
     if (!rawLabel && !prompt) continue
     const label = unique(rawLabel || '이름 없음', labels, ' ')
-    const auto = !split.slug && !plainName(label)
-    const rawSlug = split.slug ?? (auto ? slugFromPrompt(prompt) : undefined)
-    const slug = rawSlug ? unique(rawSlug, slugs, '_') : undefined
-    out.push({ label, ...(slug ? { slug, ...(auto ? { slugAuto: true } : {}) } : {}), prompt })
+    rows.push({ label, prompt, given: split.slug, auto: !split.slug && !plainName(label) })
   }
-  return out
+  const slugs = new Map<number, string>()
+  // 1) 괄호 안 파일 이름 2) 파일 이름 없는 영문 이름(그대로 파일 이름 — 겹치면 _2를 붙인 파일 이름을 준다) 3) 지어낸 파일 이름
+  rows.forEach((r, i) => r.given && slugs.set(i, unique(r.given, files, '_')))
+  rows.forEach((r, i) => {
+    if (r.given || r.auto) return
+    if (files.has(r.label.toLowerCase())) slugs.set(i, unique(r.label, files, '_'))
+    else files.add(r.label.toLowerCase())
+  })
+  rows.forEach((r, i) => {
+    const made = r.auto ? slugFromPrompt(r.prompt) : undefined
+    if (made) slugs.set(i, unique(made, files, '_'))
+  })
+  return rows.map((r, i) => {
+    const slug = slugs.get(i)
+    return { label: r.label, ...(slug ? { slug, ...(r.auto ? { slugAuto: true as const } : {}) } : {}), prompt: r.prompt }
+  })
 }
 
 /** 그룹 하나를 넣을 세트 (applyAxisTemplate · templateCarry · CarryChoice가 그대로 쓴다) */
