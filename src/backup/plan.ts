@@ -30,6 +30,11 @@ export interface CollectionSchema {
   nameField?: string
   /** 이름이 겹치는지 따지는 범위 (예: 같은 폴더 안에서만) */
   scopeField?: string
+  /**
+   * 백업에 이 배열이 아예 없으면(그 칸이 생기기 전 백업) 덮어써도 지금 것을 그대로 둔다 —
+   * 스토어가 그렇게 불러오므로 덮어쓰기 미리보기도 "사라지는 것"으로 세지 않는다 (예: 0.14 출연 세트)
+   */
+  keptWhenMissing?: boolean
 }
 
 export interface SectionSchema {
@@ -87,7 +92,9 @@ export const RESTORE_SCHEMA: { sections: Record<DataSectionId, SectionSchema>; r
     characters: {
       collections: [
         { key: 'folders', nameField: 'name' },
-        { key: 'characters', nameField: 'name', scopeField: 'folderId' }
+        { key: 'characters', nameField: 'name', scopeField: 'folderId' },
+        // 0.14 출연 세트 — 캐릭터·폴더 다음에 (세트 안 슬롯이 바뀐 캐릭터·폴더 id 를 따라가게)
+        { key: 'castSets', nameField: 'name', keptWhenMissing: true }
       ]
     },
     scenes: {
@@ -126,6 +133,11 @@ export const RESTORE_SCHEMA: { sections: Record<DataSectionId, SectionSchema>; r
     { section: 'characters', path: 'slots[].charId', when: { field: 'mode', notEquals: 'fixed' }, target: { section: 'characters', key: 'characters' } },
     { section: 'characters', path: 'slots[].candidates[].id', when: { field: 'kind', equals: 'char' }, target: { section: 'characters', key: 'characters' }, onMissing: 'drop' },
     { section: 'characters', path: 'slots[].candidates[].id', when: { field: 'kind', equals: 'folder' }, target: { section: 'characters', key: 'folders' }, onMissing: 'drop' },
+    // 0.14 출연 세트 안의 슬롯도 같은 규칙 (없는 캐릭터·폴더는 세트를 불러올 때도 뺀다)
+    { section: 'characters', path: 'castSets[].slots[].charId', when: { field: 'mode', equals: 'fixed' }, target: { section: 'characters', key: 'characters' }, onMissing: 'drop' },
+    { section: 'characters', path: 'castSets[].slots[].charId', when: { field: 'mode', notEquals: 'fixed' }, target: { section: 'characters', key: 'characters' } },
+    { section: 'characters', path: 'castSets[].slots[].candidates[].id', when: { field: 'kind', equals: 'char' }, target: { section: 'characters', key: 'characters' }, onMissing: 'drop' },
+    { section: 'characters', path: 'castSets[].slots[].candidates[].id', when: { field: 'kind', equals: 'folder' }, target: { section: 'characters', key: 'folders' }, onMissing: 'drop' },
     // 에셋 프로젝트 → 캐릭터 라이브러리·바이브·레퍼런스 (libraryId 가 없어지면 null = 프로젝트 전용 캐릭터)
     { section: 'projects', path: 'projects[].characters[].libraryId', target: { section: 'characters', key: 'characters' } },
     { section: 'projects', path: 'projects[].characters[].vibeIds[]', target: { section: 'vibes', key: 'vibes' } },
@@ -425,6 +437,8 @@ export function planRestore(current: BackupData, incoming: BackupData, opts: Pla
       applyRefs(() => true)
       result = incObj
       for (const c of [...(schema.collections ?? []), ...(schema.addMissing ?? [])]) {
+        // 백업에 없는 칸이라 지금 것을 그대로 두는 목록 — 바뀌는 것이 없다
+        if ('keptWhenMissing' in c && c.keptWhenMissing && !Array.isArray(incObj[c.key])) continue
         const before = new Map(itemsOf(curObj[c.key]).map((x) => [keyOf(x), x]))
         const after = itemsOf(incObj[c.key])
         const afterIds = new Set(after.map(keyOf))

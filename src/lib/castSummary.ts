@@ -1,5 +1,7 @@
 import {
+  liveCursorKeys,
   orderedCandidates,
+  slotCarriesOver,
   variationGroupLabel,
   VARIATION_MODES,
   weightedCandidates,
@@ -60,6 +62,11 @@ export function slotProblem(slot: CastSlot, characters: readonly CastCharacter[]
   return pool.some((p) => p.weight > 0) ? null : '비중이 모두 0'
 }
 
+/** 무작위·확률 슬롯에서 실제로 뽑힐 수 있는 캐릭터 수 (비중 0은 세지 않는다) */
+export function drawableCount(slot: CastSlot, characters: readonly CastCharacter[]): number {
+  return weightedCandidates(slot, characters).filter((p) => p.weight > 0).length
+}
+
 /** 접은 "출연 슬롯" — 켜진 슬롯마다 짧게: 민지, 무작위 3명, 순차 2명, 확률 40% */
 export function castSlotsSummary(slots: readonly CastSlot[], characters: readonly CastCharacter[]): string {
   if (!slots.length) return '없음'
@@ -71,7 +78,7 @@ export function castSlotsSummary(slots: readonly CastSlot[], characters: readonl
         case 'fixed':
           return characters.find((c) => c.id === s.charId)?.name ?? '빈 고정'
         case 'random':
-          return `무작위 ${weightedCandidates(s, characters).length}명`
+          return `무작위 ${drawableCount(s, characters)}명`
         case 'sequential':
           return `순차 ${orderedCandidates(s, characters).length}명`
         case 'chance':
@@ -133,4 +140,49 @@ export function variationsWarning(groups: readonly VariationGroup[]): string | n
 /** 접은 "라이브러리" — 12명 · 폴더 3개 */
 export function librarySummary(characters: readonly unknown[], folderCount: number): string {
   return folderCount ? `${characters.length}명 · 폴더 ${folderCount}개` : `${characters.length}명`
+}
+
+/**
+ * 순차 슬롯의 다음 차례 (저장된 순서 자리 기준 — 다음 생성이 쓸 것).
+ * at = 지나간 차례 수(0이면 아직 처음), next = 다음에 나올 이름 (끝난 "한 바퀴만"이면 null).
+ * 이어 가지 않는 슬롯(장마다 + 한 바퀴만, slotCarriesOver)은 배치마다 처음부터라 늘 첫 후보
+ */
+export function slotSequenceNext(
+  slot: CastSlot,
+  characters: readonly CastCharacter[],
+  cursors: Readonly<Record<string, number>>,
+  options: Pick<CastOptions, 'scope'>
+): { at: number; next: string | null } | null {
+  if (slot.mode !== 'sequential') return null
+  const list = orderedCandidates(slot, characters)
+  if (!list.length) return null
+  const saved = slotCarriesOver(slot, options) ? cursors[`slot:${slot.id}`] : 0
+  const at = Math.max(0, Math.floor(typeof saved === 'number' && Number.isFinite(saved) ? saved : 0))
+  return { at, next: !slot.wrap && at >= list.length ? null : list[at % list.length].name }
+}
+
+/**
+ * 지금 이어 가는 순차 슬롯·변형 그룹 중 첫 차례를 지난 것이 있는가 — 뽑기 설정의 "순서 이어 가는 중"과 "순서 처음부터".
+ * 쓰이지 않는 옛 자리(지운 슬롯·그룹, 다른 모드로 바꾼 것)는 세지 않는다
+ */
+export function sequenceMoved(
+  cursors: Readonly<Record<string, number>> | undefined,
+  slots: readonly CastSlot[],
+  characters: readonly CastCharacter[],
+  options: Pick<CastOptions, 'scope'>
+): boolean {
+  const live = liveCursorKeys(slots, characters, options)
+  return Object.entries(cursors ?? {}).some(([k, v]) => v > 0 && live.has(k))
+}
+
+/** 순차 변형 그룹의 다음 항목 (그 캐릭터의 저장된 순서 자리 기준) */
+export function groupSequenceNext(
+  g: VariationGroup,
+  charId: number,
+  cursors: Readonly<Record<string, number>>
+): { at: number; next: string } | null {
+  if (g.mode !== 'sequential' || !g.items.length) return null
+  const at = Math.max(0, Math.floor(cursors[`var:${charId}:${g.id}`] ?? 0))
+  const item = g.items[at % g.items.length]
+  return { at, next: item.label.trim() || item.prompt.trim() || '(빈 항목)' }
 }

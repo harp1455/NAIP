@@ -1,11 +1,54 @@
-import { useState, type ReactNode } from 'react'
-import { ArrowDown, ArrowUp, Check, Copy, Folder, Plus, Search, Trash2, User, X } from 'lucide-react'
-import { SLOT_MODES, orderedCandidates, weightedCandidates, type CastSlot, type SlotCandidate } from '../nai/cast'
-import { slotProblem } from '../lib/castSummary'
-import { useSectionOpen } from '../lib/sections'
+import { useLayoutEffect, useState, type ReactNode } from 'react'
+import { ArrowDown, ArrowUp, Check, Copy, Folder, Plus, RotateCcw, Search, Trash2, User, X } from 'lucide-react'
+import {
+  SLOT_MODES,
+  orderedCandidates,
+  slotCarriesOver,
+  weightedCandidates,
+  type CastCursors,
+  type CastOptions,
+  type CastSlot,
+  type SlotCandidate
+} from '../nai/cast'
+import { drawableCount, slotProblem, slotSequenceNext } from '../lib/castSummary'
+import { setSectionsOpen, useSectionOpen } from '../lib/sections'
 import { cx } from '../lib/util'
-import { candidateName, useCharacters, type CharFolder, type Character } from '../stores/characters'
+import { candidateName, useCharacters, type CharFolder, type Character, type RemovedSlots } from '../stores/characters'
+import { toast } from '../stores/toast'
 import { Button, IconButton, Row, Section, Sheet, SliderRow, Stepper, Toggle } from './ui'
+
+/**
+ * 처음 열 때 채울 것이 있는 구역(새 슬롯·빈 후보, 새 캐릭터의 프롬프트 칸)은 기억한 접힘 대신 펼쳐서 시작한다.
+ * 그런 구역은 이번에만 쓰는 열쇠(`<열쇠>~new`)를 쓰고 열 때 펼친다 — 다른 슬롯·캐릭터에 기억한 접힘은 그대로 둔다.
+ * 어느 구역이 그런지는 연 순간에 정한다 (후보를 넣자마자 기억한 접힘으로 도로 접히지 않게)
+ */
+export function useFreshKeys<K extends string>(
+  base: Readonly<Record<K, string>>,
+  fresh: () => Partial<Record<K, boolean>>
+): Record<K, string> {
+  const [keys] = useState(() => {
+    const f = fresh()
+    const out = { ...base } as Record<K, string>
+    for (const k of Object.keys(base) as K[]) if (f[k]) out[k] = `${base[k]}~new`
+    return out
+  })
+  useLayoutEffect(() => {
+    const opened = (Object.keys(keys) as K[]).filter((k) => keys[k] !== base[k]).map((k) => keys[k])
+    if (opened.length) setSectionsOpen(opened, true)
+    // 연 순간 한 번만
+  }, []) // eslint-disable-line react-hooks/exhaustive-deps
+  return keys
+}
+
+/** 내린 슬롯 알림 — "되돌리기"로 그 자리에 되돌린다 (순차 슬롯의 순서 자리도) */
+export function toastRemovedSlots(r: RemovedSlots | null, text?: string): void {
+  if (!r) return
+  const n = r.removed.length
+  toast(text ?? (n > 1 ? `슬롯 ${n}개를 내렸습니다` : '슬롯을 내렸습니다'), false, {
+    label: '되돌리기',
+    run: () => useCharacters.getState().restoreSlots(r)
+  })
+}
 
 /** 몇 개 중 하나를 고르는 칩 줄 (모드 선택용) */
 export function Segmented<T extends string>(props: {
@@ -39,7 +82,8 @@ export function Segmented<T extends string>(props: {
 export function slotSummary(
   slot: CastSlot,
   characters: readonly Character[],
-  folders: readonly CharFolder[]
+  folders: readonly CharFolder[],
+  seq?: { cursors: CastCursors; options: Pick<CastOptions, 'scope'> }
 ): { title: string; sub: string; short: string } {
   const names = slot.candidates.map((c) => candidateName(c, characters, folders))
   const list = names.length > 3 ? `${names.slice(0, 3).join(', ')} 외 ${names.length - 3}` : names.join(', ')
@@ -48,14 +92,17 @@ export function slotSummary(
     case 'fixed':
       return { title: fixedName ?? '(캐릭터를 고르세요)', sub: '고정', short: fixedName ?? '고정' }
     case 'random': {
-      const n = weightedCandidates(slot, characters).length
+      // 비중 0인 후보는 뽑히지 않으니 세지 않는다
+      const n = drawableCount(slot, characters)
       return { title: list || '(후보를 추가하세요)', sub: `무작위 · ${n}명 중`, short: '무작위' }
     }
     case 'sequential': {
       const n = orderedCandidates(slot, characters).length
+      const at = seq ? slotSequenceNext(slot, characters, seq.cursors, seq.options) : null
+      const next = at && at.at > 0 ? (at.next ? ` · 다음 ${at.next}` : ' · 끝남') : ''
       return {
         title: list || '(후보를 추가하세요)',
-        sub: `순차 · ${n}명${slot.wrap ? '' : ' · 한 바퀴만'}`,
+        sub: `순차 · ${n}명${slot.wrap ? '' : ' · 한 바퀴만'}${next}`,
         short: '순차'
       }
     }
@@ -252,12 +299,12 @@ function CandidatePicker(props: { slot: CastSlot; onClose: () => void }): ReactN
 }
 
 /** 고정 슬롯의 캐릭터 고르기 (하나) */
-function FixedPicker(props: { slot: CastSlot }): ReactNode {
+function FixedPicker(props: { slot: CastSlot; persistKey: string }): ReactNode {
   const { characters, folders, patchSlot } = useCharacters()
   const lib = useLibraryFilter(characters)
   const chosen = characters.find((c) => c.id === props.slot.charId)
   return (
-    <Section persistKey="slot.fixed" title="캐릭터" summary={chosen?.name} warn={chosen ? null : '캐릭터 없음'}>
+    <Section persistKey={props.persistKey} title="캐릭터" summary={chosen?.name} warn={chosen ? null : '캐릭터 없음'}>
       {!chosen && <p className="mb-1.5 text-xs text-danger">캐릭터를 고르세요 — 고르지 않으면 이 슬롯은 비어 있습니다</p>}
       <SearchBox label="캐릭터 찾기" value={lib.query} onChange={lib.setQuery} />
       <div className="scroll-thin -mx-3 mt-2 flex gap-1.5 overflow-x-auto px-3 pb-2">
@@ -314,16 +361,47 @@ function FixedPicker(props: { slot: CastSlot }): ReactNode {
   )
 }
 
-/** 출연 슬롯 편집 — 고친 내용은 바로 반영된다 */
-export function SlotEditor(props: { slotId: number; onClose: () => void }): ReactNode {
+/** 슬롯 편집의 접는 구역 열쇠 ('naip-sections'에 기억 — 모든 슬롯에 같이 적용) */
+const SLOT_SECTIONS = {
+  mode: 'slot.mode',
+  fixed: 'slot.fixed',
+  chance: 'slot.chance',
+  order: 'slot.order',
+  candidates: 'slot.candidates'
+} as const
+
+/**
+ * 출연 슬롯 편집 — 고친 내용은 바로 반영된다.
+ * fresh = "슬롯 추가"로 방금 만든 슬롯: 모드·후보를 펼쳐서 열고, 후보도 캐릭터도 없이 닫으면 슬롯을 넣지 않는다
+ */
+export function SlotEditor(props: { slotId: number; onClose: () => void; fresh?: boolean }): ReactNode {
   const s = useCharacters()
   const slot = s.slots.find((x) => x.id === props.slotId)
   const [picking, setPicking] = useState(false)
-  const [candOpen] = useSectionOpen('slot.candidates')
+  // 비어 있는 것은 기억한 접힘과 상관없이 펼쳐서 연다 (다른 슬롯에서 접은 "후보"가 새 슬롯의 할 일을 가리지 않게)
+  const keys = useFreshKeys(SLOT_SECTIONS, () => ({
+    mode: props.fresh,
+    candidates: !slot?.candidates.length,
+    fixed: slot?.charId === null
+  }))
+  const [candOpen] = useSectionOpen(keys.candidates)
+  /** 방금 만든 슬롯이 아직 비었는가 (후보도 고정 캐릭터도 없음) */
+  const emptyNew = (x: CastSlot | undefined): boolean => !!props.fresh && !!x && !x.candidates.length && x.charId === null
+  const close = (): void => {
+    const now = useCharacters.getState().slots.find((x) => x.id === props.slotId)
+    if (now && emptyNew(now)) {
+      useCharacters.getState().takeSlots([now.id])
+      toast('후보를 고르지 않아 슬롯을 넣지 않았습니다')
+    }
+    props.onClose()
+  }
   if (!slot) return null
   const summary = slotSummary(slot, s.characters, s.folders)
   const problem = slotProblem({ ...slot, enabled: true }, s.characters)
   const index = s.slots.indexOf(slot)
+  const seq = slotSequenceNext(slot, s.characters, s.cursors, s.options)
+  // 장마다 + 한 바퀴만은 배치마다 첫 후보부터 (이어 가지 않는다)
+  const carries = slotCarriesOver(slot, s.options)
   const patch = (p: Partial<Omit<CastSlot, 'id'>>): void => s.patchSlot(slot.id, p)
   const weighted = slot.mode === 'random' || slot.mode === 'chance'
   const totalWeight = slot.candidates.reduce((a, c) => a + Math.max(0, c.weight), 0)
@@ -353,14 +431,16 @@ export function SlotEditor(props: { slotId: number; onClose: () => void }): Reac
     <>
       <Sheet
         title={`슬롯 ${index + 1}`}
-        onClose={props.onClose}
+        onClose={close}
         footer={
           <>
             <Button
               variant="danger"
               onClick={() => {
-                s.removeSlot(slot.id)
+                const r = s.takeSlots([slot.id])
                 props.onClose()
+                // 방금 만든 빈 슬롯은 되돌릴 것이 없다
+                if (!emptyNew(slot)) toastRemovedSlots(r, `슬롯 ${index + 1}을(를) 지웠습니다`)
               }}
             >
               <Trash2 size={16} />
@@ -370,7 +450,7 @@ export function SlotEditor(props: { slotId: number; onClose: () => void }): Reac
               <Copy size={16} />
               복제
             </Button>
-            <Button variant="primary" className="flex-1" onClick={props.onClose}>
+            <Button variant="primary" className="flex-1" onClick={close}>
               완료
             </Button>
           </>
@@ -383,7 +463,7 @@ export function SlotEditor(props: { slotId: number; onClose: () => void }): Reac
             </Row>
           </div>
           <Section
-            persistKey="slot.mode"
+            persistKey={keys.mode}
             title="누가 나올지"
             summary={SLOT_MODES.find((m) => m.value === slot.mode)?.label}
           >
@@ -394,17 +474,19 @@ export function SlotEditor(props: { slotId: number; onClose: () => void }): Reac
               {slot.mode === 'sequential' &&
                 (s.options.scope === 'batch'
                   ? '후보를 위에서부터 차례로 한 명씩, 새 배치마다 다음 사람으로 씁니다. 폴더는 라이브러리 순서로 펼칩니다.'
-                  : '후보를 위에서부터 차례로 한 명씩 씁니다. 폴더는 라이브러리 순서로 펼칩니다.')}
+                  : `후보를 위에서부터 차례로 한 명씩, 장마다 다음 사람으로 씁니다. ${
+                      carries ? '1장씩 생성해도 이어 갑니다.' : '한 바퀴만이라 배치마다 첫 후보부터 씁니다.'
+                    } 폴더는 라이브러리 순서로 펼칩니다.`)}
               {slot.mode === 'chance' && '정한 확률로만 나옵니다. 나올 때는 후보 중 비중에 따라 한 명을 뽑습니다.'}
             </p>
           </Section>
 
           {slot.mode === 'fixed' ? (
-            <FixedPicker slot={slot} />
+            <FixedPicker slot={slot} persistKey={keys.fixed} />
           ) : (
             <>
               {slot.mode === 'chance' && (
-                <Section persistKey="slot.chance" title="확률" summary={`${slot.chance}%`}>
+                <Section persistKey={keys.chance} title="확률" summary={`${slot.chance}%`}>
                   <div className="rounded-lg border border-line bg-field px-3">
                     <SliderRow
                       label="나올 확률"
@@ -419,11 +501,42 @@ export function SlotEditor(props: { slotId: number; onClose: () => void }): Reac
                 </Section>
               )}
               {slot.mode === 'sequential' && (
-                <Section persistKey="slot.order" title="순서" summary={slot.wrap ? '끝까지 가면 처음부터' : '한 바퀴만'}>
+                <Section
+                  persistKey={keys.order}
+                  title="순서"
+                  summary={
+                    seq && seq.at > 0
+                      ? seq.next
+                        ? `다음 ${seq.next}`
+                        : '끝남'
+                      : slot.wrap
+                        ? '끝까지 가면 처음부터'
+                        : carries
+                          ? '한 바퀴만'
+                          : '배치마다 한 바퀴'
+                  }
+                >
                   <div className="rounded-lg border border-line bg-field px-3">
+                    {seq && seq.at > 0 && (
+                      <Row
+                        label={seq.next ? `다음 차례: ${seq.next}` : '순서가 끝났습니다'}
+                        hint={seq.next ? '다음 생성은 이 후보부터 씁니다' : '처음부터를 누를 때까지 이 슬롯은 비웁니다'}
+                      >
+                        <Button onClick={() => s.resetCursors([`slot:${slot.id}`])}>
+                          <RotateCcw size={16} />
+                          처음부터
+                        </Button>
+                      </Row>
+                    )}
                     <Row
                       label="끝까지 가면 처음부터"
-                      hint={slot.wrap ? '후보를 다 쓰면 다시 첫 후보부터' : '후보를 한 바퀴 다 쓰면 그 뒤로는 이 슬롯을 비웁니다'}
+                      hint={
+                        slot.wrap
+                          ? '후보를 다 쓰면 다시 첫 후보부터 — 1장씩 생성해도 다음 후보로 이어 갑니다'
+                          : carries
+                            ? '후보를 한 바퀴 다 쓰면 그 뒤 배치는 이 슬롯을 비웁니다'
+                            : '끄면 배치마다 첫 후보부터 한 바퀴 — 후보보다 많은 장은 이 슬롯을 비웁니다'
+                      }
                     >
                       <Toggle label="끝까지 가면 처음부터" checked={slot.wrap} onChange={(wrap) => patch({ wrap })} />
                     </Row>
@@ -431,7 +544,7 @@ export function SlotEditor(props: { slotId: number; onClose: () => void }): Reac
                 </Section>
               )}
               <Section
-                persistKey="slot.candidates"
+                persistKey={keys.candidates}
                 title={`후보 ${slot.candidates.length}`}
                 summary={slot.candidates.length ? summary.title : fallback ? `없음 — ${fallback.name}` : '없음'}
                 warn={problem}
