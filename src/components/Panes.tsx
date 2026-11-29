@@ -1,41 +1,68 @@
-import { memo, useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Check, CheckSquare, Copy, Download, Search, Share2, Star, Trash2, X } from 'lucide-react'
+import * as db from '../lib/db'
 import type { HistoryMeta } from '../lib/db'
 import { checkerStyle, hasAlphaBackground } from '../lib/alpha'
 import { useLongPress } from '../lib/longpress'
+import { haptic } from '../lib/native'
+import { quickSaveOrOpen, useQuickSaveReady } from '../lib/save'
 import { copyImage, shareHistoryImages } from '../lib/share'
 import { cx } from '../lib/util'
 import { useScrollReset, useVirtualGrid } from '../lib/virtual'
 import { useGeneration } from '../stores/generation'
 import { useScenes } from '../stores/scenes'
 import { useSaver } from '../stores/saver'
-import { imageUrl, useHistory } from '../stores/history'
+import { allFavorite, imageUrl, useHistory } from '../stores/history'
+import { toast } from '../stores/toast'
 import { Button, Empty, IconButton } from './ui'
 
-/** 결과 탭: 가장 최근 결과를 크게 + 최근 결과 스트립 */
+/** 한 번에 공유하는 장수 한도 — 공유 창으로 너무 많이 넘기면 받는 앱이 멈춘다 */
+const SHARE_MAX = 100
+
+const OVERLAY_BUTTON =
+  'no-callout flex h-10 w-10 items-center justify-center rounded-full bg-black/60 text-white active:bg-black/80 disabled:opacity-50'
+
+/**
+ * 결과 탭: 가장 최근 결과를 크게 + 최근 결과 스트립.
+ * 히스토리 탭의 필터(씬·즐겨찾기·검색·미저장)와 상관없이 최근 목록을 쓴다 — 방금 만든 그림이 늘 보이게
+ */
 export function PreviewPane(): ReactNode {
-  const { items, view } = useHistory()
+  const { recent, total, view, recentHasMore, loadMoreRecent, toggleFav } = useHistory()
   const { latestId, setLatest, running, phase, preview } = useGeneration()
-  const meta = items.find((m) => m.id === latestId) ?? items[0]
-  const [url, setUrl] = useState<string | null>(null)
-  const index = meta ? items.findIndex((m) => m.id === meta.id) : -1
+  const meta = recent.find((m) => m.id === latestId) ?? recent[0]
+  const index = meta ? recent.findIndex((m) => m.id === meta.id) : -1
+  /** undefined = 읽는 중, null = 원본 파일이 없다 */
+  const [url, setUrl] = useState<string | null | undefined>(undefined)
+  /** 원본 주소는 있는데 그림을 읽지 못했다 (휴대폰에서 원본 파일이 없는 기록) */
+  const [broken, setBroken] = useState(false)
+  const [saving, setSaving] = useState(false)
+  const quickReady = useQuickSaveReady()
   // 좌우로 밀어 이전·다음 결과 (왼쪽으로 밀면 더 이전에 만든 그림)
   const press = useLongPress(
     () => meta && void copyImage(meta, { haptic: true }),
     (dir) => {
-      const next = items[index + dir]
+      const next = recent[index + dir]
       if (next) setLatest(next.id)
     }
   )
+  // 꾹 누르면 저장 설정(저장 시트)을 연다
+  const savePress = useLongPress(() => meta && void quickSaveOrOpen(meta, true))
 
   useEffect(() => {
-    if (!meta) return setUrl(null)
+    setUrl(undefined)
+    setBroken(false)
+    if (!meta) return
     let live = true
     void imageUrl(meta.id, meta.mime).then((u) => live && setUrl(u))
     return () => {
       live = false
     }
   }, [meta?.id]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  // 목록 끝 근처까지 넘겨 보면 다음 페이지를 읽어 둔다
+  useEffect(() => {
+    if (index >= 0 && index >= recent.length - 3 && recentHasMore) void loadMoreRecent()
+  }, [index, recent.length, recentHasMore, loadMoreRecent])
 
   // 생성 중 스트리밍 미리보기가 있으면 그것을 크게 보여 준다 (완성되면 결과로 바뀐다)
   const streamFrame = running && preview ? preview : null
@@ -48,6 +75,8 @@ export function PreviewPane(): ReactNode {
       </div>
     )
   }
+  const shown = url && !broken ? url : null
+  const missing = url === null || broken
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="relative min-h-0 flex-1 bg-black/40">
@@ -80,22 +109,32 @@ export function PreviewPane(): ReactNode {
           type="button"
           aria-label="이미지 크게 보기 (꾹 누르면 복사)"
           className="no-callout absolute inset-0 touch-pan-y"
-          onClick={() => view(meta.id)}
+          onClick={() => view(meta.id, 'recent')}
           {...press}
         >
           <img
-            src={url ?? meta.thumb}
+            src={shown ?? meta.thumb}
             alt={`생성 이미지 seed ${meta.seed}`}
             draggable={false}
-            style={url && hasAlphaBackground(meta) ? checkerStyle(meta.width, meta.height) : undefined}
-            className={cx('absolute inset-0 h-full w-full object-contain', !url && 'blur-sm')}
+            onError={() => shown && setBroken(true)}
+            style={shown && hasAlphaBackground(meta) ? checkerStyle(meta.width, meta.height) : undefined}
+            className={cx('absolute inset-0 h-full w-full object-contain', url === undefined && 'blur-sm')}
           />
         </button>
         )}
-        {meta && items.length > 1 && !streamFrame && (
-          <span className="pointer-events-none absolute bottom-2 left-2 rounded-full bg-black/60 px-2 py-0.5 font-mono text-[11px] text-white">
-            {index + 1}/{items.length}
-          </span>
+        {meta && !streamFrame && (total > 1 || missing) && (
+          <div className="pointer-events-none absolute inset-x-2 bottom-2 flex items-end gap-1.5">
+            {total > 1 && (
+              <span className="shrink-0 rounded-full bg-black/60 px-2 py-0.5 font-mono text-[11px] text-white">
+                {index + 1}/{Math.max(total, recent.length)}
+              </span>
+            )}
+            {missing && (
+              <span className="ml-auto min-w-0 truncate rounded-full bg-black/70 px-2.5 py-0.5 text-[11px] text-dim">
+                원본 파일이 없어 썸네일만 보입니다
+              </span>
+            )}
+          </div>
         )}
         {running && phase === 'generating' && !streamFrame && (
           <span className="pointer-events-none absolute left-2 top-2 rounded-full bg-black/70 px-2.5 py-1 text-[11px] text-accent">
@@ -106,10 +145,35 @@ export function PreviewPane(): ReactNode {
         <div className="absolute right-2 top-2 flex gap-1.5">
           <button
             type="button"
+            aria-label={meta.fav ? '즐겨찾기에서 빼기' : '즐겨찾기에 넣기'}
+            aria-pressed={!!meta.fav}
+            title="즐겨찾기"
+            onClick={() => void toggleFav(meta.id)}
+            className={OVERLAY_BUTTON}
+          >
+            <Star size={18} className={meta.fav ? 'fill-accent text-accent' : ''} />
+          </button>
+          {/* 지난 저장 설정으로 바로 저장 (처음·이미 저장한 장은 저장 시트). 꾹 누르면 늘 저장 시트 */}
+          <button
+            type="button"
+            aria-label={meta.saved ? '다시 저장' : quickReady ? '바로 저장 (꾹 누르면 저장 설정)' : '저장'}
+            title={meta.saved ? '다시 저장' : quickReady ? '바로 저장' : '저장'}
+            disabled={saving}
+            onClick={() => {
+              setSaving(true)
+              void quickSaveOrOpen(meta).finally(() => setSaving(false))
+            }}
+            {...savePress}
+            className={OVERLAY_BUTTON}
+          >
+            <Download size={18} className={meta.saved ? 'text-ok' : ''} />
+          </button>
+          <button
+            type="button"
             aria-label="클립보드에 복사"
             title="클립보드에 복사"
             onClick={() => void copyImage(meta)}
-            className="flex h-10 w-10 items-center justify-center rounded-full bg-black/60 text-white active:bg-black/80"
+            className={OVERLAY_BUTTON}
           >
             <Copy size={18} />
           </button>
@@ -118,7 +182,7 @@ export function PreviewPane(): ReactNode {
             aria-label="공유"
             title="공유"
             onClick={() => void shareHistoryImages([meta])}
-            className="flex h-10 w-10 items-center justify-center rounded-full bg-black/60 text-white active:bg-black/80"
+            className={OVERLAY_BUTTON}
           >
             <Share2 size={18} />
           </button>
@@ -126,7 +190,7 @@ export function PreviewPane(): ReactNode {
         )}
       </div>
       <ul className="scroll-thin flex shrink-0 gap-1.5 overflow-x-auto border-t border-line p-2">
-        {items.slice(0, 30).map((m) => (
+        {recent.slice(0, 30).map((m) => (
           <li key={m.id} className="shrink-0">
             <StripThumb meta={m} active={m.id === meta?.id} onPick={() => setLatest(m.id)} />
           </li>
@@ -145,7 +209,7 @@ function StripThumb(props: { meta: HistoryMeta; active: boolean; onPick: () => v
       onClick={props.onPick}
       {...press}
       className={cx(
-        'no-callout block h-16 w-16 overflow-hidden rounded-md border-2',
+        'no-callout relative block h-16 w-16 overflow-hidden rounded-md border-2',
         props.active ? 'border-accent' : 'border-transparent'
       )}
     >
@@ -154,12 +218,13 @@ function StripThumb(props: { meta: HistoryMeta; active: boolean; onPick: () => v
       ) : (
         <span className="block h-full w-full bg-raised" />
       )}
+      {props.meta.fav && <Star size={12} className="absolute right-0.5 top-0.5 fill-accent text-accent drop-shadow" />}
     </button>
   )
 }
 
 /**
- * 히스토리 칸 하나 — 누르면 크게 보기(선택 중이면 선택), 꾹 누르면 클립보드에 복사.
+ * 히스토리 칸 하나 — 누르면 크게 보기(선택 중이면 선택), 꾹 누르면 클립보드에 복사(선택 중이면 여기까지 선택).
  * 스크롤할 때 목록이 프레임마다 다시 그려지므로, 바뀐 것이 없는 칸은 다시 그리지 않는다
  */
 const HistoryThumb = memo(function HistoryThumb(props: {
@@ -167,10 +232,11 @@ const HistoryThumb = memo(function HistoryThumb(props: {
   selecting: boolean
   selected: boolean
   onPress: (id: number) => void
+  onHold: (meta: HistoryMeta) => void
 }): ReactNode {
   const m = props.meta
   const on = props.selected
-  const press = useLongPress(() => void copyImage(m, { haptic: true }))
+  const press = useLongPress(() => props.onHold(m))
   // 썸네일 파일이 없으면 원본으로 다시 만든다 (한 장에 한 번)
   useEffect(() => {
     if (!m.thumb) void useHistory.getState().repairThumb(m.id)
@@ -224,8 +290,14 @@ const HistoryThumb = memo(function HistoryThumb(props: {
   )
 })
 
+/** 고른 순서와 상관없이 오래된 것부터 — 일괄 이름의 번호가 만든 순서를 따르게 (id는 만든 시각 순) */
+function oldestFirst(ids: Iterable<number>): number[] {
+  return [...ids].sort((a, b) => a - b)
+}
+
 export function HistoryPane(): ReactNode {
-  const { items, total, hasMore, loadMore, view, remove, filter, setFilter, matchCount } = useHistory()
+  const { items, total, hasMore, loadMore, view, remove, filter, setFilter, matchCount, matchingIds, favoriteIds, setFav } =
+    useHistory()
   const searching = !!filter && 'search' in filter
   const [query, setQuery] = useState(searching ? (filter as { search: string }).search : '')
   const [searchOpen, setSearchOpen] = useState(searching)
@@ -247,6 +319,19 @@ export function HistoryPane(): ReactNode {
       ? (scenes.find((x) => x.id === filter.sceneId)?.name ?? items[0]?.sceneName ?? '삭제된 씬')
       : null
   const [selected, setSelected] = useState<Set<number> | null>(null)
+  const [busy, setBusy] = useState(false)
+  /** 선택 중 마지막으로 누른 칸 — 꾹 누르면 여기서부터 그 칸까지 고른다 */
+  const anchor = useRef<number | null>(null)
+  /** 즐겨찾기인 id (읽어 둔 페이지 밖까지 골랐을 때만 읽는다) */
+  const [favIds, setFavIds] = useState<Set<number> | null>(null)
+  /** 여러 장 즐겨찾기의 결과 (되돌리기) — 선택 줄 바로 아래에 잠깐 */
+  const [notice, setNotice] = useState<{ text: string; undo?: () => void; seq: number } | null>(null)
+  const showNotice = (n: { text: string; undo?: () => void }): void => setNotice((o) => ({ ...n, seq: (o?.seq ?? 0) + 1 }))
+  useEffect(() => {
+    if (!notice) return
+    const t = setTimeout(() => setNotice(null), notice.undo ? 6000 : 2500)
+    return () => clearTimeout(t)
+  }, [notice])
   // 보이는 줄만 그린다 (수만 장이어도 칸 수십 개). 끝 근처까지 내려오면 다음 페이지를 읽는다
   const grid = useVirtualGrid(items.length, { min: 104, gap: 6 })
   useScrollReset(grid.ref, filter)
@@ -256,19 +341,111 @@ export function HistoryPane(): ReactNode {
 
   // 칸에 넘기는 누르기 함수는 늘 같은 것 — 그래야 칸이 다시 그려지지 않는다
   const pressRef = useRef<(id: number) => void>(() => {})
+  const holdRef = useRef<(meta: HistoryMeta) => void>(() => {})
   const onPress = useCallback((id: number) => pressRef.current(id), [])
+  const onHold = useCallback((meta: HistoryMeta) => holdRef.current(meta), [])
+  const startSelecting = (): void => {
+    anchor.current = null
+    setFavIds(null)
+    setSelected(new Set())
+  }
   const toggle = (id: number): void => {
     const next = new Set(selected)
     if (next.has(id)) next.delete(id)
     else next.add(id)
+    anchor.current = id
     setSelected(next)
   }
-  pressRef.current = (id) => (selected ? toggle(id) : view(id))
+  /** 마지막으로 누른 칸부터 이 칸까지 (목록 순서대로) 모두 고른다 */
+  const selectRange = (id: number): void => {
+    const to = items.findIndex((m) => m.id === id)
+    const from = anchor.current === null ? -1 : items.findIndex((m) => m.id === anchor.current)
+    if (to < 0) return
+    if (from < 0) return toggle(id)
+    const next = new Set(selected)
+    for (let i = Math.min(from, to); i <= Math.max(from, to); i++) next.add(items[i].id)
+    anchor.current = id
+    haptic()
+    setSelected(next)
+  }
+  pressRef.current = (id) => (selected ? toggle(id) : view(id, 'history'))
+  holdRef.current = (meta) => (selected ? selectRange(meta.id) : void copyImage(meta, { haptic: true }))
+
+  /** 고른 장 중 읽어 둔 것 (미리 보기용 — 나머지는 저장·공유할 때 읽는다) */
+  const loadedOf = (ids: number[]): HistoryMeta[] => {
+    const byId = new Map(items.map((m) => [m.id, m]))
+    return ids.flatMap((id) => (byId.has(id) ? [byId.get(id)!] : []))
+  }
   const saveSelected = (): void => {
-    if (!selected) return
-    // 오래된 것부터 — 일괄 이름의 번호가 만든 순서를 따르게
-    const picked = items.filter((x) => selected.has(x.id)).reverse()
-    useSaver.getState().open(picked, () => setSelected(null))
+    if (!selected?.size) return
+    const ids = oldestFirst(selected)
+    useSaver.getState().openIds(ids, loadedOf(ids.slice(0, 100)), () => setSelected(null))
+  }
+  const shareSelected = async (): Promise<void> => {
+    if (!selected?.size) return
+    if (selected.size > SHARE_MAX) {
+      toast(`공유는 한 번에 ${SHARE_MAX}장까지 됩니다 (지금 ${selected.size}장). 많이 보내려면 저장을 쓰세요`, true)
+      return
+    }
+    const ids = oldestFirst(selected)
+    const loaded = loadedOf(ids)
+    await shareHistoryImages(loaded.length === ids.length ? loaded : await db.getMetas(ids))
+  }
+  const selectAll = async (): Promise<void> => {
+    // 읽어 둔 페이지만이 아니라 지금 조건에 맞는 것 전부
+    setBusy(true)
+    try {
+      setSelected(new Set(await matchingIds()))
+    } catch (e) {
+      toast(`모두 고르지 못했습니다: ${(e as Error).message}`, true)
+    } finally {
+      setBusy(false)
+    }
+  }
+  // 고른 것이 모두 즐겨찾기면 별 단추는 "빼기", 아니면 "넣기". 모두 선택으로 읽어 둔 페이지 밖까지 골랐으면
+  // 그 장들의 즐겨찾기 여부는 DB에서 id만 읽어 본다 (즐겨찾기만 보는 중에 모두 선택해도 뺄 수 있게)
+  const beyondLoaded = useMemo(() => {
+    if (!selected?.size) return false
+    let shown = 0
+    for (const m of items) if (selected.has(m.id)) shown++
+    return shown < selected.size
+  }, [selected, items])
+  useEffect(() => {
+    if (!beyondLoaded || favIds) return
+    let live = true
+    void favoriteIds()
+      .then((ids) => live && setFavIds(new Set(ids)))
+      .catch((e: unknown) => {
+        // 못 읽으면 넣기로 둔다 (단추가 계속 막혀 있지 않게)
+        console.warn('즐겨찾기 목록을 읽지 못했습니다', e)
+        if (live) setFavIds(new Set())
+      })
+    return () => {
+      live = false
+    }
+  }, [beyondLoaded, favIds, favoriteIds])
+  const unfav = useMemo(() => !!selected && allFavorite(selected, items, favIds), [selected, items, favIds])
+  const favUnknown = beyondLoaded && !favIds
+  /** 즐겨찾기를 바꾸고 결과를 선택 줄 아래에 알린다 (알림이 선택 단추들을 가리지 않게 토스트 대신) */
+  const applyFav = async (ids: number[], on: boolean, undoable: boolean): Promise<void> => {
+    setBusy(true)
+    try {
+      const changed = await setFav(ids, on)
+      setFavIds(null) // 바뀐 것을 다시 읽는다
+      if (!changed.length) showNotice({ text: on ? '이미 모두 즐겨찾기입니다' : '즐겨찾기인 그림이 없습니다' })
+      else
+        showNotice({
+          text: `${changed.length}장을 즐겨찾기${on ? '에 넣었습니다' : '에서 뺐습니다'}`,
+          undo: undoable ? () => void applyFav(changed, !on, false) : undefined
+        })
+    } catch (e) {
+      toast(`즐겨찾기를 바꾸지 못했습니다: ${(e as Error).message}`, true)
+    } finally {
+      setBusy(false)
+    }
+  }
+  const favSelected = (): void => {
+    if (selected?.size) void applyFav([...selected], !unfav, true)
   }
 
   return (
@@ -276,18 +453,19 @@ export function HistoryPane(): ReactNode {
       <div className="flex h-12 shrink-0 items-center gap-1 border-b border-line pl-3 pr-1">
         {selected ? (
           <>
-            <span className="flex-1 text-sm">{selected.size}장 선택</span>
-            <IconButton
-              label="모두 선택"
-              onClick={() => setSelected(new Set(items.map((m) => m.id)))}
-            >
+            <span className="min-w-0 flex-1 truncate text-sm">{selected.size}장 선택</span>
+            <IconButton label="모두 선택" disabled={busy} onClick={() => void selectAll()}>
               <CheckSquare size={18} />
             </IconButton>
             <IconButton
-              label="선택한 이미지 공유"
-              disabled={!selected.size}
-              onClick={() => void shareHistoryImages(items.filter((x) => selected.has(x.id)).reverse())}
+              label={unfav ? '선택한 이미지 즐겨찾기 빼기' : '선택한 이미지 즐겨찾기'}
+              active={unfav}
+              disabled={!selected.size || busy || favUnknown}
+              onClick={favSelected}
             >
+              <Star size={18} className={unfav ? 'fill-accent' : ''} />
+            </IconButton>
+            <IconButton label="선택한 이미지 공유" disabled={!selected.size} onClick={() => void shareSelected()}>
               <Share2 size={18} />
             </IconButton>
             <IconButton label="선택한 이미지 저장" disabled={!selected.size} onClick={saveSelected}>
@@ -295,7 +473,7 @@ export function HistoryPane(): ReactNode {
             </IconButton>
             <IconButton
               label="선택한 이미지 삭제"
-              disabled={!selected.size}
+              disabled={!selected.size || busy}
               onClick={() => {
                 if (!window.confirm(`선택한 ${selected.size}장을 히스토리에서 삭제할까요?`)) return
                 void remove([...selected]).then(() => setSelected(null))
@@ -370,12 +548,40 @@ export function HistoryPane(): ReactNode {
             >
               <Search size={18} />
             </IconButton>
-            <Button variant="ghost" disabled={!items.length} onClick={() => setSelected(new Set())}>
+            <Button variant="ghost" disabled={!items.length} onClick={startSelecting}>
               선택
             </Button>
           </>
         )}
       </div>
+      {notice ? (
+        <div
+          key={notice.seq}
+          role="status"
+          className="sheet-in flex min-h-9 shrink-0 items-center gap-1 border-b border-line bg-raised pl-3 pr-1 text-xs"
+        >
+          <span className="min-w-0 flex-1">{notice.text}</span>
+          {notice.undo && (
+            <button
+              type="button"
+              className="h-9 shrink-0 rounded-lg px-3 font-semibold text-accent active:bg-black/20"
+              onClick={() => {
+                const undo = notice.undo
+                setNotice(null)
+                undo?.()
+              }}
+            >
+              되돌리기
+            </button>
+          )}
+        </div>
+      ) : (
+        selected && (
+          <p className="flex min-h-9 shrink-0 items-center border-b border-line px-3 text-[11px] text-dim">
+            칸을 꾹 누르면 마지막으로 누른 칸부터 거기까지 한꺼번에 고릅니다
+          </p>
+        )
+      )}
       {searchOpen && !selected && (
         <div className="flex shrink-0 items-center gap-1.5 border-b border-line px-3 py-2">
           <input
@@ -415,6 +621,7 @@ export function HistoryPane(): ReactNode {
                     selecting={!!selected}
                     selected={selected?.has(m.id) ?? false}
                     onPress={onPress}
+                    onHold={onHold}
                   />
                 </li>
               )

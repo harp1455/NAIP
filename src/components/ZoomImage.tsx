@@ -22,6 +22,8 @@ export function ZoomImage(props: {
   onLongPress?: () => void
   /** 그림에 줄 스타일 (투명 배경 그림 뒤의 체크무늬 등 — 그림과 함께 확대·이동된다) */
   imgStyle?: CSSProperties
+  /** 그림을 읽지 못했을 때 (휴대폰에서 원본 파일이 없는 기록 등) */
+  onError?: () => void
 }): ReactNode {
   const box = useRef<HTMLDivElement>(null)
   const img = useRef<HTMLImageElement>(null)
@@ -204,6 +206,7 @@ export function ZoomImage(props: {
         alt={props.alt}
         draggable={false}
         style={props.imgStyle}
+        onError={() => handlers.current.onError?.()}
         className="h-full w-full select-none object-contain will-change-transform"
       />
     </div>

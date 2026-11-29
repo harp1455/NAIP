@@ -1,38 +1,97 @@
-import { useState, type ReactNode } from 'react'
-import { FolderPlus } from 'lucide-react'
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { Check, FolderPlus } from 'lucide-react'
 import * as db from '../lib/db'
-import { STRIP_CONCURRENCY, stripMetadata } from '../lib/strip'
-import { cleanFileName, fileNameFor, isNative, saveToGallery } from '../lib/native'
-import { saveStoredToGallery } from '../storage/export'
+import type { HistoryMeta } from '../lib/db'
+import { ignoreReleaseClick } from '../lib/clickGuard'
+import { cleanFileName } from '../lib/native'
+import { saveImages, type SaveOptions } from '../lib/save'
+import { assignName, clonePlan, defaultName, startPlan, type NamePlan } from '../lib/saveNames'
 import { cx } from '../lib/util'
-import { useHistory } from '../stores/history'
 import { useSaver } from '../stores/saver'
 import { useSettings } from '../stores/settings'
+import { toast } from '../stores/toast'
 import { Button, Select, Sheet, TextInput } from './ui'
 
 const ROOT = ''
-
-function stem(fileName: string): string {
-  return fileName.replace(/\.[^.]+$/, '')
-}
+/** 목록에 보여 주는 장수 — 더 많이 골랐으면 앞쪽만 보이고 나머지는 같은 규칙으로 저장한다 */
+const ROWS = 100
 
 /** 고른 이미지를 폴더·이름·메타데이터 유무를 정해 갤러리(Pictures/NAIP/폴더)에 저장한다 */
 export function SaveSheet(): ReactNode {
-  const { items, onDone, close } = useSaver()
+  const { items, ids: openIds, onDone, close } = useSaver()
   const settings = useSettings()
+  const ids = openIds ?? items?.map((m) => m.id) ?? []
   const [folder, setFolder] = useState(settings.saveFolder)
   const [strip, setStrip] = useState(settings.stripMeta)
-  const [names, setNames] = useState<Record<number, string>>(() =>
-    Object.fromEntries((items ?? []).map((m) => [m.id, stem(fileNameFor(m.id, m.seed, m.mime))]))
-  )
-  const [mode, setMode] = useState(settings.nameMode)
-  const [base, setBase] = useState('')
+  const [names, setNames] = useState<Record<number, string>>({})
+  const [mode, setMode] = useState<'auto' | 'manual'>(ids.length > ROWS ? 'auto' : settings.nameMode)
+  const [base, setBase] = useState(typeof settings.saveBase === 'string' ? settings.saveBase : '')
   const [progress, setProgress] = useState<number | null>(null)
   const [error, setError] = useState<string | null>(null)
+  // 목록에 보일 앞쪽 그림 (나머지는 저장할 때 조금씩 읽는다)
+  const [known, setKnown] = useState<Map<number, HistoryMeta>>(() => new Map((items ?? []).map((m) => [m.id, m])))
+  // 이번에 저장한 장 (id → 경로). 일부가 실패한 뒤 다시 누르면 남은 장만 저장한다
+  const done = useRef(new Map<number, string>())
+  const gone = useRef(new Set<number>())
+  /** 원본 파일이 없어 저장할 수 없는 장 */
+  const missing = useRef(new Set<number>())
+  const [, setTick] = useState(0)
+  // 저장을 시작할 때 정한 이름 — 다시 누를 때도 그대로 쓴다 (설정을 바꾸면 남은 장의 이름을 새로 정한다)
+  const plan = useRef<{ key: string; plan: NamePlan } | null>(null)
+
+  // 꾹 눌러 열었을 때 손을 떼는 click이 아래쪽 "N장 저장"을 누르지 않게 (새로 누른 것만 받는다)
+  useLayoutEffect(() => ignoreReleaseClick(window), [])
+
+  // 하나씩 지정으로 열리면(지난번에 그렇게 저장했으면) 칸을 비워 두지 않고 쓸 이름(날짜·시드 기본 이름)을 채워 둔다
+  useEffect(() => {
+    if (mode !== 'manual') return
+    const fill: Record<number, string> = {}
+    for (const id of ids.slice(0, ROWS)) {
+      const m = known.get(id)
+      if (m && names[id] === undefined) fill[id] = defaultName(m)
+    }
+    if (Object.keys(fill).length) setNames((n) => ({ ...fill, ...n }))
+  }, [mode, known]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    const need = ids.slice(0, ROWS).filter((id) => !known.has(id))
+    if (!need.length) return
+    let live = true
+    void db.getMetas(need).then((metas) => {
+      if (!live) return
+      setKnown((k) => new Map([...k, ...metas.map((m) => [m.id, m] as const)]))
+    })
+    return () => {
+      live = false
+    }
+  }, [openIds]) // eslint-disable-line react-hooks/exhaustive-deps
+
   if (!items) return null
 
+  const count = ids.length
   const folders = settings.saveFolders.includes(folder) || folder === ROOT ? settings.saveFolders : [...settings.saveFolders, folder]
   const busy = progress !== null
+  const cleanBase = cleanFileName(base)
+  const opts: SaveOptions = { folder, strip, mode, base: cleanBase, names }
+  const planKey = JSON.stringify([folder, mode, mode === 'auto' ? cleanBase : names])
+  const skip = (id: number): boolean => done.current.has(id) || gone.current.has(id) || missing.current.has(id)
+  const todo = ids.filter((id) => !skip(id))
+  const savedCount = done.current.size
+
+  // 목록에 보일 이름 — 정해 둔 계획(있으면)에 이어서, 아직 저장하지 않은 장을 고른 순서대로
+  const preview = (() => {
+    const p = plan.current?.key === planKey ? clonePlan(plan.current.plan) : startPlan(opts, settings.nameCounters, todo.length)
+    const out = new Map<number, string>()
+    for (const id of ids.slice(0, ROWS)) {
+      if (skip(id)) continue
+      const m = known.get(id)
+      // 아직 읽지 못한 장이 있으면 그 뒤 번호는 읽은 뒤에 보여 준다 (순서대로 매기므로)
+      if (!m) break
+      out.set(id, assignName(m, opts, p))
+    }
+    return out
+  })()
+  const startAt = plan.current?.key === planKey ? plan.current.plan.startAt : startPlan(opts, settings.nameCounters, todo.length).startAt
 
   const addFolder = (): void => {
     const name = cleanFileName(window.prompt('새 폴더 이름 (Pictures/NAIP 안에 만들어집니다)', '') ?? '')
@@ -40,75 +99,42 @@ export function SaveSheet(): ReactNode {
     if (!settings.saveFolders.includes(name)) settings.patch({ saveFolders: [...settings.saveFolders, name] })
     setFolder(name)
   }
-  // 자동 이름: 이름을 적으면 `이름_번호`(같은 폴더·이름의 지난 번호에 이어서), 비우면 날짜·시드로 된 기본 이름
-  const cleanBase = cleanFileName(base)
-  const counterKey = `${folder}/${cleanBase.toLowerCase()}`
-  const startAt = (settings.nameCounters[counterKey] ?? 0) + 1
-  const width = Math.max(2, String(startAt + items.length - 1).length)
-  const nameOf = (m: (typeof items)[number], i: number): string => {
-    const fallback = stem(fileNameFor(m.id, m.seed, m.mime))
-    if (mode === 'manual') return cleanFileName(names[m.id] ?? '') || fallback
-    return cleanBase ? `${cleanBase}_${String(startAt + i).padStart(width, '0')}` : fallback
-  }
 
   const save = async (): Promise<void> => {
     setError(null)
-    settings.patch({ saveFolder: folder, stripMeta: strip, nameMode: mode })
-    // 이름은 시작 전에 모두 확정한다 — 같은 이름이 겹치면 뒤에 번호를 붙여 서로 덮어쓰지 않게
-    const used = new Set<string>()
-    const finalNames = items.map((m, i) => {
-      const wanted = nameOf(m, i)
-      let name = wanted
-      for (let n = 2; used.has(name.toLowerCase()); n++) name = `${wanted}_${n}`
-      used.add(name.toLowerCase())
-      return name
-    })
-    let saved = 0
-    let next = 0
-    let failure: Error | null = null
-    setProgress(0)
-    // 여러 장을 동시에 처리한다 (메타데이터 제거는 워커 수만큼, 그대로 저장은 2장씩)
-    const lane = async (): Promise<void> => {
-      while (!failure && next < items.length) {
-        const i = next++
-        const m = items[i]
-        try {
-          const name = finalNames[i]
-          let ext: string
-          if (isNative && !strip) {
-            // 메타데이터를 남길 때는 원본 파일을 그대로 복사한다 (웹뷰로 읽어 오지 않는다)
-            ext = m.mime === 'image/webp' ? 'webp' : 'png'
-            await saveStoredToGallery(m.id, m.mime, `${name}.${ext}`, folder || undefined)
-          } else {
-            const original = await db.getBlob(m.id, m.mime)
-            if (!original) throw new Error('원본을 찾을 수 없는 이미지가 있습니다')
-            const blob = strip ? await stripMetadata(original) : original
-            ext = blob.type === 'image/webp' ? 'webp' : 'png'
-            await saveToGallery(blob, `${name}.${ext}`, folder || undefined)
-          }
-          await useHistory.getState().markSaved(m.id, `${folder ? `${folder}/` : ''}${name}.${ext}`)
-          saved++
-          setProgress(saved)
-          // `이름_번호` 꼴로 저장했으면(자동이든 직접 적었든) 다음 자동 번호가 그 뒤부터 이어지게 기록한다
-          const numbered = /^(.*)_(\d+)$/.exec(name)
-          if (numbered) {
-            const key = `${folder}/${numbered[1].toLowerCase()}`
-            const counters = useSettings.getState().nameCounters
-            if (Number(numbered[2]) > (counters[key] ?? 0)) {
-              useSettings.getState().patch({ nameCounters: { ...counters, [key]: Number(numbered[2]) } })
-            }
-          }
-        } catch (e) {
-          failure = e as Error
-        }
-      }
+    // 다음 "바로 저장"이 이 설정을 쓴다 (하나씩 지정이면 날짜·시드 기본 이름)
+    settings.patch({ saveFolder: folder, stripMeta: strip, nameMode: mode, saveBase: mode === 'auto' ? cleanBase : '' })
+    if (plan.current?.key !== planKey) {
+      plan.current = { key: planKey, plan: startPlan(opts, useSettings.getState().nameCounters, todo.length) }
     }
-    await Promise.all(Array.from({ length: strip ? STRIP_CONCURRENCY : 2 }, lane))
+    const before = done.current.size
+    setProgress(0)
+    const failure = await saveImages(todo, opts, plan.current.plan, done.current, {
+      load: async (part) => {
+        const have = part.map((id) => known.get(id)).filter((m): m is HistoryMeta => !!m)
+        const rest = part.filter((id) => !known.has(id))
+        return rest.length ? [...have, ...(await db.getMetas(rest))] : have
+      },
+      onSaved: () => setProgress(done.current.size - before),
+      onGone: (id) => gone.current.add(id),
+      onMissing: (id) => missing.current.add(id)
+    })
     setProgress(null)
-    if (failure) {
-      setError(`${saved}장 저장 후 실패: ${(failure as Error).message}`)
+    setTick((t) => t + 1)
+    const left = ids.filter((id) => !skip(id)).length
+    if (failure && left) {
+      setError(`${done.current.size}장 저장, ${left}장 남음 — ${failure.message} · 다시 누르면 남은 ${left}장만 저장합니다`)
       return
     }
+    const unsaved = [
+      missing.current.size && `원본 파일이 없는 ${missing.current.size}장`,
+      gone.current.size && `히스토리에서 지워진 ${gone.current.size}장`
+    ].filter(Boolean)
+    if (failure) toast(failure.message, true)
+    else if (unsaved.length)
+      toast(`${done.current.size ? `${done.current.size}장 저장 — ` : ''}${unsaved.join(', ')}은 저장하지 못했습니다`, true)
+    else if (count > 1) toast(`${done.current.size}장을 저장했습니다`)
+    else if (done.current.size) toast(`저장했습니다: ${[...done.current.values()][0]}`)
     onDone?.()
     close()
   }
@@ -118,19 +144,24 @@ export function SaveSheet(): ReactNode {
       'h-11 flex-1 rounded-lg border text-sm',
       active ? 'border-accent bg-accent/15 text-accent' : 'border-line bg-field text-dim'
     )
+  const label = busy
+    ? `저장 중 ${progress}/${todo.length}`
+    : savedCount > 0 && todo.length < count
+      ? `남은 ${todo.length}장 저장`
+      : `${count}장 저장`
 
   return (
     <Sheet
       top
-      title={`${items.length}장 저장`}
+      title={`${count}장 저장`}
       onClose={() => !busy && close()}
       footer={
         <>
           <Button onClick={close} disabled={busy}>
-            취소
+            {savedCount > 0 ? '닫기' : '취소'}
           </Button>
-          <Button variant="primary" className="flex-1" disabled={busy} onClick={() => void save()}>
-            {busy ? `저장 중 ${progress}/${items.length}` : `${items.length}장 저장`}
+          <Button variant="primary" className="flex-1" disabled={busy || todo.length === 0} onClick={() => void save()}>
+            {label}
           </Button>
         </>
       }
@@ -181,16 +212,18 @@ export function SaveSheet(): ReactNode {
           type="button"
           role="radio"
           aria-checked={mode === 'manual'}
-          className={choice(mode === 'manual')}
+          disabled={count > ROWS}
+          className={cx(choice(mode === 'manual'), 'disabled:opacity-40')}
           onClick={() => {
             // 자동으로 매겨진 이름에서 이어서 고칠 수 있게 넘겨준다
-            setNames(Object.fromEntries(items.map((m, i) => [m.id, nameOf(m, i)])))
+            setNames(Object.fromEntries([...preview].map(([id, name]) => [id, name])))
             setMode('manual')
           }}
         >
           하나씩 지정
         </button>
       </div>
+      {count > ROWS && <p className="mt-1 text-xs text-dim">하나씩 지정은 {ROWS}장까지 고를 때만 쓸 수 있습니다.</p>}
       {mode === 'auto' && (
         <>
           <div className="mt-1.5">
@@ -205,27 +238,48 @@ export function SaveSheet(): ReactNode {
       )}
 
       <ul className="mt-2 flex flex-col gap-1.5">
-        {items.map((m, i) => (
-          <li key={m.id} className="flex items-center gap-2">
-            <img src={m.thumb} alt="" className="h-12 w-12 shrink-0 rounded-md object-cover" />
-            <div className="min-w-0 flex-1">
-              {mode === 'manual' ? (
-                <TextInput
-                  label={`seed ${m.seed} 파일 이름`}
-                  value={names[m.id] ?? ''}
-                  onChange={(v) => setNames({ ...names, [m.id]: v })}
-                  className="font-mono !text-[13px]"
-                />
+        {ids.slice(0, ROWS).map((id) => {
+          const m = known.get(id)
+          const savedPath = done.current.get(id)
+          return (
+            <li key={id} className="flex items-center gap-2">
+              {m?.thumb ? (
+                <img src={m.thumb} alt="" className="h-12 w-12 shrink-0 rounded-md object-cover" />
               ) : (
-                <p className="truncate font-mono text-[13px]" data-testid="auto-name">
-                  {nameOf(m, i)}
-                </p>
+                <span className="h-12 w-12 shrink-0 rounded-md bg-raised" />
               )}
-              {m.saved && <p className="mt-0.5 truncate text-[11px] text-ok">이미 저장됨: {m.saved}</p>}
-            </div>
-          </li>
-        ))}
+              <div className="min-w-0 flex-1">
+                {savedPath ? (
+                  <p className="flex items-center gap-1 truncate font-mono text-[13px] text-ok" data-testid="saved-name">
+                    <Check size={14} strokeWidth={3} className="shrink-0" />
+                    <span className="truncate">{savedPath}</span>
+                  </p>
+                ) : mode === 'manual' && m ? (
+                  <TextInput
+                    label={`seed ${m.seed} 파일 이름`}
+                    value={names[id] ?? ''}
+                    placeholder={defaultName(m)}
+                    onChange={(v) => setNames({ ...names, [id]: v })}
+                    className="font-mono !text-[13px]"
+                  />
+                ) : (
+                  <p className="truncate font-mono text-[13px]" data-testid="auto-name">
+                    {preview.get(id) ?? (skip(id) ? '' : '…')}
+                  </p>
+                )}
+                {!savedPath && m?.saved && <p className="mt-0.5 truncate text-[11px] text-ok">이미 저장됨: {m.saved}</p>}
+                {gone.current.has(id) && <p className="mt-0.5 text-[11px] text-danger">히스토리에서 지워졌습니다</p>}
+                {missing.current.has(id) && <p className="mt-0.5 text-[11px] text-danger">원본 파일이 없어 저장하지 못했습니다</p>}
+              </div>
+            </li>
+          )
+        })}
       </ul>
+      {count > ROWS && (
+        <p className="mt-2 text-center text-xs text-dim">
+          외 {count - ROWS}장도 같은 규칙으로 이어서 저장합니다
+        </p>
+      )}
     </Sheet>
   )
 }

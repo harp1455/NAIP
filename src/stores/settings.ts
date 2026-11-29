@@ -15,6 +15,7 @@ import {
   type UserResolution
 } from '../nai/resolutionList'
 import { readSecret, writeSecret, type SecretName } from '../lib/secrets'
+import { cleanNameCounters } from '../lib/saveNames'
 import { toast } from './toast'
 
 export const DELAY_MIN = 1
@@ -106,6 +107,11 @@ interface SettingsState {
   nameMode: 'auto' | 'manual'
   /** 자동 번호를 이어 매기기 위한 마지막 번호 (`폴더/이름` → 번호) */
   nameCounters: Record<string, number>
+  /**
+   * 저장 시트에서 마지막으로 쓴 자동 이름 ('' = 날짜·시드 기본 이름) — "바로 저장"이 이 이름과 saveFolder·stripMeta로 저장한다.
+   * null = 저장 시트로 저장한 적이 없다 (첫 "바로 저장"은 저장 시트를 연다)
+   */
+  saveBase: string | null
   /** 업데이트를 확인할 GitHub 저장소 (owner/repo) 와, 비공개 저장소일 때 쓰는 읽기 전용 토큰 */
   updateRepo: string
   githubToken: string
@@ -126,7 +132,7 @@ interface SettingsState {
   setDelay: (min: number, max: number) => void
   patch: (
     p: Partial<
-      Pick<SettingsState, 'autoSave' | 'keepAwake' | 'background' | 'vibrate' | 'historyLimit' | 'sceneFolders' | 'tagSource' | 'saveFolders' | 'saveFolder' | 'stripMeta' | 'nameMode' | 'nameCounters' | 'updateRepo' | 'githubToken' | 'shareStripMeta' | 'streaming'>
+      Pick<SettingsState, 'autoSave' | 'keepAwake' | 'background' | 'vibrate' | 'historyLimit' | 'sceneFolders' | 'tagSource' | 'saveFolders' | 'saveFolder' | 'stripMeta' | 'nameMode' | 'nameCounters' | 'saveBase' | 'updateRepo' | 'githubToken' | 'shareStripMeta' | 'streaming'>
     >
   ) => void
   refreshSubscription: () => Promise<void>
@@ -160,6 +166,7 @@ export const useSettings = create<SettingsState>()(
       stripMeta: false,
       nameMode: 'auto',
       nameCounters: {},
+      saveBase: null,
       updateRepo: 'harp1455/NAIP',
       githubToken: '',
       shareStripMeta: false,
@@ -231,6 +238,9 @@ export const useSettings = create<SettingsState>()(
           if (typeof v === 'string' && v.trim()) legacyHeld[field] = v
         }
         const merged = { ...current, ...(persisted as object) }
+        // 예전 버전이 기본 이름마다 쌓아 둔 번호 열쇠는 버린다 (사용자가 적은 이름의 번호는 그대로)
+        merged.nameCounters = cleanNameCounters(merged.nameCounters)
+        if (typeof merged.saveBase !== 'string') merged.saveBase = null
         // 예전 버전에는 해상도 목록이 없다 (빈 목록) — 손상된 값은 쓸 수 있는 것만 남기고, 목록이 비지 않게
         return { ...merged, ...normalizeResolutionPrefs(merged) }
       },
@@ -252,6 +262,7 @@ export const useSettings = create<SettingsState>()(
         stripMeta: s.stripMeta,
         nameMode: s.nameMode,
         nameCounters: s.nameCounters,
+        saveBase: s.saveBase,
         updateRepo: s.updateRepo,
         shareStripMeta: s.shareStripMeta,
         streaming: s.streaming,
