@@ -31,6 +31,34 @@ export function toast(text: string, error = false, action?: ToastAction): void {
   useToast.getState().show(text, error, action)
 }
 
+/**
+ * 알림의 버튼을 누르기 직전에 부른다 — 열려 있는 물음이 버튼 전 상태로 만든 것을 들고 있으면 그만두게 한다
+ * (예: 토큰 한도 물음 — 되돌리기 전 시드로 만든 배치). 알릴 말이 있으면 돌려준다
+ */
+type ToastActionListener = () => string | null | undefined | void
+const actionListeners = new Set<ToastActionListener>()
+
+export function onToastAction(listener: ToastActionListener): () => void {
+  actionListeners.add(listener)
+  return () => void actionListeners.delete(listener)
+}
+
+/**
+ * 알림의 버튼(되돌리기 등)을 누른 것 — 알림을 닫고, 열린 물음을 그만두게 한 뒤 버튼의 일을 한다.
+ * 그만둔 물음이 있는데 버튼이 새 알림을 띄우지 않았으면 그 사실을 알린다 (물음 창이 말없이 사라지지 않게)
+ */
+export function runToastAction(action: ToastAction): void {
+  useToast.getState().hide()
+  const notes: string[] = []
+  for (const listener of [...actionListeners]) {
+    const note = listener()
+    if (note) notes.push(note)
+  }
+  const seq = useToast.getState().seq
+  action.run()
+  if (notes.length && useToast.getState().seq === seq) toast(notes.join(' · '))
+}
+
 const unloaded = new Set<string>()
 
 /**

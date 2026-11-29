@@ -1,5 +1,6 @@
 import { create } from 'zustand'
 import { createJSONStorage, persist } from 'zustand/middleware'
+import { onToastAction } from './toast'
 
 /**
  * 생성 전 토큰 한도 경고 — "다시 묻지 않기"는 이 기기에만 기억한다 (localStorage naip-token-warn, 백업에 넣지 않는 편의 설정).
@@ -89,3 +90,13 @@ export function answerTokenWarn(go: boolean, dontAsk: boolean): void {
   useTokenWarn.setState({ pending: null })
   pending?.resolve(go)
 }
+
+/**
+ * 묻는 동안 알림의 되돌리기 등을 누르면 그만둔다 — 묻고 있는 배치는 누르기 전 상태(시드·슬롯·불러온 설정)로
+ * 이미 만든 것이라, 그래도 생성을 누르면 화면과 다른 그림 한 장에 Anlas를 쓴다. 다시 생성을 누르면 바뀐 상태로 새로 만든다
+ */
+onToastAction(() => {
+  if (!useTokenWarn.getState().pending) return null
+  answerTokenWarn(false, false)
+  return '내용이 바뀌어 생성을 취소했습니다'
+})

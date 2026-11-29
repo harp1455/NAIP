@@ -12,12 +12,16 @@ import { isTextEntry, type FocusLike } from './typing'
  *    - 그 바로 위에 딱 붙은 낮은 줄도 넘는다 (생성 막대, 그 위의 최근 그림 줄) — 세로로 스크롤되는 내용 안은 빼고
  * 2. 맨 위에 열린 확인 카드(aria-modal — 토큰 한도·저장하지 않은 내용·프리셋 옮기기 …)와 겹치면 카드 위, 어두운 바탕에 뜬다.
  *    알림이 카드의 단추(그래도 생성·취소·계속 편집)를 덮으면 그 단추를 누른 손가락이 알림의 되돌리기를 누른다.
- *    아래 단추 줄(footer)이 있는 시트는 1처럼 그 줄 위다
+ *    카드는 나타날 때 아래에서 밀려 올라오므로 그 움직임을 뺀 제자리로 잰다.
+ *    시트(data-toast-sheet, 화면처럼 쓰는 창)와 화면을 다 덮는 창은 카드가 아니다 — 알림은 그 안 아래, 아래 단추 줄이 있으면 1처럼 그 줄 위
  * 3. 글을 치고 있는 칸(포커스가 있는 입력칸과 그 도구 줄, data-field-box)과 겹치면 그 칸 위 — 키보드 바로 위의 칸을 덮지 않게
  * 4. 위로 올릴 자리가 없으면 화면 맨 위(상태 표시줄 아래)에서 멈춘다
  *
  * 가로 자리(toastAlign) — 보통 가운데. 알림의 버튼(되돌리기) 아래에 누를 것(목록 오른쪽의 ↑↓·복제 단추 등)이 오면
  * 그것이 덜 오는 왼쪽·오른쪽으로 비킨다 — 그 단추를 누르려던 손가락이 되돌리기를 누르지 않게
+ *
+ * 글을 치는 동안의 둘째 자리(placeToast) — 키보드 바로 위는 치는 칸·다음 칸·도구 줄(붙여넣기·비우기)이 모인 곳이다.
+ * 늘 자리에서 되돌리기 아래에 누를 것이 오면 화면 맨 위(제목 줄)도 보고, 거기가 덜 덮으면 그리로 간다
  */
 
 /** 재는 데 쓰는 DOM의 일부 (시험에서 흉내 낼 수 있게) */
@@ -42,7 +46,8 @@ export interface FloorDocument {
 export interface FloorWindow {
   readonly innerWidth: number
   readonly innerHeight: number
-  getComputedStyle(el: FloorElement): { overflowY: string }
+  /** transform: 나타나는 움직임 중인 카드의 밀린 만큼 (없으면 움직이지 않는 것으로) */
+  getComputedStyle(el: FloorElement): { overflowY: string; transform?: string }
 }
 
 /** 화면 아래에 붙는 막대로 알려진 것 */
@@ -53,8 +58,14 @@ export const FLOOR_SELECTOR = [
   '[data-toast-floor]'
 ].join(', ')
 
-/** 열린 창 (확인 카드·시트). 화면을 다 덮는 시트는 그 아래 단추 줄이 바닥이다 */
-export const MODAL_SELECTOR = '[aria-modal="true"]'
+/**
+ * 시트 표시 (ui.tsx Sheet) — 제목 줄·스크롤되는 내용·아래 단추 줄이 있는, 화면처럼 쓰는 창.
+ * 휴대폰에서는 화면을 다 덮고, 넓은 화면(가로로 돌린 휴대폰 포함)에서는 가운데 큰 카드가 된다
+ */
+export const SHEET_ATTR = 'data-toast-sheet'
+
+/** 열린 확인 카드 (aria-modal 중 시트가 아닌 것). 화면을 다 덮는 창도 카드가 아니다 (fullScreen) */
+export const MODAL_SELECTOR = `[aria-modal="true"]:not([${SHEET_ATTR}])`
 
 /** 글 칠 칸과 그 도구 줄(강조·붙여넣기·비우기)을 함께 감싼 상자 — 없으면 칸만 본다 */
 export const FIELD_BOX_SELECTOR = '[data-field-box]'
@@ -86,9 +97,31 @@ function topAt(doc: FloorDocument, x: number, y: number, skip: FloorElement | nu
 }
 
 /** 세로로 스크롤되는 상자인지 (가로로만 넘치는 줄은 아니다) */
-function scrollsY(el: FloorElement, win: FloorWindow): boolean {
-  const o = win.getComputedStyle(el).overflowY
+function scrollsY(el: FloorElement, style: { overflowY: string }): boolean {
+  const o = style.overflowY
   return (o === 'auto' || o === 'scroll') && el.scrollHeight > el.clientHeight + 1
+}
+
+type Rect = { top: number; bottom: number; left: number; right: number; height: number }
+
+/** transform 이 세로로 민 만큼 (px). matrix(a, b, c, d, tx, ty) · matrix3d(… tx, ty, tz, 1) */
+export function shiftY(transform: string | undefined): number {
+  const m = /^matrix(3d)?\(([^)]*)\)$/.exec((transform ?? '').trim())
+  if (!m) return 0
+  const v = m[2].split(',').map(Number)
+  const ty = m[1] ? v[13] : v[5]
+  return Number.isFinite(ty) ? ty : 0
+}
+
+/**
+ * 제자리 상자 — 나타나는 움직임(sheet-in: 24px 아래에서 밀려 올라옴, 0.18초)을 뺀 상자.
+ * 움직이는 동안 잰 상자는 아래로 밀려 있다 — 그대로 쓰면 아래쪽 확인 카드가 화면 끝을 넘어 카드를 못 보거나
+ * (알림이 단추 줄에 떨어진다) 지나가며 화면 끝에 닿은 카드를 "붙은 줄"로 보고, 시트는 화면 위 끝에서 떨어져
+ * 카드로 본다 (알림이 화면 맨 위로 튄다)
+ */
+function settled(r: Rect, style: { transform?: string }): Rect {
+  const dy = shiftY(style.transform)
+  return dy ? { top: r.top - dy, bottom: r.bottom - dy, left: r.left, right: r.right, height: r.height } : r
 }
 
 /** floor 바로 위에 붙은 낮은 줄의 윗변 (없으면 null) */
@@ -99,10 +132,11 @@ function dockedAbove(doc: FloorDocument, win: FloorWindow, floor: number, skip: 
   /** 큰 상자(내용)를 지났다 — 그보다 위의 것은 줄이 아니지만, 스크롤되는 상자 안인지는 끝까지 본다 */
   let tall = false
   for (let el = topAt(doc, cx, floor - 1, skip); el && el !== doc.body; el = el.parentElement) {
+    const style = win.getComputedStyle(el)
     // 스크롤되는 내용 안이면 붙은 줄이 아니다 (스크롤해서 마침 바닥에 닿은 칸·제목 줄 등)
-    if (scrollsY(el, win)) return null
+    if (scrollsY(el, style)) return null
     if (tall) continue
-    const r = el.getBoundingClientRect()
+    const r = settled(el.getBoundingClientRect(), style)
     if (r.height > vh * DOCKED_MAX) {
       tall = true
       continue
@@ -187,38 +221,67 @@ function overlapsBand(r: { top: number; bottom: number }, floor: number, box: To
   return r.top < bottom && r.bottom > bottom - box.height
 }
 
-/** 맨 위에 열린 확인 카드와 겹치면 그 카드의 윗변 */
-function clearModalCard(doc: FloorDocument, win: FloorWindow, floor: number, box: ToastBox): number {
+/** 열린 확인 카드들 — 제자리 상자와, 다른 창에 덮이지 않았는지 볼 점(지금 보이는 상자 안) */
+function openCards(doc: FloorDocument, win: FloorWindow, skip: FloorElement | null): { top: number; bottom: number }[] {
   const vh = win.innerHeight
   const cx = win.innerWidth / 2
   const found = doc.querySelectorAll(MODAL_SELECTOR)
-  let next = floor
+  const out: { top: number; bottom: number }[] = []
   for (let i = 0; i < found.length; i++) {
     const el = found[i]
-    const r = el.getBoundingClientRect()
+    const seen = el.getBoundingClientRect()
+    const r = settled(seen, win.getComputedStyle(el))
     if (r.height <= 0 || fullScreen(r, vh)) continue
-    // 카드 안의 아래 단추 줄(footer)이 바닥이면 시트와 같다 — 그 줄 위에 뜬다
-    if (floor > r.top && floor < r.bottom) continue
+    if (!shown(doc, el, clamp(cx, seen.left + 1, seen.right - 1), Math.max(seen.top, 0) + 2, skip)) continue
+    out.push(r)
+  }
+  return out
+}
+
+/**
+ * 맨 위에 열린 확인 카드와 겹치면 그 카드의 윗변.
+ * measured: floor 가 화면에서 잰 막대의 윗변이다 (아래에 아무것도 없어 정한 화면 끝 자리가 아니다)
+ */
+function clearModalCard(doc: FloorDocument, win: FloorWindow, floor: number, measured: boolean, box: ToastBox): number {
+  let next = floor
+  for (const r of openCards(doc, win, box.skip)) {
+    // 카드 안의 아래 단추 줄(footer)을 잰 바닥이면 시트와 같다 — 그 줄 위에 뜬다.
+    // 화면 끝 자리(아래 안전 영역 위 8px)가 카드 안에 든 것은 아니다 — 카드는 화면 끝에서 12px 떨어져 끝나므로
+    // 안전 영역이 4px 넘게 있거나 카드가 밀려 올라오는 중이면 그 자리가 카드 안에 들어 단추 줄을 덮었다
+    if (measured && floor > r.top && floor < r.bottom) continue
     if (!overlapsBand(r, floor, box)) continue
-    if (!shown(doc, el, clamp(cx, r.left + 1, r.right - 1), Math.max(r.top, 0) + 2, box.skip)) continue
     next = Math.min(next, r.top)
   }
   return next
 }
 
-/** 글을 치고 있는 칸(과 그 도구 줄)과 겹치면 그 칸의 윗변 */
-function clearFocusedField(doc: FloorDocument, win: FloorWindow, floor: number, box: ToastBox): number {
+/**
+ * 글을 치고 있는 칸(포커스가 있는 입력칸, 도구 줄까지 감싼 상자가 있으면 그 상자) — 화면 밖이거나
+ * 다른 창에 덮였으면(칸에 포커스를 둔 채 창이 열렸다) null
+ */
+function typingField(doc: FloorDocument, win: FloorWindow, below: number, skip: FloorElement | null): { top: number; bottom: number } | null {
   const el = doc.activeElement
-  if (!el || !isTextEntry(el)) return floor
+  if (!el || !isTextEntry(el)) return null
   const field = el.closest?.(FIELD_BOX_SELECTOR) ?? el
   const r = field.getBoundingClientRect()
   const top = Math.max(r.top, 0)
-  const bottom = Math.min(r.bottom, floor)
-  // 화면 밖이거나 막대 뒤, 또는 알림 자리와 겹치지 않는다
-  if (bottom <= top || !overlapsBand(r, floor, box)) return floor
-  // 다른 창에 덮인 칸 (칸에 포커스를 둔 채 창이 열렸다)
-  if (!shown(doc, field, clamp(win.innerWidth / 2, r.left + 1, r.right - 1), (top + bottom) / 2, box.skip)) return floor
+  const bottom = Math.min(r.bottom, below)
+  if (bottom <= top) return null
+  if (!shown(doc, field, clamp(win.innerWidth / 2, r.left + 1, r.right - 1), (top + bottom) / 2, skip)) return null
+  return r
+}
+
+/** 글을 치고 있는 칸(과 그 도구 줄)과 겹치면 그 칸의 윗변 */
+function clearFocusedField(doc: FloorDocument, win: FloorWindow, floor: number, box: ToastBox): number {
+  // 막대 뒤에 있거나 알림 자리와 겹치지 않으면 그대로
+  const r = typingField(doc, win, floor, box.skip)
+  if (!r || !overlapsBand(r, floor, box)) return floor
   return Math.min(floor, r.top)
+}
+
+/** 화면 맨 위 자리 (상태 표시줄 아래) */
+function topFloor(box: ToastBox): number {
+  return box.insetTop + EDGE + box.height + box.gap
 }
 
 /**
@@ -228,11 +291,24 @@ function clearFocusedField(doc: FloorDocument, win: FloorWindow, floor: number, 
  */
 export function placeFloor(doc: FloorDocument, win: FloorWindow, box: ToastBox): number {
   const vh = win.innerHeight
-  let floor = toastFloor(doc, win, box.skip)
-  if (floor >= vh) floor = vh - box.insetBottom - EDGE
-  floor = clearModalCard(doc, win, floor, box)
+  const bars = toastFloor(doc, win, box.skip)
+  const measured = bars < vh
+  let floor = measured ? bars : vh - box.insetBottom - EDGE
+  floor = clearModalCard(doc, win, floor, measured, box)
   floor = clearFocusedField(doc, win, floor, box)
-  return Math.max(floor, box.insetTop + EDGE + box.height + box.gap)
+  return Math.max(floor, topFloor(box))
+}
+
+/**
+ * 글을 치는 동안 쓸 수 있는 둘째 자리 — 화면 맨 위(상태 표시줄 아래)의 바닥. 글을 치는 중이 아니거나,
+ * 그 자리가 치는 칸이나 열린 확인 카드와 겹치면 null
+ */
+export function typingTopFloor(doc: FloorDocument, win: FloorWindow, box: ToastBox): number | null {
+  const floor = topFloor(box)
+  const field = typingField(doc, win, win.innerHeight, box.skip)
+  if (!field || overlapsBand(field, floor, box)) return null
+  if (openCards(doc, win, box.skip).some((r) => overlapsBand(r, floor, box))) return null
+  return floor
 }
 
 /** 상자 (left, top, width, height) 아래에서 맨 위로 보이는 누를 것들 — 12px 간격으로 찍어 본다 */
@@ -267,36 +343,64 @@ function coveredControls(
   }
 }
 
-/**
- * 가로 자리 — 알림의 버튼(되돌리기) 아래에 오는 누를 것이 가장 적은 곳. 그 자리를 누르면 그것 대신 되돌리기가 눌린다
- * (목록 오른쪽의 ↑↓·복제 단추, 칸 아래의 붙여넣기 등). 버튼이 없는 알림은 아무것도 가로채지 않으므로 늘 가운데.
- * 가운데가 다른 곳만큼 좋으면 가운데 — 덜 좋을 때만 옆으로 비키고, 그때는 알림 전체가 덮는 것이 적은 쪽 (같으면 왼쪽)
- */
-export function toastAlign(doc: FloorDocument, win: FloorWindow, floor: number, box: ToastBox): ToastAlign {
-  if (!box.action) return 'center'
+/** 가로 자리와, 거기서 버튼(되돌리기)·알림 전체 아래에 오는 누를 것의 수 */
+interface AlignScore {
+  align: ToastAlign
+  action: number
+  all: number
+}
+
+function alignScore(doc: FloorDocument, win: FloorWindow, floor: number, box: ToastBox): AlignScore {
+  if (!box.action) return { align: 'center', action: 0, all: 0 }
   const vw = win.innerWidth
   const width = Math.min(box.width, vw - 2 * box.margin)
   const center = (vw - width) / 2
-  // 거의 꽉 찬 알림은 옮길 곳이 없다
-  if (center - box.margin < EDGE) return 'center'
   const top = floor - box.gap - box.height
   const sized = { ...box, width }
   const mid = coveredControls(doc, center, top, sized)
-  if (mid.action.size === 0) return 'center'
-  let best: ToastAlign = 'center'
-  let bestAction = mid.action.size
-  let bestAll = mid.all.size
+  let best: AlignScore = { align: 'center', action: mid.action.size, all: mid.all.size }
+  // 되돌리기 아래가 비었거나, 거의 꽉 찬 알림이라 옮길 곳이 없다
+  if (best.action === 0 || center - box.margin < EDGE) return best
   const sides: [ToastAlign, number][] = [
     ['start', box.margin],
     ['end', vw - box.margin - width]
   ]
   for (const [align, left] of sides) {
     const { all, action } = coveredControls(doc, left, top, sized)
-    if (action.size < bestAction || (best !== 'center' && action.size === bestAction && all.size < bestAll)) {
-      best = align
-      bestAction = action.size
-      bestAll = all.size
+    if (action.size < best.action || (best.align !== 'center' && action.size === best.action && all.size < best.all)) {
+      best = { align, action: action.size, all: all.size }
     }
   }
   return best
+}
+
+/**
+ * 가로 자리 — 알림의 버튼(되돌리기) 아래에 오는 누를 것이 가장 적은 곳. 그 자리를 누르면 그것 대신 되돌리기가 눌린다
+ * (목록 오른쪽의 ↑↓·복제 단추, 칸 아래의 붙여넣기 등). 버튼이 없는 알림은 아무것도 가로채지 않으므로 늘 가운데.
+ * 가운데가 다른 곳만큼 좋으면 가운데 — 덜 좋을 때만 옆으로 비키고, 그때는 알림 전체가 덮는 것이 적은 쪽 (같으면 왼쪽)
+ */
+export function toastAlign(doc: FloorDocument, win: FloorWindow, floor: number, box: ToastBox): ToastAlign {
+  return alignScore(doc, win, floor, box).align
+}
+
+/** 알림 자리 — 바닥과 가로 자리. top: 글을 치는 동안의 둘째 자리(화면 맨 위)를 골랐다 */
+export interface ToastPlace {
+  floor: number
+  align: ToastAlign
+  top: boolean
+}
+
+/**
+ * 알림 자리를 고른다. 늘 자리(placeFloor — 막대·확인 카드·치는 칸 위)에서 되돌리기 아래에 누를 것이 없으면 거기.
+ * 있으면, 글을 치는 동안에는 화면 맨 위(typingTopFloor)도 보고 되돌리기가 덮는 것이 더 적은 쪽으로 간다 —
+ * 키보드 바로 위의 다음 칸·도구 줄(가변 칸의 붙여넣기 등)을 누르려던 손가락이 되돌리기를 누르지 않게.
+ * 글을 치지 않을 때는 늘 자리 그대로다 (위쪽은 프리셋·시트 제목 줄의 단추가 있는 곳이다)
+ */
+export function placeToast(doc: FloorDocument, win: FloorWindow, box: ToastBox, floor = placeFloor(doc, win, box)): ToastPlace {
+  const usual = alignScore(doc, win, floor, box)
+  if (usual.action === 0) return { floor, align: usual.align, top: false }
+  const high = typingTopFloor(doc, win, box)
+  if (high === null || high >= floor) return { floor, align: usual.align, top: false }
+  const alt = alignScore(doc, win, high, box)
+  return alt.action < usual.action ? { floor: high, align: alt.align, top: true } : { floor, align: usual.align, top: false }
 }

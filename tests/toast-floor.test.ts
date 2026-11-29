@@ -11,8 +11,11 @@ import {
   FLOOR_SELECTOR,
   MODAL_SELECTOR,
   placeFloor,
+  placeToast,
+  shiftY,
   toastAlign,
   toastFloor,
+  typingTopFloor,
   type FloorDocument,
   type FloorElement,
   type FloorWindow,
@@ -33,6 +36,10 @@ class Box implements FloorElement {
       clientHeight?: number
       /** aria-modal 창 */
       modal?: boolean
+      /** data-toast-sheet (ui.tsx Sheet) */
+      sheet?: boolean
+      /** 계산된 transform (나타나는 움직임 중) */
+      transform?: string
       /** 누를 수 있는 것 (버튼 등) */
       control?: boolean
       /** data-field-box */
@@ -51,7 +58,7 @@ class Box implements FloorElement {
         : selector === FIELD_BOX_SELECTOR
           ? !!b.opts.fieldBox
           : selector === MODAL_SELECTOR
-            ? !!b.opts.modal
+            ? !!b.opts.modal && !b.opts.sheet
             : false
     for (let e: Box | null = this; e; e = e.parentElement) if (want(e)) return e
     return null
@@ -102,7 +109,9 @@ function world(
     body,
     activeElement: size.active ?? null,
     querySelectorAll: (selector) =>
-      body.all().filter((b) => (selector === FLOOR_SELECTOR ? b.opts.floor : selector === MODAL_SELECTOR ? b.opts.modal : false)),
+      body
+        .all()
+        .filter((b) => (selector === FLOOR_SELECTOR ? b.opts.floor : selector === MODAL_SELECTOR ? b.opts.modal && !b.opts.sheet : false)),
     // 그 점에 있는 상자들, 위에 그려진 것부터 (층 → 깊이)
     elementsFromPoint: (x, y) =>
       body
@@ -122,7 +131,7 @@ function world(
   const win: FloorWindow = {
     innerWidth: size.w ?? W,
     innerHeight: size.h ?? H,
-    getComputedStyle: (el) => ({ overflowY: (el as Box).opts.overflowY ?? 'visible' })
+    getComputedStyle: (el) => ({ overflowY: (el as Box).opts.overflowY ?? 'visible', transform: (el as Box).opts.transform ?? 'none' })
   }
   return { doc, win }
 }
@@ -462,5 +471,197 @@ describe('toastAlign — keep 되돌리기 off other buttons', () => {
     const { body, toast } = orderingList()
     const { doc, win } = world(body, { w: 360, h: 740 })
     expect(toastAlign(doc, win, 676, { ...sorted(toast), width: 328 })).toBe('center')
+  })
+})
+
+// ── 0.14 수리 1: 화면 끝 자리·나타나는 움직임·넓은 화면의 시트·글 치는 동안의 맨 위 자리 ─────────────────
+
+describe('placeFloor — the fallback floor is not a footer inside the card', () => {
+  it('a bottom safe area over 4px: the toast still goes above the card (the screen-end spot fell inside the card)', () => {
+    for (const inset of [6, 34]) {
+      const body = screen(promptScroll(704), generateBar(704))
+      const { overlay, buttons } = bottomCard(599 - inset, 832)
+      body.add(overlay)
+      const { doc, win } = world(body)
+      const box = toastBox({ insetBottom: inset })
+      // 예전: 화면 끝 자리(844 - inset - 8)가 카드(… ~ 832) 안이라 "아래 단추 줄이 있는 시트"로 보고 건너뛰었다 → 단추 줄 위
+      const floor = placeFloor(doc, win, box)
+      expect(floor).toBe(599 - inset)
+      for (const b of buttons) expect(overlaps(band(floor, box), b.getBoundingClientRect())).toBe(false)
+    }
+  })
+
+  it('a card still sliding in (24px lower, past the screen end): measured at its settled place', () => {
+    for (const dy of [24, 12, 3]) {
+      const body = screen(promptScroll(704), generateBar(704))
+      // 보이는 상자는 dy만큼 아래 — 카드 아래 끝이 화면 끝 자리(836)를 넘는다
+      const { overlay, buttons } = bottomCard(599 + dy, 832 + dy)
+      overlay.kids[0].opts.transform = `matrix(1, 0, 0, 1, 0, ${dy})`
+      body.add(overlay)
+      const { doc, win } = world(body)
+      // 예전: 836이 카드 안이라 건너뛰어 알림이 그래도 생성 위(784~828)로 떨어졌다가 다음 잴 때 올라갔다
+      const floor = placeFloor(doc, win, toastBox())
+      expect(floor).toBe(599)
+      for (const b of buttons) expect(overlaps(band(floor), { top: b.r.top - dy, bottom: b.r.bottom - dy })).toBe(false)
+    }
+  })
+
+  it('a full-screen window still sliding in is not taken for a card (the toast does not jump to the top)', () => {
+    const body = screen(promptScroll(704), generateBar(704))
+    body.add(
+      new Box('overlay', { top: 0, bottom: H }, { layer: 55 }).add(
+        new Box('curation', { top: 24, bottom: H + 24 }, { modal: true, transform: 'matrix(1, 0, 0, 1, 0, 24)' })
+      )
+    )
+    const { doc, win } = world(body)
+    expect(placeFloor(doc, win, toastBox())).toBe(H - 8)
+  })
+
+  it('a footer measured inside a card still counts (sheet-like card with its own footer)', () => {
+    const body = screen(promptScroll(704), generateBar(704))
+    const card = new Box('card', { top: 300, bottom: 832, left: 12, right: 378 }, { modal: true }).add(
+      new Box('footer', { top: 770, bottom: 832, left: 12, right: 378 }, { floor: true })
+    )
+    body.add(new Box('overlay', { top: 0, bottom: H }, { layer: 60 }).add(card))
+    const { doc, win } = world(body)
+    expect(placeFloor(doc, win, toastBox({ insetBottom: 34 }))).toBe(770)
+  })
+
+  it('reads the vertical shift of 2D and 3D matrices; anything else is no shift', () => {
+    expect(shiftY('matrix(1, 0, 0, 1, 0, 17.5)')).toBe(17.5)
+    expect(shiftY('matrix3d(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 9, 0, 1)')).toBe(9)
+    expect(shiftY('none')).toBe(0)
+    expect(shiftY(undefined)).toBe(0)
+    expect(shiftY('translateY(4px)')).toBe(0)
+  })
+})
+
+describe('placeFloor — sheets on a wide screen (landscape phone)', () => {
+  it('a centred sheet without a footer is not a card: the toast stays at the bottom, not over the sheet header', () => {
+    const w = 844
+    const h = 390
+    const sheet = new Box('cast sets sheet', { top: 20, bottom: 371, left: 134, right: 710 }, { modal: true, sheet: true }).add(
+      new Box('header', { top: 21, bottom: 69, left: 134, right: 710 }).add(
+        new Box('닫기', { top: 25, bottom: 65, left: 666, right: 706 }, { control: true })
+      ),
+      new Box('scroll', { top: 69, bottom: 371, left: 134, right: 710 }, { overflowY: 'auto', scrollHeight: 900, clientHeight: 302 })
+    )
+    const body = new Box('body', { top: 0, bottom: h, left: 0, right: w }).add(
+      new Box('content', { top: 0, bottom: h, left: 0, right: w }),
+      new Box('overlay', { top: 0, bottom: h, left: 0, right: w }, { layer: 40 }).add(sheet)
+    )
+    const { doc, win } = world(body, { w, h })
+    // 시트(ui.tsx Sheet의 data-toast-sheet)는 확인 카드를 고르는 선택자에서 빠진다 (이 흉내 DOM도 그렇게 고른다)
+    expect(MODAL_SELECTOR).toBe('[aria-modal="true"]:not([data-toast-sheet])')
+    // 예전: 확인 카드로 보아 시트 위로 올렸다가 화면 맨 위(8~52)에서 멈춰 시트 제목 줄을 덮었다
+    expect(placeFloor(doc, win, toastBox())).toBe(h - 8)
+  })
+
+  it('a confirm card of the same size is still a card (the toast goes above it)', () => {
+    const w = 844
+    const h = 390
+    const card = new Box('preset switch card', { top: 40, bottom: 350, left: 198, right: 646 }, { modal: true }).add(
+      new Box('취소', { top: 300, bottom: 344, left: 214, right: 630 }, { control: true })
+    )
+    const body = new Box('body', { top: 0, bottom: h, left: 0, right: w }).add(
+      new Box('overlay', { top: 0, bottom: h, left: 0, right: w }, { layer: 50 }).add(card)
+    )
+    const { doc, win } = world(body, { w, h })
+    // 위로 올릴 자리가 없어 맨 위에서 멈춘다 — 카드의 단추가 아니라 제목을 덮는다
+    expect(placeFloor(doc, win, toastBox())).toBe(8 + 44 + 8)
+  })
+})
+
+/** 글 치기 모드 화면 + 맨 위 제목 줄 (NAIP · Anlas, 오른쪽은 비었다), 도구 줄의 비우기, 칸 사이의 접기 줄 */
+function typingWithHeader(h = 544): { body: Box; base: Box; additional: Box } {
+  const t = typingScreen(h)
+  const header = new Box('header', { top: 0, bottom: 48 }).add(new Box('anlas', { top: 6, bottom: 42, left: 60, right: 190 }, { control: true }))
+  t.body.add(header)
+  const [baseBox, additionalBox] = t.body.kids[0].kids[0].kids[0].kids
+  baseBox.add(new Box('고정 비우기', { top: 322, bottom: 352, left: 305, right: 370 }, { control: true }))
+  additionalBox.add(new Box('가변 비우기', { top: 474, bottom: 506, left: 305, right: 370 }, { control: true }))
+  // 고정 칸 아래 「가변」 접기 줄(오른쪽에 최근), 가변 칸 아래 「디테일」 접기 줄
+  t.body.kids[0].kids[0].kids[0].add(
+    new Box('가변 toggle', { top: 358, bottom: 388, left: 12, right: 320 }, { control: true }),
+    new Box('최근', { top: 358, bottom: 388, left: 320, right: 378 }, { control: true }),
+    new Box('디테일 toggle', { top: 512, bottom: 544, left: 12, right: 378 }, { control: true })
+  )
+  return t
+}
+
+describe('placeToast — typing: the next field and toolbar near the keyboard (C13 evidence)', () => {
+  it('390×544, typing in 고정: 되돌리기 would land on the 가변 붙여넣기 — the toast goes to the top instead', () => {
+    const { body, base } = typingWithHeader()
+    const { doc, win } = world(body, { h: 544, active: base })
+    const box = toastBox()
+    // 늘 자리: 화면 끝(536) — 되돌리기(247~323, 488~524)가 가변 칸의 붙여넣기(227~297, 474~506) 위
+    expect(placeFloor(doc, win, box)).toBe(536)
+    const place = placeToast(doc, win, box)
+    expect(place).toEqual({ floor: 8 + 44 + 8, align: 'center', top: true })
+  })
+
+  it('390×544, typing in 가변: above the field 되돌리기 would land on 고정 붙여넣기 — the top again', () => {
+    const { body, additional } = typingWithHeader()
+    const { doc, win } = world(body, { h: 544, active: additional })
+    expect(placeFloor(doc, win, toastBox())).toBe(390)
+    expect(placeToast(doc, win, toastBox()).top).toBe(true)
+  })
+
+  it('360×440, typing in 고정 (the toast was on the 가변 text box): the top', () => {
+    const w = 360
+    const h = 440
+    const { body, base } = typingWithHeader(h)
+    const { doc, win } = world(body, { w, h, active: base })
+    const box = toastBox()
+    const place = placeToast(doc, win, box)
+    expect(place.top).toBe(true)
+    expect(place.floor).toBe(60)
+  })
+
+  it('stays at the usual spot when nothing is under 되돌리기 there, or the top is no better', () => {
+    const { body, base } = typingWithHeader()
+    // 고정 칸 아래가 빈 화면 (가변 칸을 접었다)
+    const area = new Box('고정 textarea', { top: 173, bottom: 318 }, { tagName: 'TEXTAREA' })
+    const free = new Box('body', { top: 0, bottom: 544 }).add(
+      new Box('고정 box', { top: 172, bottom: 354 }, { fieldBox: true }).add(area),
+      new Box('anlas', { top: 6, bottom: 42, left: 60, right: 190 }, { control: true })
+    )
+    const w1 = world(free, { h: 544, active: area })
+    expect(placeToast(w1.doc, w1.win, toastBox())).toEqual({ floor: 536, align: 'center', top: false })
+    // 맨 위에도 단추가 빽빽하다 — 어디에 두어도 되돌리기 아래에 둘 (늘 자리의 가장 나은 곳과 같다)
+    body.add(
+      new Box('top bar', { top: 0, bottom: 56 }, { layer: 1 }).add(
+        new Box('a', { top: 0, bottom: 56, left: 0, right: 240 }, { control: true }),
+        new Box('b', { top: 0, bottom: 56, left: 240, right: 300 }, { control: true }),
+        new Box('c', { top: 0, bottom: 56, left: 300, right: 390 }, { control: true })
+      )
+    )
+    const w2 = world(body, { h: 544, active: base })
+    expect(placeToast(w2.doc, w2.win, toastBox()).top).toBe(false)
+  })
+
+  it('never at the top over the field being typed in, and never when no one is typing', () => {
+    // 치는 칸이 맨 위에 있다 (검색 칸 등)
+    const area = new Box('search', { top: 10, bottom: 50 }, { tagName: 'INPUT' })
+    Object.assign(area, { type: 'search' })
+    const body = new Box('body', { top: 0, bottom: 544 }).add(
+      area,
+      new Box('row button', { top: 470, bottom: 544 }, { control: true })
+    )
+    const w1 = world(body, { h: 544, active: area })
+    expect(typingTopFloor(w1.doc, w1.win, toastBox())).toBeNull()
+    expect(placeToast(w1.doc, w1.win, toastBox()).top).toBe(false)
+    // 글을 치지 않는 화면 (라이브러리 순서 바꾸기): 늘 자리 그대로 — 옆으로만 비킨다
+    const { body: list, toast } = orderingList()
+    const w2 = world(list, { w: 360, h: 740 })
+    const box = toastBox({ width: 246, action: { left: 166, top: 4, width: 76, height: 36 }, skip: toast })
+    expect(typingTopFloor(w2.doc, w2.win, box)).toBeNull()
+    expect(placeToast(w2.doc, w2.win, box)).toEqual({ floor: 676, align: 'start', top: false })
+  })
+
+  it('a plain toast (no button) never moves to the top — it cannot take a tap', () => {
+    const { body, base } = typingWithHeader()
+    const { doc, win } = world(body, { h: 544, active: base })
+    expect(placeToast(doc, win, toastBox({ action: null }))).toEqual({ floor: 536, align: 'center', top: false })
   })
 })

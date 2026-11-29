@@ -40,6 +40,8 @@ export function Sheet(props: {
       <div
         role="dialog"
         aria-modal="true"
+        // 알림은 확인 카드처럼 이 창 위로 비키지 않고 창 안 아래(아래 단추 줄 위)에 뜬다 (lib/toastFloor.ts)
+        data-toast-sheet=""
         className="sheet-in safe-top flex h-full w-full flex-col bg-panel sm:h-[min(90vh,820px)] sm:max-w-xl sm:rounded-2xl sm:border sm:border-line"
       >
         <header className="flex h-12 shrink-0 items-center gap-2 border-b border-line px-3">
