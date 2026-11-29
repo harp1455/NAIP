@@ -284,7 +284,8 @@ export function PromptEditor(props: {
 
   const text = 'p-2.5 font-mono text-[13px] leading-relaxed whitespace-pre-wrap break-words'
   return (
-    <div className="relative rounded-lg border border-line bg-field focus-within:border-accent">
+    // data-field-box: 글을 치는 동안 알림이 이 칸과 도구 줄을 덮지 않게 한다 (lib/toastFloor.ts)
+    <div data-field-box="" className="relative rounded-lg border border-line bg-field focus-within:border-accent">
       <div className="relative">
       <div
         ref={backdrop}
