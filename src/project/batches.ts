@@ -17,7 +17,7 @@ import type { GenerationRequest } from '../nai/types'
 import { uid } from '../lib/util'
 import type { CharRef, Vibe } from '../stores/refs'
 import type { QueueBatch, QueuePlanItem } from '../stores/generation'
-import { joinPrompt, type GenerationJob } from './matrix'
+import { joinPrompt, type GenerationJob, type PlanWarning } from './matrix'
 import type { ProjectPlanItem } from './queue'
 
 export interface BatchContext {
@@ -51,6 +51,44 @@ export function libraryCaption(
   const c = library.find((x) => x.id === libraryId)
   if (!c) return null
   return { prompt: composeCaption(c, []), negative: c.negative.trim() }
+}
+
+/**
+ * 생성하기 전에 알릴 캐릭터 문제 — 라이브러리에서 지운 캐릭터(정체성 프롬프트 없이 축 조각만 간다),
+ * 라이브러리·프로젝트 프롬프트가 모두 빈 캐릭터. 이 계획(jobs)에 들어가는 캐릭터만, 이름을 모아 한 줄씩.
+ * 대기열에 넣을 때(jobsToBatches)의 알림과 같은 기준이지만, 넣은 뒤가 아니라 시작 단추를 누르기 전에 보인다
+ */
+export function characterWarnings(
+  characters: readonly { id: string; libraryId: number | null; name: string; prompt?: string }[],
+  jobs: readonly Pick<GenerationJob, 'character' | 'count'>[],
+  library: readonly CastCharacter[]
+): PlanWarning[] {
+  const used = new Set(jobs.filter((j) => j.count > 0 && j.character).map((j) => j.character!.id))
+  const gone: string[] = []
+  const empty: string[] = []
+  for (const c of characters) {
+    if (!used.has(c.id)) continue
+    const lib = libraryCaption(c.libraryId, library)
+    if (c.libraryId !== null && !lib) gone.push(c.name)
+    else if (!joinPrompt(lib?.prompt, c.prompt)) empty.push(c.name)
+  }
+  const out: PlanWarning[] = []
+  const names = (list: string[]): string => list.map((n) => `"${n}"`).join(', ')
+  if (gone.length) {
+    out.push({
+      code: 'characters',
+      level: 'warn',
+      message: `라이브러리에서 지운 캐릭터: ${names(gone)} — 캐릭터 프롬프트 없이 축 조각만 보냅니다. 설정 → 캐릭터에서 다시 고르거나 프롬프트를 적어 주세요`
+    })
+  }
+  if (empty.length) {
+    out.push({
+      code: 'characters',
+      level: 'warn',
+      message: `프롬프트가 빈 캐릭터: ${names(empty)} — 축 조각만 캐릭터 프롬프트로 보냅니다`
+    })
+  }
+  return out
 }
 
 /** 작업 하나의 장 내용 (모든 장이 같다 — 조각 치환·시드는 장마다 대기열이) */

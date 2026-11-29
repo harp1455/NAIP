@@ -12,7 +12,7 @@
 import { create } from 'zustand'
 import { createJSONStorage, persist, type StateStorage } from 'zustand/middleware'
 import { toast } from '../stores/toast'
-import { AXIS_TEMPLATES, applyAxisTemplate, type TemplateOptions } from './axis-templates'
+import { AXIS_TEMPLATES, applyAxisTemplate, type AxisTemplate, type TemplateOptions } from './axis-templates'
 import * as cur from './curation'
 import * as model from './model'
 import type {
@@ -53,8 +53,8 @@ interface ProjectsState {
   patchValue: (projectId: string, axisId: string, valueId: string, p: Partial<Omit<AxisValue, 'id'>>) => void
   removeValue: (projectId: string, axisId: string, valueId: string) => void
   moveValue: (projectId: string, axisId: string, valueId: string, dir: -1 | 1) => void
-  /** 축 빠른 시작 세트를 넣는다 (axis-templates.applyAxisTemplate) — 넣은 축 id */
-  applyAxisTemplate: (projectId: string, templateId: string, opts?: TemplateOptions) => string | null
+  /** 축 빠른 시작 세트(id)나 변형 그룹에서 만든 세트를 넣는다 (axis-templates.applyAxisTemplate) — 넣은 축 id */
+  applyAxisTemplate: (projectId: string, template: string | AxisTemplate, opts?: TemplateOptions) => string | null
 
   // ── 생성 진행 (대기열 연결)
   markQueued: (projectId: string, jobs: readonly { key: string; count: number }[]) => void
@@ -74,6 +74,12 @@ interface ProjectsState {
   replaceAdopted: (projectId: string, key: string, oldId: number, newId: number) => void
   setRedo: (projectId: string, key: string, on: boolean) => void
   setDescription: (projectId: string, key: string, imageId: number, text: string) => void
+  /** "이 그림 채택 · 나머지 탈락" — 되돌릴 기록 (바꾼 것이 없으면 null) */
+  adoptRejectRest: (projectId: string, key: string, imageId: number) => cur.MarkUndo | null
+  /** 보류만 남은 조합들의 보류를 모두 탈락으로 (저장 한 번) — 되돌릴 기록 */
+  rejectHeld: (projectId: string, keys: readonly string[]) => cur.MarkUndo[]
+  /** 빠른 선별 되돌리기 (그 사이 다시 고른 그림은 그대로) */
+  undoMarks: (projectId: string, undos: readonly cur.MarkUndo[]) => void
 
   // ── 내보내기
   setCodes: (projectId: string, codes: readonly { key: string; slot: number; code: string }[]) => void
@@ -148,6 +154,17 @@ export function addedInThisRun(imageId: number): boolean {
   return addedThisRun.has(imageId)
 }
 
+/**
+ * 한꺼번에 탈락으로 바꾼 그림 (id → 이때까지 남김, ms). 알림의 "되돌리기"를 누를 틈 동안은 히스토리 보관 한도 정리에서
+ * 지우지 않는다 — 보관 한도가 켜져 있으면 다음 생성에서 바로 지워져 되돌려도 그림이 없게 된다. 기억만 (앱을 다시 열면 비어 있다)
+ */
+const undoKept = new Map<number, number>()
+/** 되돌리기를 위해 남겨 두는 시간 — 알림(되돌리기 단추가 있으면 6초)보다 넉넉히 */
+export const UNDO_KEEP_MS = 2 * 60_000
+function keepForUndo(undos: readonly cur.MarkUndo[], now = Date.now()): void {
+  for (const u of undos) for (const c of u.changes) if (c.to === 'rejected') undoKept.set(c.id, now + UNDO_KEEP_MS)
+}
+
 export const useProjects = create<ProjectsState>()(
   persist(
     (set, get) => {
@@ -197,6 +214,8 @@ export const useProjects = create<ProjectsState>()(
         addCharacter: (projectId, c) => {
           let id: string | null = null
           update(projectId, (p) => {
+            // 이미 프로젝트에 있는 라이브러리 캐릭터는 한 번 더 넣지 않는다 (화면도 고르지 못하게 막는다)
+            if (model.libraryOwner(p, c.libraryId)) return p
             const r = model.addCharacter(p, c)
             id = r.id
             return r.project
@@ -204,10 +223,16 @@ export const useProjects = create<ProjectsState>()(
           return id
         },
         patchCharacter: (projectId, charId, patch) =>
-          update(projectId, (p) => ({
-            ...p,
-            characters: p.characters.map((c) => (c.id === charId ? { ...c, ...patch } : c))
-          })),
+          update(projectId, (p) => {
+            // 다른 프로젝트 캐릭터가 가리키는 라이브러리 캐릭터로는 바꾸지 않는다 (나머지 고친 것은 그대로)
+            let x = patch
+            if (model.libraryOwner(p, x.libraryId, charId)) {
+              const { libraryId: _, ...rest } = x
+              x = rest
+              if (!Object.keys(x).length) return p
+            }
+            return { ...p, characters: p.characters.map((c) => (c.id === charId ? { ...c, ...x } : c)) }
+          }),
         removeCharacter: (projectId, charId) => update(projectId, (p) => model.removeCharacter(p, charId)),
         moveCharacter: (projectId, charId, dir) => update(projectId, (p) => model.moveCharacter(p, charId, dir)),
 
@@ -242,8 +267,8 @@ export const useProjects = create<ProjectsState>()(
           })),
         removeValue: (projectId, axisId, valueId) => update(projectId, (p) => model.removeValue(p, axisId, valueId)),
         moveValue: (projectId, axisId, valueId, dir) => update(projectId, (p) => model.moveValue(p, axisId, valueId, dir)),
-        applyAxisTemplate: (projectId, templateId, opts) => {
-          const t = AXIS_TEMPLATES.find((x) => x.id === templateId)
+        applyAxisTemplate: (projectId, template, opts) => {
+          const t = typeof template === 'string' ? AXIS_TEMPLATES.find((x) => x.id === template) : template
           if (!t) return null
           let id: string | null = null
           update(projectId, (p) => {
@@ -294,6 +319,41 @@ export const useProjects = create<ProjectsState>()(
             ...i,
             images: i.images.map((img) => (img.id === imageId ? { ...img, description: text } : img))
           })),
+
+        adoptRejectRest: (projectId, key, imageId) => {
+          let undo: cur.MarkUndo | null = null
+          item(projectId, key, (i) => {
+            const r = cur.adoptRejectRest(i, imageId)
+            if (r.undo.changes.length) undo = r.undo
+            return r.item
+          })
+          if (undo) keepForUndo([undo])
+          return undo
+        },
+        rejectHeld: (projectId, keys) => {
+          const undos: cur.MarkUndo[] = []
+          update(projectId, (p) =>
+            keys.reduce((acc, key) => {
+              const it = acc.items[key]
+              if (!it) return acc
+              const r = cur.rejectHeld(it)
+              if (!r.undo.changes.length) return acc
+              undos.push(r.undo)
+              return { ...acc, items: { ...acc.items, [key]: r.item } }
+            }, p)
+          )
+          keepForUndo(undos)
+          return undos
+        },
+        undoMarks: (projectId, undos) =>
+          update(projectId, (p) =>
+            undos.reduce((acc, u) => {
+              const it = acc.items[u.key]
+              if (!it) return acc
+              const next = cur.undoMarks(it, u)
+              return next === it ? acc : { ...acc, items: { ...acc.items, [u.key]: next } }
+            }, p)
+          ),
 
         setCodes: (projectId, codes) =>
           update(projectId, (p) =>
@@ -376,10 +436,15 @@ export function activeProject(s: Pick<ProjectsState, 'projects' | 'activeId'> = 
 
 /**
  * 히스토리 보관 한도 정리(자동 삭제)에서 지우지 않을 그림 — 프로젝트에 든 그림 중 탈락이 아닌 것(미선별·채택·보류),
- * 내보낸 것, 대표 그림. 이것들은 사용자가 직접 지울 때만 지운다 (모르는 사이에 지우면 조합이 비어 다시 생성·과금하게 된다)
+ * 내보낸 것, 대표 그림. 이것들은 사용자가 직접 지울 때만 지운다 (모르는 사이에 지우면 조합이 비어 다시 생성·과금하게 된다).
+ * 방금 한꺼번에 탈락시킨 그림도 되돌릴 틈(UNDO_KEEP_MS) 동안은 남긴다
  */
-export function projectKeptImageIds(s: Pick<ProjectsState, 'projects'> = useProjects.getState()): Set<number> {
+export function projectKeptImageIds(s: Pick<ProjectsState, 'projects'> = useProjects.getState(), now = Date.now()): Set<number> {
   const ids = new Set<number>()
+  for (const [id, until] of undoKept) {
+    if (until > now) ids.add(id)
+    else undoKept.delete(id)
+  }
   for (const p of s.projects) {
     for (const it of Object.values(p.items)) {
       if (it.representative !== undefined) ids.add(it.representative)

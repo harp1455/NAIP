@@ -10,7 +10,7 @@ import { describeAction, expandMatrix, matrixTotals, projectGuide, useProjects, 
 import { useGeneration } from '../../stores/generation'
 import { usePrompt } from '../../stores/prompt'
 import { Button, Empty, IconButton, Sheet, TextInput } from '../ui'
-import { formatDate, ProgressBar, Segmented } from './common'
+import { formatDate, ProgressBar, Segmented, useKept } from './common'
 import { GuideIntro } from './Guide'
 import { MatrixView } from './MatrixView'
 import { ProjectEditor } from './ProjectEditor'
@@ -234,7 +234,8 @@ export function RunStrip(): ReactNode {
 
 function ProjectView(props: { project: Project }): ReactNode {
   const p = props.project
-  const [view, setView] = useState<View>(() => (p.characters.length || p.axes.length ? 'matrix' : 'edit'))
+  // 보던 화면은 다른 탭에 다녀와도 그대로 (프로젝트마다)
+  const [view, setView] = useKept<View>(`project:${p.id}:view`, () => (p.characters.length || p.axes.length ? 'matrix' : 'edit'))
   const close = (): void => useProjects.getState().setActive(null)
   useBackClose(close)
   return (

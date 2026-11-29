@@ -24,7 +24,7 @@ import { usePrompt } from '../../stores/prompt'
 import { toast } from '../../stores/toast'
 import { ResolutionSelect, resolutionPrefs } from '../ResolutionSelect'
 import { Button, Row, Section, Select, SliderRow, Stepper, TextInput, Toggle } from '../ui'
-import { DraftArea, DraftInput, Field, NumberInput, patchLatest, Segmented } from './common'
+import { DraftArea, DraftInput, Field, NumberInput, patchLatest, Segmented, useKeptScroll } from './common'
 import {
   AxisEditSheet,
   CharacterEditSheet,
@@ -60,6 +60,8 @@ export function ProjectEditor(props: { project: Project; onMatrix: () => void })
   const matrix = useMemo(() => expandMatrix(p), [characters, axes, exclusions, overrides, defaults, limits])
   const started = Object.values(p.items).some((i) => i.images.length > 0)
   const values = p.axes.reduce((n, a) => n + a.values.length, 0)
+  // 내려 본 자리는 다른 탭에 다녀와도 그대로
+  const scrollRef = useKeptScroll(`project:${p.id}:edit`)
   const addOwn = (): void => {
     const c = { name: `캐릭터 ${p.characters.length + 1}` }
     if (!confirmKeyChange(p, addCharacter(p, c).project, `"${c.name}"을(를) 더하면`, true)) return
@@ -68,7 +70,7 @@ export function ProjectEditor(props: { project: Project; onMatrix: () => void })
   }
 
   return (
-    <div className="scroll-thin min-h-0 flex-1 overflow-y-auto">
+    <div ref={scrollRef} className="scroll-thin min-h-0 flex-1 overflow-y-auto">
       <div className="mx-auto flex max-w-3xl flex-col gap-2 p-3">
         {!started && (
           <SetupChecklist

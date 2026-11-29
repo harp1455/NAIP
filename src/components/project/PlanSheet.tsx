@@ -3,7 +3,9 @@ import { useMemo, useState, type ReactNode } from 'react'
 import { AlertTriangle, Info } from 'lucide-react'
 import { cx } from '../../lib/util'
 import { formatDuration, planJobs, planWarnings, useProjects, type MatrixSelection, type PlanMode, type Project } from '../../project'
+import { characterWarnings } from '../../project/batches'
 import { enqueueJobs, estimateFor, inFlightFor, referenceNotes } from '../../project/run'
+import { useCharacters } from '../../stores/characters'
 import { useGeneration } from '../../stores/generation'
 import { useRefs } from '../../stores/refs'
 import { useSettings } from '../../stores/settings'
@@ -46,6 +48,7 @@ export function PlanSheet(props: {
   const sub = useSettings((s) => s.subscription)
   const token = useSettings((s) => s.token)
   const refs = useRefs()
+  const library = useCharacters((s) => s.characters)
 
   const plan = useMemo(
     () => planJobs(p, mode, { ...(scoped && props.selection ? { select: props.selection } : {}), perMissing, countUnreviewed }),
@@ -53,7 +56,8 @@ export function PlanSheet(props: {
   )
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const estimate = useMemo(() => estimateFor(p, plan.jobs), [p, plan, sub, refs])
-  const warnings = planWarnings(plan, estimate, p.limits)
+  // 라이브러리에서 지운 캐릭터·빈 캐릭터는 시작 전에 (넣은 뒤 알림으로는 이미 Anlas를 쓴 뒤다)
+  const warnings = [...planWarnings(plan, estimate, p.limits), ...characterWarnings(p.characters, plan.jobs, library)]
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const notes = useMemo(() => referenceNotes(p), [p, refs])
   const blocked = warnings.some((w) => w.level === 'error')

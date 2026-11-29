@@ -1,10 +1,12 @@
 /** 에셋 프로젝트 화면들이 같이 쓰는 작은 부품 — 상태 배지, 진행 막대, 미루어 저장하는 입력, 히스토리 썸네일 */
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
+import { createPortal } from 'react-dom'
 import { ImageOff } from 'lucide-react'
+import { useBackClose } from '../../lib/back'
 import * as db from '../../lib/db'
 import { cx } from '../../lib/util'
 import { ASSET_STATUS_LABEL, useProjects, type AssetStatus, type Project } from '../../project'
-import { TextArea, TextInput } from '../ui'
+import { Button, TextArea, TextInput } from '../ui'
 
 type ProjectPatch = Parameters<ReturnType<typeof useProjects.getState>['patch']>[1]
 
@@ -66,8 +68,122 @@ export function Field(props: { label: ReactNode; hint?: ReactNode; children: Rea
   )
 }
 
+// ── 탭을 바꿔도 남는 화면 상태 ──────────────────────────────────────────────
+// 프로젝트 화면은 다른 탭(히스토리·결과)으로 가면 내려갔다가 돌아오면 다시 그려진다. 보던 화면(행렬·설정·내보내기),
+// 거르기, 내려 본 자리를 프로젝트마다 기억해 둔다 — 앱 프로세스 안에서만 (저장하지 않는다. CharacterSheet의 위치 패널과 같은 방식)
+
+const kept = new Map<string, unknown>()
+
+/** useState와 같지만 값을 key에 기억해 두었다가 다시 그릴 때 이어 쓴다 */
+export function useKept<T>(key: string, init: T | (() => T)): [T, (v: T) => void] {
+  const [v, setV] = useState<T>(() => (kept.has(key) ? (kept.get(key) as T) : typeof init === 'function' ? (init as () => T)() : init))
+  const set = useCallback(
+    (next: T) => {
+      kept.set(key, next)
+      setV(next)
+    },
+    [key]
+  )
+  return [v, set]
+}
+
+/** 스크롤 칸의 내려 본 자리를 key에 기억하고, 다시 그릴 때 그 자리로 (ref 콜백으로 붙인다) */
+export function useKeptScroll(key: string): (el: HTMLElement | null) => void {
+  const cleanup = useRef<(() => void) | null>(null)
+  return useCallback(
+    (el: HTMLElement | null) => {
+      cleanup.current?.()
+      cleanup.current = null
+      if (!el) return
+      const y = kept.get(`${key}:scroll`)
+      if (typeof y === 'number' && y > 0) {
+        el.scrollTop = y
+        // 내용(그림 칸 등)이 한 박자 늦게 그려지면 한 번 더
+        requestAnimationFrame(() => {
+          if (el.scrollTop < y) el.scrollTop = y
+        })
+      }
+      const onScroll = (): void => void kept.set(`${key}:scroll`, el.scrollTop)
+      el.addEventListener('scroll', onScroll, { passive: true })
+      cleanup.current = () => el.removeEventListener('scroll', onScroll)
+    },
+    [key]
+  )
+}
+
+// ── 저장하지 않은 편집 ────────────────────────────────────────────────────────
+
+/**
+ * 저장 단추로만 반영하는 시트를 고친 채 닫을 때(뒤로 가기·X·바깥 누름) 묻는 창 —
+ * 저장하고 닫기 / 저장하지 않고 닫기 / 계속 편집. 뒤로 가기는 "계속 편집"
+ */
+export function UnsavedDialog(props: { what: string; canSave: boolean; onSave: () => void; onDiscard: () => void; onCancel: () => void }): ReactNode {
+  useBackClose(props.onCancel)
+  // 시트 위에 띄운다 (시트 안에 두면 열리는 움직임 동안 시트 기준으로 자리를 잡는다)
+  return createPortal(
+    <div
+      className="sheet-overlay fixed inset-0 z-50 flex items-end justify-center bg-black/60 p-3 sm:items-center"
+      onClick={(e) => e.target === e.currentTarget && props.onCancel()}
+    >
+      <div role="dialog" aria-modal="true" aria-label="저장하지 않은 내용" className="sheet-in safe-bottom w-full max-w-md rounded-2xl border border-line bg-panel p-4">
+        <h2 className="text-base font-semibold">저장하지 않은 내용이 있습니다</h2>
+        <p className="mt-1.5 text-sm leading-relaxed">{props.what}에서 고친 내용이 아직 저장되지 않았습니다.</p>
+        {!props.canSave && <p className="mt-1 text-xs text-dim">조건을 하나 이상 골라야 저장할 수 있습니다.</p>}
+        <div className="mt-4 flex flex-col gap-2">
+          <Button variant="primary" disabled={!props.canSave} onClick={props.onSave}>
+            저장하고 닫기
+          </Button>
+          <Button variant="danger" onClick={props.onDiscard}>
+            저장하지 않고 닫기
+          </Button>
+          <Button variant="ghost" onClick={props.onCancel}>
+            계속 편집
+          </Button>
+        </div>
+      </div>
+    </div>,
+    document.body
+  )
+}
+
+/**
+ * 닫기 요청을 받아, 고친 것이 있으면 UnsavedDialog를 띄운다. 시트의 onClose에 request를, 화면에 dialog를 둔다
+ */
+export function useUnsavedGuard(opts: { dirty: boolean; what: string; canSave: boolean; save: () => void; close: () => void }): {
+  request: () => void
+  dialog: ReactNode
+} {
+  const [asking, setAsking] = useState(false)
+  const request = (): void => {
+    if (opts.dirty) setAsking(true)
+    else opts.close()
+  }
+  const dialog = asking ? (
+    <UnsavedDialog
+      what={opts.what}
+      canSave={opts.canSave}
+      onSave={() => {
+        setAsking(false)
+        opts.save()
+      }}
+      onDiscard={() => {
+        setAsking(false)
+        opts.close()
+      }}
+      onCancel={() => setAsking(false)}
+    />
+  ) : null
+  return { request, dialog }
+}
+
+/** 미루어 저장하는 칸을 밖에서 다루는 손잡이 — 지금 칸의 글(아직 저장 안 된 것 포함)과, 글을 바꾸며 바로 저장 */
+export interface DraftHandle {
+  current: () => string
+  replace: (v: string) => void
+}
+
 /** 글을 칠 때마다 저장(localStorage 직렬화)하지 않고, 잠깐 멈추거나 떠날 때 반영한다 */
-function useDraft(value: string, commit: (v: string) => void, delay = 500): [string, (v: string) => void] {
+function useDraft(value: string, commit: (v: string) => void, delay = 500, handle?: RefObject<DraftHandle | null>): [string, (v: string) => void] {
   const [draft, setDraft] = useState(value)
   const last = useRef(value)
   const commitRef = useRef(commit)
@@ -96,6 +212,23 @@ function useDraft(value: string, commit: (v: string) => void, delay = 500): [str
       commitRef.current(v)
     }, delay)
   }
+  const draftRef = useRef(draft)
+  draftRef.current = draft
+  if (handle) {
+    // 칩으로 변수를 넣을 때 — 저장된 값이 아니라 지금 칸의 글에 덧붙이고, 미루어 둔 저장은 거둔다
+    // (거두지 않으면 0.5초 뒤 미루어 둔 글이 칩으로 넣은 것을 덮어쓴다)
+    handle.current = {
+      current: () => pending.current ?? draftRef.current,
+      replace: (v) => {
+        clearTimeout(timer.current)
+        pending.current = null
+        last.current = v
+        draftRef.current = v
+        setDraft(v)
+        commitRef.current(v)
+      }
+    }
+  }
   return [draft, set]
 }
 
@@ -106,8 +239,10 @@ export function DraftInput(props: {
   placeholder?: string
   className?: string
   inputMode?: 'numeric' | 'text'
+  /** 밖에서 지금 글을 읽고 바꿀 손잡이 (내보내기의 변수 칩) */
+  handle?: RefObject<DraftHandle | null>
 }): ReactNode {
-  const [v, set] = useDraft(props.value, props.onCommit)
+  const [v, set] = useDraft(props.value, props.onCommit, 500, props.handle)
   return (
     <TextInput label={props.label} value={v} onChange={set} placeholder={props.placeholder} className={props.className} inputMode={props.inputMode} />
   )
