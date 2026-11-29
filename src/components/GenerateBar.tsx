@@ -3,7 +3,7 @@ import { cx } from '../lib/util'
 import { Lock, ListPlus, RotateCcw, SlidersHorizontal, Square, X } from 'lucide-react'
 import { useGeneration } from '../stores/generation'
 import { usePrompt } from '../stores/prompt'
-import { retryLabel, useRetry } from '../stores/retry'
+import { retryFailed, retryLabel, useRetry } from '../stores/retry'
 import { useSettings } from '../stores/settings'
 import { toast } from '../stores/toast'
 import { uid } from '../lib/util'
@@ -136,9 +136,8 @@ function RetryRow(): ReactNode {
       )
     )
       return
-    // 꺼내면서 비운다 — 두 번 눌러도 한 번만 돈다
-    const batches = useRetry.getState().take(uid)
-    if (batches.length) void useGeneration.getState().enqueueBatches(batches)
+    // 꺼내면서 비운다 — 두 번 눌러도 한 번만 돈다. 생성 쪽이 받지 않으면(토큰 없음·공간 경고 취소) 되돌려 놓아 다시 누를 수 있다
+    void retryFailed(uid, (batches) => useGeneration.getState().enqueueBatches(batches))
   }
   return (
     <div className="mt-1.5 flex items-center gap-1">

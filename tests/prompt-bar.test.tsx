@@ -84,11 +84,23 @@ import { usePrompt } from '../src/stores/prompt'
 import { useSettings } from '../src/stores/settings'
 import { useCharacters } from '../src/stores/characters'
 import { useScenes } from '../src/stores/scenes'
-import { canRetry, failedItemsOf, retryBatchesFrom, retryLabel, summarize, useRetry } from '../src/stores/retry'
+import {
+  canRetry,
+  drawKey,
+  failedItemsOf,
+  retryBatchesFrom,
+  retryFailed,
+  retryLabel,
+  retryRuns,
+  summarize,
+  useRetry,
+  type FailedItem
+} from '../src/stores/retry'
 import { cleanRecent, pushRecent, recentKey, RECENT_LIMIT, useRecentPrompts } from '../src/stores/recentPrompts'
 import { collectStoreData } from '../src/backup/stores'
 import { Stepper } from '../src/components/ui'
-import { fragmentSourceFrom } from '../src/stores/fragments'
+import { fragmentSourceFrom, useFragments } from '../src/stores/fragments'
+import { freeSpace } from '../src/storage'
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms))
 const idle = async (): Promise<void> => {
@@ -117,8 +129,26 @@ beforeEach(async () => {
   useRetry.getState().reset()
   useRecentPrompts.setState({ additional: [] })
   useGeneration.setState({ error: null })
+  useFragments.setState({ folders: [], fragments: [] })
   await useHistory.getState().init()
 })
+
+/** 계속 실패하는 장 (0부터, 같은 장의 재시도는 같은 시드라 시드가 바뀌면 다음 장) */
+function failImages(fail: (image: number) => Error | null): void {
+  let image = -1
+  let lastSeed = -1
+  behave = (_n, req) => {
+    const seed = (req as unknown as { seed: number }).seed
+    if (seed !== lastSeed) image++
+    lastSeed = seed
+    return fail(image)
+  }
+}
+const retryNow = (id: number): Promise<boolean> =>
+  retryFailed(
+    () => id++,
+    (batches) => useGeneration.getState().enqueueBatches(batches)
+  )
 
 describe('retry failed images', () => {
   it('offers only the failed images and re-runs them once with the same seeds and prompt', async () => {
@@ -288,6 +318,199 @@ describe('retry failed images', () => {
     expect(fresh.resumeDraw).toEqual({ counters: [], states: [] })
     expect(summarize([{ batch, items: [] }])).toBeNull()
   })
+})
+
+describe('retry keeps each image on its own sequential fragment line', () => {
+  const hair = (lines: string[]): void => {
+    useFragments.setState({ folders: [], fragments: [{ id: 1, name: 'hair', folderId: null, content: lines.join('\n') }] })
+  }
+
+  it('re-sends images 2 and 4 of <*hair> with their own lines, not the next ones in a row', async () => {
+    hair(['red', 'blue', 'green', 'black'])
+    failImages((i) => (i === 1 || i === 3 ? busy() : null))
+    await press(4, { additional: '<*hair>' })
+    const first = [...new Map(calls.map((c) => [c.seed, c.prompt])).entries()]
+    expect(first.map(([, p]) => p)).toEqual(['1girl, red', '1girl, blue', '1girl, green', '1girl, black'])
+    behave = null
+    calls.length = 0
+    expect(await retryNow(9100)).toBe(true)
+    await idle()
+    // 하나로 이어 뽑으면 blue, green 이 나가 black 은 끝내 안 나오고 green 이 두 장이 된다
+    expect(calls.map((c) => c.prompt)).toEqual(['1girl, blue', '1girl, black'])
+    // 그 장의 시드도 그 장의 줄과 함께
+    expect(calls.map((c) => c.seed)).toEqual([first[1][0], first[3][0]])
+    expect(useHistory.getState().items.map((h) => h.prompt).sort()).toEqual(
+      ['1girl, black', '1girl, blue', '1girl, green', '1girl, red']
+    )
+  }, 30000)
+
+  it('after a transient failure and then an error stop, sends blue, black, white with the fixed seed +offset', async () => {
+    hair(['red', 'blue', 'green', 'black', 'white'])
+    failImages((i) => (i === 1 ? busy() : i === 3 ? new NaiHttpError('Anlas 부족', 402) : null))
+    await press(5, { additional: '<*hair>', seed: '50' })
+    expect(useRetry.getState().summary).toEqual({ failed: 2, unsent: 1, interrupted: 0, sameSeed: true })
+    behave = null
+    calls.length = 0
+    await retryNow(9200)
+    await idle()
+    expect(calls).toEqual([
+      { seed: 51, prompt: '1girl, blue' },
+      { seed: 53, prompt: '1girl, black' },
+      { seed: 54, prompt: '1girl, white' }
+    ])
+  }, 30000)
+
+  it('an error stop before any image keeps the never-sent images on lines from the first', async () => {
+    hair(['red', 'blue', 'green'])
+    behave = (n) => (n === 0 ? new NaiHttpError('Anlas 부족', 402) : null)
+    await press(3, { additional: '<*hair>', seed: '10' })
+    behave = null
+    calls.length = 0
+    await retryNow(9300)
+    await idle()
+    expect(calls.map((c) => c.prompt)).toEqual(['1girl, red', '1girl, blue', '1girl, green'])
+  }, 30000)
+
+  it('when saving an image stops the batch, the never-sent images continue from where the batch stopped', async () => {
+    hair(['red', 'blue', 'green', 'black', 'white'])
+    failImages((i) => (i === 1 ? busy() : null))
+    // 세 번째 그림을 히스토리에 넣다가 실패 → 배치가 오류로 멈춘다 (그 그림은 받았으니 다시 보내지 않는다)
+    const add = useHistory.getState().add
+    let saves = 0
+    useHistory.setState({
+      add: (async (...args: Parameters<typeof add>) => {
+        if (++saves === 2) throw new Error('저장 공간이 가득 찼습니다')
+        return add(...args)
+      }) as typeof add
+    })
+    try {
+      await press(5, { additional: '<*hair>', seed: '70' })
+    } finally {
+      useHistory.setState({ add })
+    }
+    expect(useRetry.getState().summary).toEqual({ failed: 1, unsent: 2, interrupted: 0, sameSeed: true })
+    behave = null
+    calls.length = 0
+    await retryNow(9350)
+    await idle()
+    expect(calls).toEqual([
+      { seed: 71, prompt: '1girl, blue' },
+      { seed: 73, prompt: '1girl, black' },
+      { seed: 74, prompt: '1girl, white' }
+    ])
+  }, 30000)
+
+  it('a retry that fails again keeps the lines for the next retry', async () => {
+    hair(['red', 'blue', 'green', 'black'])
+    failImages((i) => (i === 1 || i === 3 ? busy() : null))
+    await press(4, { additional: '<*hair>' })
+    // 다시 생성에서 black 장이 또 실패
+    calls.length = 0
+    failImages((i) => (i === 1 ? busy() : null))
+    await retryNow(9400)
+    await idle()
+    expect(useRetry.getState().summary).toMatchObject({ failed: 1, unsent: 0 })
+    behave = null
+    calls.length = 0
+    await retryNow(9500)
+    await idle()
+    expect(calls.map((c) => c.prompt)).toEqual(['1girl, black'])
+  }, 60000)
+
+  it('splits only where the draw state moved between the failed images', () => {
+    const lib = { folders: [], fragments: [] }
+    const batch = {
+      id: 1,
+      label: '메인 프롬프트 · 6장',
+      fixedSeed: null,
+      plan: [0, 1, 2, 3, 4, 5].map((offset) => ({ offset })),
+      fragmentLib: lib,
+      fragments: fragmentSourceFrom(lib)
+    } as unknown as Batch
+    const d = (n: number): { counters: [string, number][]; states: [] } => ({ counters: n ? [['hair', n]] : [], states: [] })
+    const f = (pos: number, extra: Partial<FailedItem> = {}): FailedItem => ({ item: batch.plan[pos], sent: true, seed: pos, pos, ...extra })
+    const runs = (items: FailedItem[], b: Batch = batch): number[][] => retryRuns(b, items).map((r) => r.map((x) => x.pos!))
+    // 순차 조각이 장마다 움직였다 — 떨어진 장은 따로
+    expect(runs([f(1, { draw: d(1) }), f(3, { draw: d(3) })])).toEqual([[1], [3]])
+    // 이웃한 장, 멈춘 뒤 보내지 못한 장은 이어서
+    expect(runs([f(1, { draw: d(1) }), f(2, { draw: d(2) }), f(4, { draw: d(4) }), f(5, { sent: false })])).toEqual([[1, 2], [4, 5]])
+    // 뽑기 상태가 그대로였다(순차를 쓰지 않았다) — 떨어져 있어도 한 배치
+    const plainState = { seq: {}, slots: {}, vars: {} }
+    expect(runs([f(0, { draw: { counters: [], states: [] } }), f(3, { draw: { counters: [], states: [['batch', plainState]] } })])).toEqual([[0, 3]])
+    // 문장 그대로 다시 생성(뽑지 않는다)은 언제나 한 배치
+    expect(runs([f(0, { draw: null }), f(4, { draw: null })], { ...batch, verbatim: true })).toEqual([[0, 4]])
+    // 키 순서가 달라도 같은 상태
+    expect(drawKey({ counters: [['a', 1], ['b', 2]], states: [] })).toBe(drawKey({ counters: [['b', 2], ['a', 1]], states: [] }))
+
+    // 묶음마다 배치 하나 — 그 묶음 첫 장의 뽑기 상태에서
+    const out = retryBatchesFrom([{ batch, items: [f(1, { draw: d(1) }), f(3, { draw: d(3) }), f(4, { sent: false })] }], ((n) => () => n++)(50))
+    expect(out.map((b) => [b.id, b.label, b.plan.map((p) => p.offset), b.resumeDraw])).toEqual([
+      [50, '메인 프롬프트 · 6장 · 다시 1장', [1], d(1)],
+      [51, '메인 프롬프트 · 6장 · 다시 2장', [3, expect.any(Number)], d(3)]
+    ])
+  })
+
+  it('gives the first never-sent image the draw state it would have been drawn from', () => {
+    const plan: PlanItem[] = [0, 1, 2, 3].map((offset) => ({ offset }))
+    const at = { counters: [['hair', 2]] as [string, number][], states: [] }
+    const items = failedItemsOf(plan, new Set([0]), new Map([[1, { seed: 1, draw: { counters: [['hair', 1]] as [string, number][], states: [] }, status: 402 }]]), true, { pos: 2, draw: at })
+    expect(items.map((x) => [x.pos, x.sent, x.draw])).toEqual([
+      [1, true, { counters: [['hair', 1]], states: [] }],
+      [2, false, at],
+      [3, false, undefined]
+    ])
+  })
+})
+
+describe('retry offer when the retry cannot start', () => {
+  it('stays when there is no token, and works once the token is set', async () => {
+    behave = (n) => (n === 1 ? new NaiHttpError('토큰이 잘못됐습니다', 401) : null)
+    await press(3, { seed: '20' })
+    const offer = useRetry.getState().summary
+    expect(offer).toEqual({ failed: 1, unsent: 1, interrupted: 0, sameSeed: true })
+    useSettings.setState({ token: '' })
+    behave = null
+    calls.length = 0
+    expect(await retryNow(9600)).toBe(false)
+    expect(useGeneration.getState().error).toContain('API 토큰')
+    expect(useRetry.getState().summary).toEqual(offer)
+    expect(calls).toHaveLength(0)
+    useSettings.setState({ token: 'pst-test' })
+    expect(await retryNow(9700)).toBe(true)
+    await idle()
+    expect(calls.map((c) => c.seed)).toEqual([21, 22])
+    expect(useRetry.getState().summary).toBeNull()
+  }, 30000)
+
+  it('stays when the low-space warning is declined', async () => {
+    failImages((i) => (i === 0 ? busy() : null))
+    await press(2)
+    const offer = useRetry.getState().summary
+    expect(offer).toMatchObject({ failed: 1 })
+    const nav = globalThis.navigator as unknown as Record<string, unknown>
+    const g = globalThis as unknown as Record<string, unknown>
+    let quota = 1
+    Object.defineProperty(nav, 'storage', { value: { estimate: async () => ({ quota, usage: 0 }) }, configurable: true })
+    const asked: string[] = []
+    g.confirm = (m: string) => (asked.push(m), false)
+    try {
+      await freeSpace(true)
+      behave = null
+      calls.length = 0
+      expect(await retryNow(9800)).toBe(false)
+      expect(asked).toHaveLength(1)
+      expect(calls).toHaveLength(0)
+      expect(useRetry.getState().summary).toEqual(offer)
+    } finally {
+      quota = 1e12
+      await freeSpace(true)
+      delete nav.storage
+      delete g.confirm
+    }
+    expect(await retryNow(9900)).toBe(true)
+    await idle()
+    expect(calls).toHaveLength(1)
+  }, 30000)
 })
 
 describe('recent 가변 prompts', () => {

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import { adjustEmphasis, detectEmphasis, formatWeight, numericGroups, trimSelection } from '../src/nai/emphasis'
+import { adjustEmphasis, detectEmphasis, formatWeight, numericGroups, trimSelection, widenToReferences } from '../src/nai/emphasis'
 import { parseWeights } from '../src/nai/weights'
+import { processWildcards } from '../src/nai/fragments'
 
 /** text에서 needle을 골라 한 번 바꾼다 */
 function apply(text: string, needle: string, dir: 1 | -1): { text: string; selected: string; weight: number } | null {
@@ -177,5 +178,36 @@ describe('emphasis', () => {
     expect(detectEmphasis('1.2::{a}, b::', 6, 7)).toMatchObject({ kind: 'brace', value: 1 })
     expect(detectEmphasis('1.2::{a}, b::', 6, 7)?.weight).toBeCloseTo(1.26)
     expect(apply('1.2::{a}, b::', 'a', 1)?.text).toBe('1.2::{{a}}, b::')
+  })
+
+  it('treats a fragment reference <…> as one unit so the fragment still resolves', () => {
+    // 길게 눌러 고르면 조각 이름 단어만 골라진다 — <*1.1::hair::> 가 되면 조각을 찾지 못해 글자 그대로 NovelAI로 간다
+    expect(apply('<*hair>, smile', 'hair', 1)).toEqual({ text: '1.1::<*hair>::, smile', selected: '<*hair>', weight: 1.1 })
+    expect(apply('1girl, <hair>', 'ai', -1)).toEqual({ text: '1girl, 0.9::<hair>::', selected: '<hair>', weight: 0.9 })
+    expect(apply('<folder/hair>', 'folder', 1)?.text).toBe('1.1::<folder/hair>::')
+    expect(apply('<*hair>, smile', '*hair', 1)?.text).toBe('1.1::<*hair>::, smile')
+    // 한쪽 끝만 걸쳐도 그 참조 전체로
+    expect(apply('<*hair>, smile', 'hair>, smile', 1)?.text).toBe('1.1::<*hair>, smile::')
+    // 인라인 랜덤도 한 덩어리 (고른 줄이 그 가중치로)
+    expect(apply('<red|blue>', 'blue', 1)?.text).toBe('1.1::<red|blue>::')
+    // 다시 누르면 같은 참조가 한 단계 더 / 1로 돌아오면 벗긴다
+    expect(press('<*hair>, smile', 'hair', [1, 1])).toBe('1.2::<*hair>::, smile')
+    expect(press('<*hair>, smile', 'hair', [1, -1])).toBe('<*hair>, smile')
+    // 괄호 겹·숫자 묶음 안에서도 참조 전체를 한 태그로
+    expect(apply('{<*hair>}, smile', 'hair', 1)?.text).toBe('{{<*hair>}}, smile')
+    expect(apply('1.2::<*hair>, smile::', 'hair', 1)?.text).toBe('1.3::<*hair>::, 1.2::smile::')
+    expect(detectEmphasis('1.1::<*hair>::', 7, 11)).toMatchObject({ kind: 'numeric', value: 1.1 })
+
+    // 치환하면 조각 줄이 그 가중치로 나간다
+    const source = { getLines: (path: string) => (path === 'hair' ? ['red', 'blue'] : null) }
+    expect(processWildcards(apply('<*hair>, smile', 'hair', 1)!.text, source)).toBe('1.1::red::, smile')
+  })
+
+  it('leaves selections outside references, and text like >_< that is no reference, as they are', () => {
+    expect(widenToReferences('<*hair>, smile', 9, 14)).toEqual({ start: 9, end: 14 })
+    expect(widenToReferences('<*hair>, smile', 0, 7)).toEqual({ start: 0, end: 7 })
+    expect(widenToReferences('>_<, smile', 1, 2)).toEqual({ start: 1, end: 2 })
+    expect(apply('>_<, smile', 'smile', 1)?.text).toBe('>_<, 1.1::smile::')
+    expect(apply('<a>, b, <c>', 'b', 1)?.text).toBe('<a>, 1.1::b::, <c>')
   })
 })

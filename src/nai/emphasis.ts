@@ -6,6 +6,8 @@
  *   (태그 중간만 골랐으면 그 태그 전체로 넓힌다)
  * - 이미 `{글자}` / `[글자]` 이면 (NAIS3·예전 프롬프트) 그 방식 그대로 한 겹 더하거나 벗긴다 (겹당 ×1.05 / ÷1.05)
  * - 고른 범위가 `N::` / `::` 경계에 걸치거나 묶음을 품고 있으면 바꾸지 않는다 (kind 'mixed')
+ * - 조각 참조 `<이름>`·`<*이름>`·`<a|b>` 는 한 덩어리 — 안쪽만 골라도 `<…>` 전체로 넓힌다
+ *   (`<*1.1::hair::>` 가 되면 조각을 찾지 못해 그 글자가 그대로 NovelAI로 간다)
  * 고른 범위 앞뒤의 공백·쉼표는 빼고 감싼다. 결과의 start·end는 감싼 안쪽 글자 — 다시 누르면 같은 글자가 한 단계 더 바뀐다
  */
 
@@ -74,6 +76,20 @@ export function trimSelection(text: string, start: number, end: number): { start
   while (s < e && /[\s,]/.test(text[s])) s++
   while (e > s && /[\s,]/.test(text[e - 1])) e--
   return s < e ? { start: s, end: e } : null
+}
+
+/** 고른 범위의 양 끝이 조각 참조 `<…>` 안에 있으면 그 참조 전체로 넓힌다 (조각 치환기 processWildcards와 같은 규칙 — 안에 `<`·`>`가 없는 것) */
+export function widenToReferences(text: string, start: number, end: number): { start: number; end: number } {
+  const reference = /<[^<>]+>/g
+  let s = start
+  let e = end
+  for (let m = reference.exec(text); m; m = reference.exec(text)) {
+    const a = m.index
+    const b = a + m[0].length
+    if (a < s && s < b) s = a
+    if (a < e && e < b) e = b
+  }
+  return { start: s, end: e }
 }
 
 /** 괄호가 짝이 맞는지 ({a} {b} 같은 것을 한 겹으로 잘못 벗기지 않게, 묶음을 괄호 한가운데서 나누지 않게) */
@@ -193,9 +209,9 @@ function mixed(s: number, e: number): EmphasisInfo {
 
 /** 고른 범위(앞뒤 공백·쉼표 제외)가 지금 어떤 가중치로 감싸여 있는지. 고른 글자가 없으면 null */
 export function detectEmphasis(text: string, start: number, end: number): EmphasisInfo | null {
-  const sel = trimSelection(text, start, end)
-  if (!sel) return null
-  const { start: s, end: e } = sel
+  const picked = trimSelection(text, start, end)
+  if (!picked) return null
+  const { start: s, end: e } = widenToReferences(text, picked.start, picked.end)
   const groups = numericGroups(text)
 
   // 1) 고른 것이 `N::글자::` 통째이거나 그 안쪽 글자 전부 (통째로 고른 묶음을 먼저 — 1.2::1.5::a:::: 에서 1.5::a:: 를 고르면 1.5)
