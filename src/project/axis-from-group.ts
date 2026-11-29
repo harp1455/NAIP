@@ -2,6 +2,7 @@
  * 캐릭터 변형 그룹에서 축 가져오기 — 라이브러리 캐릭터에 만들어 둔 의상·표정 … 변형 그룹의 항목을 축의 값
  * (이름 · 파일 이름 · 프롬프트 조각)으로. 빠른 시작 세트(axis-templates)와 같은 길로 넣는다: 같은 종류·이름의 축이
  * 있으면 빠진 값만 더하고, 이미 있는 같은 값이 이 캐릭터에게 다른 프롬프트면 그 캐릭터 전용 프롬프트로 적는다.
+ * 새로 더한 값의 태그도 그 캐릭터 전용이다 (공용 태그는 비워 다른 캐릭터 조합에 붙지 않게 — applyAxisTemplate).
  * 순수 함수 (저장소·화면과 무관).
  */
 import { variationGroupLabel, type CastCharacter, type VariationGroup, type VariationKind } from '../nai/cast'
@@ -71,7 +72,8 @@ const plainName = (s: string): boolean => /^[A-Za-z0-9 _-]+$/.test(s)
 /**
  * 그룹 항목 → 축 값. 이름은 항목 이름(괄호 안은 여러 줄 붙여넣기처럼 파일 이름), 없으면 프롬프트 첫 조각.
  * 파일 이름은 괄호 안 → (이름이 한글 등이면) 프롬프트 첫 태그. 같은 이름·파일 이름이 겹치면 뒤에 _2 / " 2"를 붙인다.
- * 이름도 프롬프트도 빈 항목("없음" 선택지)은 뺀다
+ * 프롬프트에서 지어낸 파일 이름은 slugAuto — 축의 있던 값과 같은지 볼 때 쓰지 않는다 ("미소"·"웃음"이 둘 다 smile이어도
+ * 다른 값). 이름도 프롬프트도 빈 항목("없음" 선택지)은 뺀다
  */
 export function groupValues(group: VariationGroup): AxisTemplateValue[] {
   const out: AxisTemplateValue[] = []
@@ -89,9 +91,10 @@ export function groupValues(group: VariationGroup): AxisTemplateValue[] {
     const rawLabel = split.label || prompt.split(',')[0].trim().slice(0, 30)
     if (!rawLabel && !prompt) continue
     const label = unique(rawLabel || '이름 없음', labels, ' ')
-    const rawSlug = split.slug ?? (plainName(label) ? undefined : slugFromPrompt(prompt))
+    const auto = !split.slug && !plainName(label)
+    const rawSlug = split.slug ?? (auto ? slugFromPrompt(prompt) : undefined)
     const slug = rawSlug ? unique(rawSlug, slugs, '_') : undefined
-    out.push({ label, ...(slug ? { slug } : {}), prompt })
+    out.push({ label, ...(slug ? { slug, ...(auto ? { slugAuto: true } : {}) } : {}), prompt })
   }
   return out
 }

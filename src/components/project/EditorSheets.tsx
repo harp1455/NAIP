@@ -22,6 +22,7 @@ import {
   useProjects,
   type Axis,
   type AxisKind,
+  type AxisValue,
   type ComboOverride,
   type ExclusionRule,
   type Project,
@@ -459,7 +460,7 @@ export function AxisEditSheet(props: { project: Project; axisId: string; onClose
                     {v.label}
                     {v.slug ? <span className="ml-1 font-mono text-[11px] text-dim">({v.slug})</span> : null}
                   </span>
-                  <span className="block truncate font-mono text-[11px] text-dim">{v.prompt || '(빈 프롬프트)'}</span>
+                  <span className="block truncate font-mono text-[11px] text-dim">{valueTagText(p, v)}</span>
                 </button>
                 <IconButton label={`${v.label} 위로`} disabled={i === 0} onClick={() => s.moveValue(p.id, axis.id, v.id, -1)}>
                   <ArrowUp size={15} />
@@ -475,6 +476,16 @@ export function AxisEditSheet(props: { project: Project; axisId: string; onClose
       {valueId && <ValueEditSheet project={p} axis={axis} valueId={valueId} onClose={() => setValueId(null)} />}
     </Sheet>
   )
+}
+
+/**
+ * 축 편집 목록에 보일 값의 태그 — 공용 태그, 공용이 비었으면 캐릭터 전용 태그("민지: glasses" — 변형 그룹에서 가져온 값),
+ * 둘 다 없으면 (빈 프롬프트)
+ */
+export function valueTagText(p: Pick<Project, 'characters'>, v: Pick<AxisValue, 'prompt' | 'perCharacter'>): string {
+  if (v.prompt.trim()) return v.prompt
+  const own = p.characters.filter((c) => v.perCharacter?.[c.id]?.trim()).map((c) => `${c.name}: ${v.perCharacter![c.id]}`)
+  return own.length ? own.join(' · ') : '(빈 프롬프트)'
 }
 
 function ValueEditSheet(props: { project: Project; axis: Axis; valueId: string; onClose: () => void }): ReactNode {
@@ -530,7 +541,7 @@ function ValueEditSheet(props: { project: Project; axis: Axis; valueId: string; 
                 <DraftInput
                   label={`${c.name}의 ${v.label} 프롬프트`}
                   value={v.perCharacter?.[c.id] ?? ''}
-                  placeholder={v.prompt}
+                  placeholder={v.prompt || '(태그 없음)'}
                   onCommit={(t) => {
                     const per = { ...(v.perCharacter ?? {}) }
                     if (t.trim()) per[c.id] = t

@@ -169,7 +169,8 @@ describe('templateResultText (toast after a set or group is put in)', () => {
 
   it('new axis and kept images', () => {
     expect(templateResultText({ ...base, newAxis: true, added: 6, perApplied: 0, perKept: 0, title: '표정 기본 세트' })).toBe(
-      '표정 기본 세트 6개를 넣었습니다 — 눌러서 고칠 수 있습니다'
+      // 알림에 "되돌리기" 단추가 붙어 "눌러서 고칠 수 있습니다"는 뺐다 (v014d)
+      '표정 기본 세트 6개를 넣었습니다'
     )
     expect(templateResultText({ ...base, newAxis: true, added: 2, perApplied: 0, perKept: 0, title: '의상 기본 세트', keepLabel: '기본 의상' })).toBe(
       '의상 기본 세트 2개를 넣었습니다 · 지금까지의 그림은 "기본 의상"에'

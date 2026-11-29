@@ -38,6 +38,8 @@ import { PlanSheet } from './PlanSheet'
 import { ClassifySheet } from './ClassifySheet'
 
 const STATUSES = Object.keys(ASSET_STATUS_LABEL) as AssetStatus[]
+/** 상태 칩 — 그림은 32px이고 누르는 곳은 테두리 안쪽에서 위아래로 5px씩 넓혀 40px 넘게 (줄 사이 gap-y-2.5라 겹치지 않는다) */
+const CHIP_HIT = "relative before:absolute before:-inset-y-[5px] before:inset-x-0 before:content-['']"
 
 /** 한 번에 그리는 조합 칸 수 — 조합이 수천~수만 개여도 그림이 들어올 때마다 화면이 멈추지 않게 "더 보기"로 늘린다 */
 const PAGE = 200
@@ -156,12 +158,12 @@ export function MatrixView(props: { project: Project; onEdit: () => void; onExpo
                 <span className="ml-auto font-mono text-xs text-dim">{Math.round(totals.progress * 100)}%</span>
               </div>
               <ProgressBar className="mt-2" value={totals.progress} label="채택 진행률" />
-              <div className="mt-2.5 flex flex-wrap gap-1.5" role="group" aria-label="상태로 거르기">
+              <div className="mt-2.5 flex flex-wrap gap-x-1.5 gap-y-2.5" role="group" aria-label="상태로 거르기">
                 <button
                   type="button"
                   aria-pressed={status === ''}
                   onClick={() => pickStatus('')}
-                  className={cx('h-8 rounded-full border px-2.5 text-[11px]', status === '' ? 'border-fg text-fg' : 'border-line text-dim')}
+                  className={cx(CHIP_HIT, 'h-8 rounded-full border px-2.5 text-[11px]', status === '' ? 'border-fg text-fg' : 'border-line text-dim')}
                 >
                   전체 {totals.combos}
                 </button>
@@ -171,7 +173,7 @@ export function MatrixView(props: { project: Project; onEdit: () => void; onExpo
                     type="button"
                     aria-pressed={status === s}
                     onClick={() => pickStatus(status === s ? '' : s)}
-                    className={cx('h-8 rounded-full px-2.5 text-[11px]', STATUS_STYLE[s], status === s && 'ring-2 ring-fg')}
+                    className={cx(CHIP_HIT, 'h-8 rounded-full px-2.5 text-[11px]', STATUS_STYLE[s], status === s && 'ring-2 ring-fg')}
                   >
                     {ASSET_STATUS_LABEL[s]} {totals.byStatus[s]}
                   </button>
@@ -182,7 +184,7 @@ export function MatrixView(props: { project: Project; onEdit: () => void; onExpo
                   type="button"
                   aria-label={`보류만 남은 조합 ${held.keys.length}개 — 보류 모두 탈락`}
                   onClick={rejectAllHeld}
-                  className="mt-2 flex min-h-9 w-full items-center gap-1.5 rounded-lg border border-line px-2.5 py-1 text-left text-[11px] text-dim active:bg-raised"
+                  className="mt-2 flex min-h-11 w-full items-center gap-1.5 rounded-lg border border-line px-2.5 py-1 text-left text-[11px] text-dim active:bg-raised"
                 >
                   <span className="min-w-0 flex-1">보류만 남은 조합 {held.keys.length}개</span>
                   <span className="shrink-0 font-medium text-danger">보류 모두 탈락</span>

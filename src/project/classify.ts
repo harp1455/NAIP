@@ -77,7 +77,13 @@ export function classify(project: Project, input: ClassifyInput, opts: { useFrag
     }
     if (!hits.size && opts.useFragments) {
       const text = fieldText(input, 'prompt')
-      for (const v of axis.values) if (v.prompt.trim() && contains(text, v.prompt)) hits.add(v.id)
+      // 생성할 때(matrix.buildJob)와 같은 조각 — 이미 정한 캐릭터의 전용 프롬프트가 있으면 그것
+      // (변형 그룹에서 가져온 값은 공용 프롬프트가 비어 있고 태그가 캐릭터 전용에만 있다)
+      const ch = coords[CHARACTER_AXIS]
+      for (const v of axis.values) {
+        const fragment = (ch !== undefined ? v.perCharacter?.[ch] : undefined) ?? v.prompt
+        if (fragment.trim() && contains(text, fragment)) hits.add(v.id)
+      }
     }
     const live = [...hits].filter((id) => axis.values.some((v) => v.id === id && v.enabled !== false))
     if (live.length === 1) coords[axis.id] = live[0]

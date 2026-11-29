@@ -314,6 +314,11 @@ export interface MarkUndo {
   key: string
   changes: MarkChange[]
   representative?: number
+  /**
+   * 채택하며 거둔 "재생성 필요" 표시 — 그때 채택이던 그림 id. 되돌린 뒤 채택이 이 그림들뿐이면 표시를 되살린다
+   * (그 사이 다른 그림을 새로 채택했으면 그 채택이 표시를 거둔 것이니 그대로)
+   */
+  redo?: { adopted: number[] }
 }
 
 /** 아직 고르지 않은 그림 (미선별·보류) */
@@ -336,6 +341,7 @@ function applyChanges(item: AssetItem, changes: readonly MarkChange[]): { item: 
   }
   const undo: MarkUndo = { key: item.key, changes: [...changes] }
   if (item.representative !== undefined && next.representative === undefined) undo.representative = item.representative
+  if (item.redo && !next.redo) undo.redo = { adopted: item.images.filter((i) => i.mark === 'adopted').map((i) => i.id) }
   return { item: next, undo }
 }
 
@@ -391,7 +397,8 @@ export function rejectHeld(item: AssetItem): { item: AssetItem; undo: MarkUndo }
 
 /**
  * 되돌리기 — 아직 바꾼 표시(to) 그대로인 그림만 이전 표시(from)로 돌린다 (그 사이 다시 고른 그림·지운 그림은 그대로).
- * 풀린 대표 그림은 지금 대표가 없고 그 그림이 남아 있으면 되살린다
+ * 풀린 대표 그림은 지금 대표가 없고 그 그림이 남아 있으면 되살린다.
+ * 채택하며 거둔 "재생성 필요" 표시는 되돌린 뒤 새로 채택된 그림이 없으면 되살린다 ("실패한 것만" 생성에 다시 들어가게)
  */
 export function undoMarks(item: AssetItem, undo: MarkUndo): AssetItem {
   const now = new Map(item.images.map((i) => [i.id, i.mark]))
@@ -400,6 +407,10 @@ export function undoMarks(item: AssetItem, undo: MarkUndo): AssetItem {
   const rep = undo.representative
   if (rep !== undefined && next.representative === undefined && next.images.some((i) => i.id === rep && i.mark !== 'rejected')) {
     next = { ...next, representative: rep }
+  }
+  if (undo.redo && !next.redo) {
+    const was = new Set(undo.redo.adopted)
+    if (next.images.every((i) => i.mark !== 'adopted' || was.has(i.id))) next = { ...next, redo: true }
   }
   return next
 }

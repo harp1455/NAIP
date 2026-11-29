@@ -301,12 +301,13 @@ describe('axis from a character variation group', () => {
   })
 
   it('groupValues turns items into values with names, slugs and prompts', () => {
+    // 프롬프트에서 지어낸 파일 이름은 slugAuto (같은 값을 찾을 때 보지 않는다 — v014d)
     expect(groupValues(faceGroup)).toEqual([
-      { label: '웃음', slug: 'smile', prompt: 'smile, open mouth' },
+      { label: '웃음', slug: 'smile', slugAuto: true, prompt: 'smile, open mouth' },
       { label: '울음', slug: 'cry', prompt: 'crying, tears' },
-      { label: '1.2::wide-eyed::', slug: 'wide_eyed', prompt: '1.2::wide-eyed::, surprised' },
+      { label: '1.2::wide-eyed::', slug: 'wide_eyed', slugAuto: true, prompt: '1.2::wide-eyed::, surprised' },
       { label: 'wink', prompt: 'one eye closed' },
-      { label: '웃음 2', slug: 'grin', prompt: 'grin' }
+      { label: '웃음 2', slug: 'grin', slugAuto: true, prompt: 'grin' }
     ])
   })
 
@@ -352,15 +353,16 @@ describe('axis from a character variation group', () => {
     const r1 = applyAxisTemplate(p, mine)
     const outfit = r1.project.axes.find((a) => a.kind === 'outfit')!
     expect(outfit.name).toBe('복장')
-    expect(outfit.values.map((v) => [v.label, v.slug, v.prompt])).toEqual([
-      ['교복', 'school_uniform', 'school uniform, red ribbon'],
-      ['사복', 'casual', 'casual']
+    // 새 값의 태그는 민지 전용, 공용 태그는 비어 있다 (v014d — 지수 조합에 민지의 리본이 붙지 않게)
+    expect(outfit.values.map((v) => [v.label, v.slug, v.prompt, v.perCharacter])).toEqual([
+      ['교복', 'school_uniform', '', { A: 'school uniform, red ribbon' }],
+      ['사복', 'casual', '', { A: 'casual' }]
     ])
     const r2 = applyAxisTemplate(r1.project, hers)
     expect(r2.added).toEqual([])
     const uniform = r2.project.axes.find((a) => a.kind === 'outfit')!.values[0]
-    expect(uniform.prompt).toBe('school uniform, red ribbon')
-    expect(uniform.perCharacter).toEqual({ B: 'school uniform, blue necktie' })
+    expect(uniform.prompt).toBe('')
+    expect(uniform.perCharacter).toEqual({ A: 'school uniform, red ribbon', B: 'school uniform, blue necktie' })
     // 행렬에서 지수의 교복 조합은 전용 프롬프트를 쓴다
     const job = expandMatrix(r2.project).combos.map((c) => buildJob(r2.project, c)).find((j) => j.character?.id === 'B' && j.labels[outfit.id] === '교복')!
     expect(job.characterPrompt).toContain('blue necktie')

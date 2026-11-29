@@ -12,7 +12,7 @@ export function TemplateLinesPicker(props: { axis: Pick<Axis, 'kind' | 'values'>
   if (!list.length) return null
   const written = parseValueLines(props.text)
   return (
-    <div className="flex flex-wrap items-center gap-1.5">
+    <div className="flex flex-wrap items-center gap-x-1.5 gap-y-2.5">
       <span className="text-[11px] text-dim">세트 불러오기</span>
       {list.map((t) => {
         const inAxis = missingTemplateValues(props.axis, t).length
@@ -23,7 +23,7 @@ export function TemplateLinesPicker(props: { axis: Pick<Axis, 'kind' | 'values'>
             type="button"
             disabled={!left}
             onClick={() => props.onChange(appendTemplateLines(props.text, props.axis, t))}
-            className="flex h-8 items-center gap-1 rounded-full border border-line px-2.5 text-[11px] text-fg active:bg-raised"
+            className="relative flex h-8 items-center gap-1 rounded-full border border-line px-2.5 text-[11px] text-fg active:bg-raised before:absolute before:-inset-y-[5px] before:inset-x-0 before:content-['']"
           >
             <Sparkles size={12} className="text-accent" />
             {t.title}

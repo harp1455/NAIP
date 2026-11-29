@@ -12,7 +12,14 @@
 import { create } from 'zustand'
 import { createJSONStorage, persist, type StateStorage } from 'zustand/middleware'
 import { toast } from '../stores/toast'
-import { AXIS_TEMPLATES, applyAxisTemplate, type AxisTemplate, type TemplateOptions } from './axis-templates'
+import {
+  AXIS_TEMPLATES,
+  applyAxisTemplate,
+  undoAxisTemplate,
+  type AxisTemplate,
+  type TemplateOptions,
+  type TemplateUndo
+} from './axis-templates'
 import * as cur from './curation'
 import * as model from './model'
 import type {
@@ -55,6 +62,14 @@ interface ProjectsState {
   moveValue: (projectId: string, axisId: string, valueId: string, dir: -1 | 1) => void
   /** 축 빠른 시작 세트(id)나 변형 그룹에서 만든 세트를 넣는다 (axis-templates.applyAxisTemplate) — 넣은 축 id */
   applyAxisTemplate: (projectId: string, template: string | AxisTemplate, opts?: TemplateOptions) => string | null
+  /** applyAxisTemplate와 같고 되돌릴 기록도 준다 (알림의 "되돌리기") */
+  insertAxisTemplate: (
+    projectId: string,
+    template: string | AxisTemplate,
+    opts?: TemplateOptions
+  ) => { axisId: string; undo: TemplateUndo } | null
+  /** 세트·변형 그룹 넣기 되돌리기 — 그 사이 바뀐 것과 부딪혀 되돌릴 수 없으면 아무것도 바꾸지 않고 false */
+  undoAxisTemplate: (projectId: string, undo: TemplateUndo) => boolean
 
   // ── 생성 진행 (대기열 연결)
   markQueued: (projectId: string, jobs: readonly { key: string; count: number }[]) => void
@@ -267,16 +282,27 @@ export const useProjects = create<ProjectsState>()(
           })),
         removeValue: (projectId, axisId, valueId) => update(projectId, (p) => model.removeValue(p, axisId, valueId)),
         moveValue: (projectId, axisId, valueId, dir) => update(projectId, (p) => model.moveValue(p, axisId, valueId, dir)),
-        applyAxisTemplate: (projectId, template, opts) => {
+        applyAxisTemplate: (projectId, template, opts) => get().insertAxisTemplate(projectId, template, opts)?.axisId ?? null,
+        insertAxisTemplate: (projectId, template, opts) => {
           const t = typeof template === 'string' ? AXIS_TEMPLATES.find((x) => x.id === template) : template
           if (!t) return null
-          let id: string | null = null
+          let out: { axisId: string; undo: TemplateUndo } | null = null
           update(projectId, (p) => {
             const r = applyAxisTemplate(p, t, opts)
-            id = r.axisId
+            out = { axisId: r.axisId, undo: r.undo }
             return r.project
           })
-          return id
+          return out
+        },
+        undoAxisTemplate: (projectId, undo) => {
+          let done = false
+          update(projectId, (p) => {
+            const next = undoAxisTemplate(p, undo)
+            if (!next) return p
+            done = true
+            return next
+          })
+          return done
         },
 
         markQueued: (projectId, jobs) =>
