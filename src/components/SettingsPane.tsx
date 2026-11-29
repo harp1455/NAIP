@@ -313,10 +313,24 @@ export function SettingsPane(): ReactNode {
             <Toggle label="생성 중 미리보기" checked={s.streaming} onChange={(streaming) => s.patch({ streaming })} />
           </Row>
           <SpeedReport />
-          <Row label="생성 중 화면 켜 두기" hint="화면이 꺼지면 안드로이드가 생성을 멈출 수 있습니다">
+          <Row
+            label="생성 중 화면 켜 두기"
+            hint={
+              s.background
+                ? '생성하는 동안 이 앱 화면이 저절로 꺼지지 않게 합니다'
+                : '생성하는 동안 이 앱 화면이 저절로 꺼지지 않게 합니다. 백그라운드 생성이 꺼져 있어 화면이 꺼지면 생성이 멈출 수 있습니다'
+            }
+          >
             <Toggle label="생성 중 화면 켜 두기" checked={s.keepAwake} onChange={(keepAwake) => s.patch({ keepAwake })} />
           </Row>
-          <Row label="백그라운드에서 계속 생성" hint="다른 앱을 쓰거나 화면을 꺼도 알림과 함께 계속 진행합니다">
+          {/*
+            Android 가 끝까지 이어 가 주지는 않는다 — 15부터의 시간 한도와 시스템의 종료를 숨기지 않는다 (GenerationJob.java).
+            "이어서 할 수 있다"까지만: 앱이 살아 있으면 열 때 그 자리에서 잇지만, 그사이 닫혔으면 다음에 열 때 이어서 할지 묻는다
+          */}
+          <Row
+            label="백그라운드에서 계속 생성"
+            hint="다른 앱을 쓰거나 화면을 꺼도 알림을 띄우고 이어서 생성합니다. 다만 Android가 멈출 수 있습니다(Android 15부터는 앱을 열지 않고 6시간쯤 지나면 멈춤). 멈췄으면 앱을 열 때 남은 장을 이어서 할 수 있습니다"
+          >
             <Toggle label="백그라운드에서 계속 생성" checked={s.background} onChange={(background) => s.patch({ background })} />
           </Row>
           <Row label="완료 시 진동" hint="여러 장 생성이 끝나면 진동으로 알립니다">
@@ -390,7 +404,7 @@ export function SettingsPane(): ReactNode {
             hint={
               <>
                 <span className="block text-fg/80" data-testid="last-backup-row">
-                  {lastBackupLines(lastBackup).map((line) => (
+                  {lastBackupLines(lastBackup, undefined, history.total).map((line) => (
                     <span key={line} className="block">
                       {line}
                     </span>

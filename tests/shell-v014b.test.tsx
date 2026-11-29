@@ -383,52 +383,24 @@ describe('저장 안 한 씬·조각을 닫을 때 묻기', () => {
 })
 
 describe('생성 서비스: Android 15 의 dataSync 시간 한도', () => {
+  // 시작·끝·시간 한도·알림의 중지·앱을 열 때 다시 띄우기의 순서는 tests/generation-job.test.ts 가 GenerationJob.java 를
+  // 데스크톱 JVM 에서 실제로 돌려 본다 (0.14 C17). 여기서는 글과 상수만 본다
   const MAIN = join(__dirname, '../android/app/src/main')
   const service = readFileSync(join(MAIN, 'java/io/github/harp1455/naip/GenerationService.java'), 'utf8')
-  const plugin = readFileSync(join(MAIN, 'java/io/github/harp1455/naip/NaipNativePlugin.java'), 'utf8')
-  const manifest = readFileSync(join(MAIN, 'AndroidManifest.xml'), 'utf8')
-  const onTimeout = service.slice(service.indexOf('public void onTimeout('), service.indexOf('public void onDestroy('))
+  const job = readFileSync(join(MAIN, 'java/io/github/harp1455/naip/GenerationJob.java'), 'utf8')
 
-  it('onTimeout(int, int)에서 바로 멈추고 알림을 남긴다', () => {
-    expect(service).toMatch(/@Override\s+public void onTimeout\(int startId, int fgsType\)/)
-    expect(onTimeout).toContain('stopSelf()')
-    expect(onTimeout).toContain('stopForeground(STOP_FOREGROUND_REMOVE)')
-    expect(onTimeout).toContain('releaseWakeLock()')
-    expect(onTimeout).toContain('TIMEOUT_TEXT')
-    expect(service).toContain('백그라운드 시간 한도로 멈췄습니다 — 앱을 열면 이어서 할 수 있어요')
-  })
-
-  it('저장된 대기열을 지우는 "중지"를 보내지 않고, 뒤이은 진행 소식이 진행 알림을 다시 띄우지 않게 한다', () => {
-    expect(onTimeout).not.toContain('requestStop')
-    expect(onTimeout).toContain('NaipNativePlugin.jobTimedOut()')
-    expect(plugin).toMatch(/static void jobTimedOut\(\)[\s\S]*?plugin\.jobRunning = false/)
-    expect(plugin).toMatch(/private volatile boolean jobRunning/)
-  })
-
-  it('한도를 피하는 꾀를 쓰지 않는다 (서비스 종류는 dataSync 그대로)', () => {
-    expect(manifest).toMatch(/foregroundServiceType="dataSync"/)
-    expect(manifest).not.toContain('specialUse')
-    expect(service).toContain('FOREGROUND_SERVICE_TYPE_DATA_SYNC')
-    expect(service).not.toMatch(/SPECIAL_USE|startForegroundService/)
-  })
-
-  it('앱을 열면(시스템이 한도를 다시 채운 뒤) 아직 끝나지 않은 생성의 서비스를 다시 띄운다 — 뒤에서는 띄우지 않는다', () => {
-    const resume = plugin.slice(plugin.indexOf('protected void handleOnResume()'), plugin.indexOf('protected void handleOnPause()'))
-    expect(resume).toMatch(/if \(timedOut\) \{\s*timedOut = false;[\s\S]*startService\(lastText\)/)
-    // 한도로 멈춘 것은 돌고 있던 생성일 때만, 웹뷰가 생성을 끝내면(stopJob)·새로 시작하면(startJob) 지운다
-    expect(plugin).toMatch(/static void jobTimedOut\(\)[\s\S]*?if \(plugin == null \|\| !plugin\.jobRunning\) return;[\s\S]*?plugin\.timedOut = true/)
-    expect(plugin).toMatch(/public void stopJob\(PluginCall call\) \{\s*jobRunning = false;\s*timedOut = false;/)
-    expect(plugin.slice(plugin.indexOf('public void startJob('), plugin.indexOf('public void updateJob('))).toContain('timedOut = false')
-    // 서비스를 띄우는 곳은 startJob 과 handleOnResume 뿐 (onTimeout·뒤로 갈 때는 띄우지 않는다)
-    expect(plugin.match(/startService\(lastText\)/g)).toHaveLength(2)
-    expect(plugin.slice(plugin.indexOf('protected void handleOnPause()'), plugin.indexOf('protected void handleOnDestroy()'))).not.toContain('startService')
-    expect(onTimeout).not.toContain('startService')
+  it('시간 한도 알림은 멈췄다는 것과 앱을 열면 남은 장을 이어서 할 수 있다는 것을 알린다 (저절로 잇는다고 약속하지 않는다)', () => {
+    expect(job).toContain('static final String TIMEOUT_TEXT = "Android 백그라운드 시간 한도로 생성을 멈췄습니다 — 남은 장은 앱을 열면 이어서 할 수 있습니다"')
+    expect(job).toContain('static final String NO_SERVICE_TEXT = "백그라운드에서 이어 가지 못해 생성을 멈췄습니다 — 남은 장은 앱을 열면 이어서 할 수 있습니다"')
+    // 프로세스가 그사이 닫혔으면 다음 실행에서 이어서 할지 묻는다 — "이어서 합니다"로 저절로 잇는다고 하지 않는다
+    expect(job).not.toMatch(/"[^"]*이어서 합니다"/)
+    expect(service).toContain('static final String TIMEOUT_TEXT = GenerationJob.TIMEOUT_TEXT')
   })
 
   it('wake lock 은 진행 소식마다 다시 잡고, 소식이 끊기면 저절로 풀린다 (6시간 한 번이 아니라)', () => {
     expect(service).not.toContain('6L * 60 * 60 * 1000')
     expect(service).toMatch(/WAKE_LOCK_WINDOW_MS = 30L \* 60 \* 1000/)
-    expect(plugin).toMatch(/updateJob[\s\S]*?if \(jobRunning\) GenerationService\.refreshWakeLock\(\)/)
+    expect(job).toMatch(/synchronized void update\([\s\S]*?running\.holdWakeLock\(\)/)
   })
 })
 

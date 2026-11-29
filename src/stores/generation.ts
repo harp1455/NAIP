@@ -867,6 +867,8 @@ export const useGeneration = create<GenerationState>()((set, get) => {
     let outcome: BatchOutcome = 'done'
 
     try {
+      // 휴대폰에서 생성 서비스 없이 뒤에 있어 멈췄으면(시간 한도 등) 앱을 열 때까지 기다린다 — 대기열은 그대로 (lib/jobHold.ts)
+      await job.ready(signal)
       // ── 레퍼런스 준비 (배치당 1회). 바이브 인코딩은 앞 배치가 저장했을 수 있어 최신 값을 다시 본다
       const vibes: VibeOptions[] = []
       for (const snapshotVibe of batch.vibes) {
@@ -960,6 +962,8 @@ export const useGeneration = create<GenerationState>()((set, get) => {
 
         // 배치의 첫 장도 앞 배치(대기열·이어서 생성)의 마지막 응답 뒤 간격을 둔다 (그다음 장은 아래에서 기다린다)
         if (i === 0) await pace(signal)
+        // 멈춘 동안은 다음 장을 보내지 않는다 ("보냄" 기록 전이라 앱이 닫혀도 이 장은 확인 필요로 남지 않는다)
+        await job.ready(signal)
         // 재시도 대상은 네트워크 요청뿐 — 응답을 받은 뒤의 저장 오류로 다시 요청(이중 과금)하지 않는다
         projectItemStarted(item) // ── Phase 5
         let result: Awaited<ReturnType<typeof generateImage>> | null = null

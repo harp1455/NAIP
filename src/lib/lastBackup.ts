@@ -174,12 +174,13 @@ export function lastBackupText(rec: LastBackup, now: Date = new Date()): string 
 
 /**
  * 설정·백업 화면의 줄 — ["마지막 백업: 11월 20일 (8일 전) · 가벼운 백업", "히스토리를 담은 백업: 11월 2일 (26일 전)"].
- * 둘째 줄은 마지막 백업에 히스토리 원본이 빠졌을 때만 (가벼운 백업 등)
+ * 둘째 줄은 마지막 백업에 히스토리 원본이 빠졌을 때만 (가벼운 백업 등). historyCount 가 0 이면(담을 히스토리가 없다)
+ * 둘째 줄을 빼 "없음"으로 걱정시키지 않는다 — 모르면(undefined) 그대로 보인다
  */
-export function lastBackupLines(rec: LastBackup, now: Date = new Date()): string[] {
+export function lastBackupLines(rec: LastBackup, now: Date = new Date(), historyCount?: number): string[] {
   if (!rec.at) return [lastBackupText(rec, now)]
   const first = `${lastBackupText(rec, now)}${rec.mode ? ` · ${MODE_TEXT[rec.mode]}` : ''}`
-  if (rec.historyAt === rec.at) return [first]
+  if (rec.historyAt === rec.at || historyCount === 0) return [first]
   return [first, rec.historyAt ? `히스토리를 담은 백업: ${dayText(rec.historyAt, now)} (${agoText(rec.historyAt, now)})` : '히스토리를 담은 백업: 없음']
 }
 
