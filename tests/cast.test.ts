@@ -9,9 +9,11 @@ import {
   fixedSlots,
   fixPeopleCount,
   joinPromptParts,
+  liveCursorKeys,
   mulberry32,
   resolveCast,
   sexOfCaption,
+  slotCarriesOver,
   weightedIndex,
   type CastCharacter,
   type CastCursors,
@@ -303,6 +305,38 @@ describe('cast: slots', () => {
       const each = batches(plan(fixedSlots([1]), [char(1, 'A', { variations: [{ ...g, perBatch: false }] })]), [undefined, undefined], 2, { 'var:1:8': 1 })
       expect(each.out).toEqual([['Ay', 'Ax'], ['Ay', 'Ax']])
       expect(each.cursors).toEqual({ 'var:1:8': 5 })
+    })
+
+    it('per-image "한 바퀴만" slots start every batch at the first candidate and never move the saved position', () => {
+      // 3장 배치에 후보 3명 — 배치마다 A·B·C (이어 가면 둘째 배치부터 세 장 모두 빈 채로 보내진다)
+      const off = plan([seq({ wrap: false })], LIB, { scope: 'image' })
+      expect(batches(off, [undefined, undefined, undefined], 2)).toEqual({ out: [['A', 'B', 'C'], ['A', 'B', 'C']], cursors: {} })
+      // 1장씩 눌러도 늘 첫 후보 — 빈 요청을 보내지 않는다. 남아 있던 옛 자리는 읽지도 넘기지도 않는다
+      expect(batches(off, [undefined], 4, { 'slot:500': 2 })).toEqual({ out: [['A'], ['A'], ['A'], ['A']], cursors: { 'slot:500': 2 } })
+      // 한 배치 안에서는 예전처럼 한 바퀴 뒤 비우고, 그 배치만이라고 알린다
+      const four = batches(off, [undefined, undefined, undefined, undefined], 1)
+      expect(four.out).toEqual([['A', 'B', 'C', '-']])
+      const state = createDrawState({ 'slot:500': 0 })
+      for (let i = 0; i < 3; i++) resolveCast(off, state)
+      expect(resolveCast(off, state).notes.join()).toContain('이 배치의 남은 장')
+      // 배치에 한 번 + 한 바퀴만은 예전처럼 배치를 넘어 한 바퀴 (끝나면 비운다)
+      expect(slotCarriesOver({ mode: 'sequential', wrap: false }, { scope: 'batch' })).toBe(true)
+      expect(slotCarriesOver({ mode: 'sequential', wrap: false }, { scope: 'image' })).toBe(false)
+      expect(slotCarriesOver({ mode: 'sequential', wrap: true }, { scope: 'image' })).toBe(true)
+      expect(slotCarriesOver({ mode: 'random', wrap: true }, { scope: 'batch' })).toBe(false)
+    })
+
+    it('liveCursorKeys lists the positions that are still read: carrying sequential slots and sequential groups', () => {
+      const g = (id: number, mode: VariationGroup['mode']): VariationGroup => ({ id, kind: 'custom', name: '', mode, fixedId: null, items: [] })
+      const slots = [
+        seq({ id: 1 }),
+        seq({ id: 2, wrap: false }),
+        slot({ id: 3, mode: 'random', candidates: [cand(1)] }),
+        slot({ id: 4, mode: 'fixed', charId: 1 })
+      ]
+      const chars = [char(1, 'A', { variations: [g(8, 'sequential'), g(9, 'random')] }), char(2, 'B', { variations: [g(8, 'off')] })]
+      expect([...liveCursorKeys(slots, chars, { scope: 'image' })].sort()).toEqual(['slot:1', 'var:1:8'])
+      expect([...liveCursorKeys(slots, chars, { scope: 'batch' })].sort()).toEqual(['slot:1', 'slot:2', 'var:1:8'])
     })
 
     it('per-image sequences start at the saved position and move it on with every image (0.14)', () => {

@@ -25,9 +25,9 @@ const disk = vi.hoisted(() => {
 })
 
 import { renderToString } from 'react-dom/server'
-import { bytesSource, memorySink, openNaipBackup, planRestore, writeNaipBackup } from '../src/backup'
+import { bytesSource, memorySink, openNaipBackup, planRestore, previewRestore, writeNaipBackup } from '../src/backup'
 import { applyRestorePlan, collectStoreData, normalizeBackupData } from '../src/backup/stores'
-import { castSlotsSummary, drawableCount, groupSequenceNext, slotSequenceNext } from '../src/lib/castSummary'
+import { castSlotsSummary, drawableCount, groupSequenceNext, sequenceMoved, slotSequenceNext } from '../src/lib/castSummary'
 import { reloadSections, setSectionsOpen } from '../src/lib/sections'
 import { DEFAULT_CAST_OPTIONS, type CastCharacter, type CastSlot, type VariationGroup } from '../src/nai/cast'
 import { useProjects } from '../src/project/store'
@@ -74,7 +74,8 @@ function reset(slots: CastSlot[] = [], characters: CastCharacter[] = [char(1, '�
     options: { ...DEFAULT_CAST_OPTIONS },
     cursors: {},
     castSets: [],
-    cursorEpoch: 0
+    cursorEpoch: 0,
+    cursorResets: {}
   } as never)
 }
 const st = () => useCharacters.getState()
@@ -132,6 +133,108 @@ describe('슬롯 내리기 — 되돌리기 (모두 내리기 · 슬롯 X · 편
   })
 })
 
+describe('순서 자리 — 하나만 처음부터 · 쓰이지 않는 자리', () => {
+  const face = (mode: VariationGroup['mode'] = 'sequential'): VariationGroup => ({
+    id: 9,
+    kind: 'expression',
+    name: '',
+    mode,
+    fixedId: null,
+    items: ['웃음', '울음'].map((label, i) => ({ id: i + 1, label, prompt: label, weight: 1 }))
+  })
+  const seqSlot = (id: number, p: Partial<CastSlot> = {}) => slot(id, { mode: 'sequential', candidates: [cand(1), cand(2)], ...p })
+
+  it('한 열쇠만 처음부터로 해도 도는 배치의 다른 순서는 넘어가고, 그 열쇠만 막는다', () => {
+    reset([seqSlot(1), seqSlot(2)], [char(1, '민지', { variations: [face()] }), char(2, '하린')])
+    useCharacters.setState({ cursors: { 'slot:1': 1, 'slot:2': 1, 'var:1:9': 1 } })
+    const started = st().cursorEpoch
+    st().resetCursors(['slot:1'])
+    st().commitCursors({ 'slot:1': 2, 'slot:2': 2, 'var:1:9': 2 }, started)
+    expect(st().cursors).toEqual({ 'slot:2': 2, 'var:1:9': 2 })
+    // 되돌린 뒤 시작한 배치는 그 열쇠도 넘긴다
+    st().commitCursors({ 'slot:1': 1 }, st().cursorEpoch)
+    expect(st().cursors['slot:1']).toBe(1)
+    // 모두 처음부터는 그 전에 시작한 배치를 전부 막는다
+    const later = st().cursorEpoch
+    st().resetCursors()
+    st().commitCursors({ 'slot:2': 5, 'var:1:9': 5 }, later)
+    expect(st().cursors).toEqual({})
+  })
+
+  it('다른 슬롯을 처음부터로 해도 내린 슬롯의 자리는 되돌리기로 돌아온다 (그 슬롯 자신을 되돌렸으면 안 돌아온다)', () => {
+    reset([seqSlot(1), seqSlot(2)])
+    useCharacters.setState({ cursors: { 'slot:1': 3, 'slot:2': 4 } })
+    const r = st().takeSlots([2])!
+    st().resetCursors(['slot:1'])
+    st().restoreSlots(r)
+    expect(st().cursors).toEqual({ 'slot:2': 4 })
+    // 세트 불러오기 → 되돌리기도 같다
+    st().saveCastSet('세트')
+    const loaded = st().loadCastSet(st().castSets[0].id)!
+    st().resetCursors(['var:1:9'])
+    st().restoreSlotSetup(loaded.before)
+    expect(st().cursors).toEqual({ 'slot:2': 4 })
+  })
+
+  it('순차가 아니게 바꾼 슬롯·그룹의 자리는 지우고, 다시 순차로 하면 첫 차례부터', () => {
+    reset([seqSlot(1), seqSlot(2, { wrap: false })], [char(1, '민지', { variations: [face(), { ...face(), id: 10 }] }), char(2, '하린')])
+    useCharacters.setState({ options: { ...DEFAULT_CAST_OPTIONS, scope: 'batch' }, cursors: { 'slot:1': 3, 'slot:2': 1, 'var:1:9': 2, 'var:1:10': 1 } })
+    const started = st().cursorEpoch
+    st().patchSlot(1, { mode: 'random' })
+    expect(st().cursors).toEqual({ 'slot:2': 1, 'var:1:9': 2, 'var:1:10': 1 })
+    // 도는 배치가 그 자리를 다시 만들지 않는다
+    st().commitCursors({ 'slot:1': 4, 'var:1:9': 3 }, started)
+    expect(st().cursors).toEqual({ 'slot:2': 1, 'var:1:9': 3, 'var:1:10': 1 })
+    st().patchSlot(1, { mode: 'sequential' })
+    expect(st().cursors['slot:1']).toBeUndefined()
+    // 후보만 바꾸는 것은 자리를 그대로 둔다
+    st().patchSlot(2, { candidates: [cand(2), cand(1)] })
+    expect(st().cursors['slot:2']).toBe(1)
+    // 배치에 한 번 → 장마다: "한 바퀴만" 슬롯은 배치마다 처음부터라 그 자리를 지운다
+    st().setOptions({ allowDuplicates: true })
+    expect(st().cursors['slot:2']).toBe(1)
+    st().setOptions({ scope: 'image' })
+    expect(st().cursors['slot:2']).toBeUndefined()
+    // 그룹을 지우거나 모드를 바꿔 저장하면 그 그룹의 자리도
+    const c = st().characters[0]
+    st().saveCharacter({ ...c, variations: [{ ...face(), mode: 'random' }] })
+    expect(st().cursors).toEqual({})
+  })
+
+  it('"순서 이어 가는 중"은 지금 쓰이는 자리만 센다', () => {
+    const chars = [char(1, '민지', { variations: [face()] }), char(2, '하린')]
+    const image = { scope: 'image' as const }
+    expect(sequenceMoved({ 'slot:1': 2, 'var:1:9': 0 }, [slot(1, { mode: 'random' })], chars, image)).toBe(false)
+    expect(sequenceMoved({ 'slot:1': 2 }, [seqSlot(1, { wrap: false })], chars, image)).toBe(false)
+    expect(sequenceMoved({ 'slot:1': 2 }, [seqSlot(1, { wrap: false })], chars, { scope: 'batch' })).toBe(true)
+    expect(sequenceMoved({ 'var:1:9': 1 }, [], chars, image)).toBe(true)
+    expect(sequenceMoved({ 'var:2:9': 1, 'var:1:10': 1 }, [], chars, image)).toBe(false)
+  })
+
+  it('되돌린 세대가 없던 저장분은 그때까지를 모두 되돌린 것으로 열고, 백업에는 넣지 않는다', async () => {
+    disk.set(
+      'naip-characters',
+      JSON.stringify({ state: { folders: [], characters: [], slots: [seqSlot(1)], options: DEFAULT_CAST_OPTIONS, cursors: {}, cursorEpoch: 3 }, version: 1 })
+    )
+    await useCharacters.persist.rehydrate()
+    expect(st().cursorResets).toEqual({ '*': 3 })
+    // 앱이 죽기 전(세대 2)에 돌던 배치는 넘기지 않고, 세대 3의 배치는 넘긴다
+    st().commitCursors({ 'slot:1': 1 }, 2)
+    expect(st().cursors).toEqual({})
+    st().commitCursors({ 'slot:1': 1 }, 3)
+    expect(st().cursors).toEqual({ 'slot:1': 1 })
+    st().resetCursors(['slot:1'])
+    const data = collectStoreData().characters as Record<string, unknown>
+    expect(data).not.toHaveProperty('cursorResets')
+    expect(data).not.toHaveProperty('cursorEpoch')
+    const incoming = normalizeBackupData({ characters: { ...data, cursorResets: { '*': 999 }, cursorEpoch: 999 } } as never)
+    expect(incoming.characters).not.toHaveProperty('cursorResets')
+    const before = st().cursorResets
+    applyRestorePlan(planRestore(collectStoreData(), incoming, { mode: 'overwrite' }))
+    expect(st().cursorResets).toEqual(before)
+  })
+})
+
 describe('라이브러리에서 누르기 — 꺼 둔 고정 슬롯', () => {
   it('꺼 둔 고정 슬롯만 있으면 지우지 않고 켠다 (위치 그대로)', () => {
     reset([slot(5, { charId: 2, enabled: false, center: { x: 0.7, y: 0.5 } })])
@@ -157,10 +260,17 @@ describe('무작위 슬롯 요약 — 비중 0 후보는 세지 않는다', () =
   it('순차 슬롯·변형 그룹의 다음 차례', () => {
     const chars = [char(1, 'A'), char(2, 'B')]
     const seq = slot(7, { mode: 'sequential', candidates: [cand(1), cand(2)] })
-    expect(slotSequenceNext(seq, chars, {})).toEqual({ at: 0, next: 'A' })
-    expect(slotSequenceNext(seq, chars, { 'slot:7': 3 })).toEqual({ at: 3, next: 'B' })
-    expect(slotSequenceNext({ ...seq, wrap: false }, chars, { 'slot:7': 2 })).toEqual({ at: 2, next: null })
-    expect(slotSummary(seq, chars, [], { 'slot:7': 1 }).sub).toBe('순차 · 2명 · 다음 B')
+    const image = { scope: 'image' as const }
+    const batch = { scope: 'batch' as const }
+    expect(slotSequenceNext(seq, chars, {}, image)).toEqual({ at: 0, next: 'A' })
+    expect(slotSequenceNext(seq, chars, { 'slot:7': 3 }, image)).toEqual({ at: 3, next: 'B' })
+    expect(slotSequenceNext({ ...seq, wrap: false }, chars, { 'slot:7': 2 }, batch)).toEqual({ at: 2, next: null })
+    // 장마다 + 한 바퀴만은 배치마다 첫 후보부터 — 남은 자리가 있어도 다음은 첫 후보
+    expect(slotSequenceNext({ ...seq, wrap: false }, chars, { 'slot:7': 2 }, image)).toEqual({ at: 0, next: 'A' })
+    expect(slotSummary(seq, chars, [], { cursors: { 'slot:7': 1 }, options: image }).sub).toBe('순차 · 2명 · 다음 B')
+    expect(slotSummary({ ...seq, wrap: false }, chars, [], { cursors: { 'slot:7': 2 }, options: image }).sub).toBe(
+      '순차 · 2명 · 한 바퀴만'
+    )
     const g: VariationGroup = {
       id: 9,
       kind: 'expression',
@@ -299,6 +409,30 @@ describe('출연 세트 — 백업', () => {
     applyRestorePlan(planRestore(collectStoreData(), normalizeBackupData(old as never), { mode: 'overwrite' }))
     expect(st().castSets.map((x) => x.name)).toEqual(['내 세트'])
     expect(st().characters.map((c) => c.base)).toEqual(['1girl'])
+  })
+
+  it('세트가 없는 예전 백업의 덮어쓰기 미리보기는 지금 세트를 "사라지는 것"으로 세지 않는다', () => {
+    reset([slot(1, { charId: 1 })], [char(1, '민지', { base: '1girl' })])
+    st().saveCastSet('내 세트')
+    st().saveCastSet('둘째 세트')
+    const old = normalizeBackupData({
+      characters: { folders: [{ id: 10, name: '학생' }], characters: [{ id: 1, name: '민지', prompt: '1girl' }], slots: [] }
+    } as never)
+    const plan = planRestore(collectStoreData(), old, { mode: 'overwrite' })
+    expect(plan.sections.characters!.changes.filter((c) => c.collection === 'castSets')).toEqual([])
+    expect(plan.sections.characters!.stats.removed).toBe(0)
+    expect(previewRestore(collectStoreData(), old).find((p) => p.section === 'characters')!.removedOnOverwrite).toBe(0)
+    applyRestorePlan(plan)
+    expect(st().castSets.map((x) => x.name)).toEqual(['내 세트', '둘째 세트'])
+    // 세트 목록이 있는(비어 있어도) 백업은 그대로 센다 — 덮어쓰면 정말 사라진다
+    const empty = normalizeBackupData({ characters: { folders: [], characters: [], slots: [], castSets: [] } } as never)
+    const real = planRestore(collectStoreData(), empty, { mode: 'overwrite' })
+    expect(real.sections.characters!.changes.filter((c) => c.collection === 'castSets').map((c) => [c.kind, c.name])).toEqual([
+      ['removed', '내 세트'],
+      ['removed', '둘째 세트']
+    ])
+    applyRestorePlan(real)
+    expect(st().castSets).toEqual([])
   })
 
   it('합치기: 백업 세트를 더하고, 새 id 를 받은 캐릭터를 세트 안 슬롯도 따라간다', () => {

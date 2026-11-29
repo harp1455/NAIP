@@ -11,6 +11,8 @@ import { parseWeights } from './weights'
  * - 뽑기 상태(DrawState)는 배치(또는 씬)마다 하나 — 순차 카운터와 "배치에 한 번" 뽑은 결과를 담는다.
  * - 순차(순차 슬롯, 순차 변형 그룹)는 배치를 넘어 이어 간다: 배치가 시작할 때의 자리(CastCursors)에서 뽑고,
  *   그 장이 쓴 다음 자리를 결과(advance)로 알린다 — 장마다 뽑는 순차도 1장씩 눌러 생성하면 다음 차례로 넘어간다.
+ *   다만 장마다 뽑는 "한 바퀴만" 순차 슬롯은 예전처럼 배치마다 첫 후보부터 (slotCarriesOver) — 이어 가면
+ *   한 바퀴 뒤로는 누를 때마다 그 슬롯이 빈 채로 보내진다.
  *   자리를 저장하고 넘기는 일은 부르는 쪽(생성 스토어)이 한다 — 그림이 나온 장만 넘긴다.
  *   자리를 주지 않은 뽑기(다시 생성·재추첨·프로젝트·미리보기)는 지금처럼 첫 차례부터.
  * - 난수는 주입한다(rng). 시험·미리보기는 mulberry32 같은 시드 난수를, 생성은 Math.random을 쓴다.
@@ -155,6 +157,30 @@ export type CastCursors = Record<string, number>
 
 const CURSOR_KEY = /^(?:slot|var):/
 
+/**
+ * 순차 슬롯이 저장된 순서 자리를 이어 가는가 — 배치에 한 번이면 늘(배치마다 한 칸, "한 바퀴만"이면 끝나면 비움),
+ * 장마다면 "끝까지 가면 처음부터"일 때만. 장마다 + "한 바퀴만"은 배치마다 첫 후보부터 한 바퀴
+ * (3장 배치에 후보 3명이면 늘 A·B·C — 1장씩 누르면 늘 A)
+ */
+export function slotCarriesOver(slot: Pick<CastSlot, 'mode' | 'wrap'>, options: Pick<CastOptions, 'scope'>): boolean {
+  return slot.mode === 'sequential' && (options.scope === 'batch' || slot.wrap)
+}
+
+/**
+ * 지금 저장된 순서 자리를 쓰는 열쇠 — 이어 가는 순차 슬롯(slotCarriesOver)과 모든 캐릭터의 순차 변형 그룹.
+ * 여기 없는 열쇠의 자리는 쓰이지 않는다 (지운 슬롯·그룹, 다른 모드로 바꾼 것)
+ */
+export function liveCursorKeys(
+  slots: readonly Pick<CastSlot, 'id' | 'mode' | 'wrap'>[],
+  characters: readonly Pick<CastCharacter, 'id' | 'variations'>[],
+  options: Pick<CastOptions, 'scope'>
+): Set<string> {
+  const keys = new Set<string>()
+  for (const s of slots) if (slotCarriesOver(s, options)) keys.add(`slot:${s.id}`)
+  for (const c of characters) for (const g of c.variations) if (g.mode === 'sequential') keys.add(`var:${c.id}:${g.id}`)
+  return keys
+}
+
 /** 저장소·백업에서 읽은 자리를 믿을 수 있는 것만 남긴다 (0 이상 정수, 아는 열쇠만) */
 export function cleanCursors(raw: unknown): CastCursors {
   const out: CastCursors = {}
@@ -175,8 +201,8 @@ function cursorAt(cursors: unknown, key: string): number {
  * 그림이 나온 장의 advance로 저장된 자리를 앞으로만 넘긴다 (저장된 자리보다 뒤인 열쇠만).
  * - 같은 배치를 다시 적용해도(배치에 한 번 뽑은 다음 장, 씬마다 따로 뽑기, 이어서 생성) 이미 넘어가 있어 한 번만 넘는다
  * - 장마다 뽑는 순차는 장마다 한 칸(같은 캐릭터가 두 슬롯에 나오면 두 칸)씩 — 실패한 장 뒤에 그림이 나오면 그 장까지 넘긴다
- * - 배치가 도는 사이 더 앞으로 간 자리는 그대로 둔다. 처음으로 되돌린 자리·백업 복원·지운 슬롯과 캐릭터는
- *   부르는 쪽(characters 스토어 commitCursors의 cursorEpoch와 열쇠 확인)이 거른다
+ * - 배치가 도는 사이 더 앞으로 간 자리는 그대로 둔다. 처음으로 되돌린 자리·백업 복원·지운 슬롯과 캐릭터·
+ *   다른 모드로 바꾼 슬롯과 그룹은 부르는 쪽(characters 스토어 commitCursors의 되돌린 세대와 liveCursorKeys)이 거른다
  * 바뀐 것이 없으면 null
  */
 export function advanceCursors(cursors: CastCursors, advance: CastCursors | undefined): CastCursors | null {
@@ -197,7 +223,7 @@ export interface DrawState {
   slots: Record<string, number | null>
   /** "배치에 한 번" 뽑은 변형 항목 (항목 id, null = 없음) */
   vars: Record<string, number | null>
-  /** 이 배치가 시작할 때의 순서 자리 — "배치에 한 번" 뽑는 순차만 여기서 시작한다 (없으면 처음부터) */
+  /** 이 배치가 시작할 때의 순서 자리 — 이어 가는 순차(slotCarriesOver, 순차 변형 그룹)가 여기서 시작한다 (없으면 처음부터) */
   cursors?: CastCursors
 }
 
@@ -401,12 +427,17 @@ function drawSlot(
       return null
     }
     const key = `slot:${slot.id}`
-    // 배치의 첫 뽑기는 지난 배치들이 넘긴 자리에서 시작한다 (배치에 한 번이면 배치마다 한 번만 여기에 온다)
-    const n = state.seq[key] ?? cursorAt(state.cursors, key)
+    // 배치의 첫 뽑기는 지난 배치들이 넘긴 자리에서 시작한다 (배치에 한 번이면 배치마다 한 번만 여기에 온다).
+    // 장마다 + 한 바퀴만은 배치마다 첫 후보부터
+    const n = state.seq[key] ?? (slotCarriesOver(slot, plan.options) ? cursorAt(state.cursors, key) : 0)
     if (!slot.wrap && n >= list.length) {
       // 끝난 자리에 머문다 — 넘기면 나중에 더한 후보를 비운 배치 수만큼 건너뛴다
       state.seq[key] = n
-      note(`${label}: 순서가 끝나 비웠습니다 (뽑기 설정 → 순서 처음부터)`)
+      note(
+        plan.options.scope === 'batch'
+          ? `${label}: 순서가 끝나 비웠습니다 (뽑기 설정 → 순서 처음부터)`
+          : `${label}: 순서가 끝나 이 배치의 남은 장은 비웠습니다 (다음 배치는 첫 후보부터)`
+      )
       return null
     }
     state.seq[key] = n + 1
@@ -534,8 +565,8 @@ export function resolveCast(
       c = drawSlot(s, plan, state, rng, blocked, note, labelOf(s))
       if (options.scope === 'batch') state.slots[key] = c ? c.id : null
     }
-    // 순차 슬롯: 이 장이 쓴 차례의 다음 자리 (배치에 한 번이면 처음 뽑은 차례 그대로) — 그림이 나오면 다음 배치는 거기서부터
-    if (s.mode === 'sequential' && state.seq[key] !== undefined) advance[key] = state.seq[key]
+    // 이어 가는 순차 슬롯: 이 장이 쓴 차례의 다음 자리 (배치에 한 번이면 처음 뽑은 차례 그대로) — 그림이 나오면 다음 배치는 거기서부터
+    if (slotCarriesOver(s, options) && state.seq[key] !== undefined) advance[key] = state.seq[key]
     if (!c) continue
     taken.add(c.id)
     picks.set(s.id, c)

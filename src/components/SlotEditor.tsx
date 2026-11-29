@@ -3,8 +3,10 @@ import { ArrowDown, ArrowUp, Check, Copy, Folder, Plus, RotateCcw, Search, Trash
 import {
   SLOT_MODES,
   orderedCandidates,
+  slotCarriesOver,
   weightedCandidates,
   type CastCursors,
+  type CastOptions,
   type CastSlot,
   type SlotCandidate
 } from '../nai/cast'
@@ -81,7 +83,7 @@ export function slotSummary(
   slot: CastSlot,
   characters: readonly Character[],
   folders: readonly CharFolder[],
-  cursors?: CastCursors
+  seq?: { cursors: CastCursors; options: Pick<CastOptions, 'scope'> }
 ): { title: string; sub: string; short: string } {
   const names = slot.candidates.map((c) => candidateName(c, characters, folders))
   const list = names.length > 3 ? `${names.slice(0, 3).join(', ')} 외 ${names.length - 3}` : names.join(', ')
@@ -96,8 +98,8 @@ export function slotSummary(
     }
     case 'sequential': {
       const n = orderedCandidates(slot, characters).length
-      const seq = cursors ? slotSequenceNext(slot, characters, cursors) : null
-      const next = seq && seq.at > 0 ? (seq.next ? ` · 다음 ${seq.next}` : ' · 끝남') : ''
+      const at = seq ? slotSequenceNext(slot, characters, seq.cursors, seq.options) : null
+      const next = at && at.at > 0 ? (at.next ? ` · 다음 ${at.next}` : ' · 끝남') : ''
       return {
         title: list || '(후보를 추가하세요)',
         sub: `순차 · ${n}명${slot.wrap ? '' : ' · 한 바퀴만'}${next}`,
@@ -397,7 +399,9 @@ export function SlotEditor(props: { slotId: number; onClose: () => void; fresh?:
   const summary = slotSummary(slot, s.characters, s.folders)
   const problem = slotProblem({ ...slot, enabled: true }, s.characters)
   const index = s.slots.indexOf(slot)
-  const seq = slotSequenceNext(slot, s.characters, s.cursors)
+  const seq = slotSequenceNext(slot, s.characters, s.cursors, s.options)
+  // 장마다 + 한 바퀴만은 배치마다 첫 후보부터 (이어 가지 않는다)
+  const carries = slotCarriesOver(slot, s.options)
   const patch = (p: Partial<Omit<CastSlot, 'id'>>): void => s.patchSlot(slot.id, p)
   const weighted = slot.mode === 'random' || slot.mode === 'chance'
   const totalWeight = slot.candidates.reduce((a, c) => a + Math.max(0, c.weight), 0)
@@ -470,7 +474,9 @@ export function SlotEditor(props: { slotId: number; onClose: () => void; fresh?:
               {slot.mode === 'sequential' &&
                 (s.options.scope === 'batch'
                   ? '후보를 위에서부터 차례로 한 명씩, 새 배치마다 다음 사람으로 씁니다. 폴더는 라이브러리 순서로 펼칩니다.'
-                  : '후보를 위에서부터 차례로 한 명씩, 장마다 다음 사람으로 씁니다. 1장씩 생성해도 이어 갑니다. 폴더는 라이브러리 순서로 펼칩니다.')}
+                  : `후보를 위에서부터 차례로 한 명씩, 장마다 다음 사람으로 씁니다. ${
+                      carries ? '1장씩 생성해도 이어 갑니다.' : '한 바퀴만이라 배치마다 첫 후보부터 씁니다.'
+                    } 폴더는 라이브러리 순서로 펼칩니다.`)}
               {slot.mode === 'chance' && '정한 확률로만 나옵니다. 나올 때는 후보 중 비중에 따라 한 명을 뽑습니다.'}
             </p>
           </Section>
@@ -505,7 +511,9 @@ export function SlotEditor(props: { slotId: number; onClose: () => void; fresh?:
                         : '끝남'
                       : slot.wrap
                         ? '끝까지 가면 처음부터'
-                        : '한 바퀴만'
+                        : carries
+                          ? '한 바퀴만'
+                          : '배치마다 한 바퀴'
                   }
                 >
                   <div className="rounded-lg border border-line bg-field px-3">
@@ -522,7 +530,13 @@ export function SlotEditor(props: { slotId: number; onClose: () => void; fresh?:
                     )}
                     <Row
                       label="끝까지 가면 처음부터"
-                      hint={slot.wrap ? '후보를 다 쓰면 다시 첫 후보부터' : '후보를 한 바퀴 다 쓰면 그 뒤로는 이 슬롯을 비웁니다'}
+                      hint={
+                        slot.wrap
+                          ? '후보를 다 쓰면 다시 첫 후보부터 — 1장씩 생성해도 다음 후보로 이어 갑니다'
+                          : carries
+                            ? '후보를 한 바퀴 다 쓰면 그 뒤 배치는 이 슬롯을 비웁니다'
+                            : '끄면 배치마다 첫 후보부터 한 바퀴 — 후보보다 많은 장은 이 슬롯을 비웁니다'
+                      }
                     >
                       <Toggle label="끝까지 가면 처음부터" checked={slot.wrap} onChange={(wrap) => patch({ wrap })} />
                     </Row>

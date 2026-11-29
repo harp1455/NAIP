@@ -5,6 +5,7 @@ import {
   advanceCursors,
   cleanCursors,
   DEFAULT_CAST_OPTIONS,
+  liveCursorKeys,
   referencedCharacterIds,
   type CastCharacter,
   type CastCursors,
@@ -41,13 +42,24 @@ export interface CastSet {
   savedAt: number
 }
 
+/**
+ * 순서 자리를 처음으로 되돌린 세대 — 열쇠(`slot:…`, `var:…`)마다 마지막으로 되돌린 cursorEpoch,
+ * `*`는 모두 되돌린 때(뽑기 설정의 "순서 처음부터", 백업 복원). 그보다 앞서 시작한 배치의 그림은
+ * 그 열쇠(`*`면 전부)를 넘기지 않는다 — 한 슬롯만 처음부터로 해도 도는 배치의 다른 순서는 그대로 나아간다.
+ * 이 기기의 것이라 백업에 넣지 않는다 (CURSOR_DEVICE_KEYS). 0.14에 더한 칸 — 없던 저장분은 그때까지를 모두 되돌린 것으로 본다
+ */
+export type CursorResets = Record<string, number>
+
+/** 이 기기에서 도는 배치를 위한 칸 — 백업에 넣지 않고, 들어와도 쓰지 않는다 */
+export const CURSOR_DEVICE_KEYS = ['cursorEpoch', 'cursorResets'] as const
+
 /** 슬롯을 내리기 전 — 토스트 "되돌리기"가 그 자리에 되돌린다 */
 export interface RemovedSlots {
   /** 내린 슬롯과 원래 자리 (앞에서부터) */
   removed: { slot: CastSlot; index: number }[]
   /** 내린 순차 슬롯의 순서 자리 */
   cursors: CastCursors
-  /** 내릴 때의 cursorEpoch — 그사이 순서를 처음부터로 되돌렸으면 자리는 되살리지 않는다 */
+  /** 내릴 때의 cursorEpoch — 그사이 그 순서(또는 전부)를 처음부터로 되돌렸으면 자리는 되살리지 않는다 */
   epoch: number
 }
 
@@ -79,10 +91,11 @@ interface CharactersState extends CharactersData {
   castSets: CastSet[]
   /**
    * 순서 자리를 처음으로 되돌리거나 백업으로 바꿀 때마다 하나씩 는다 (이 기기에만 — 백업에 넣지 않는다).
-   * 배치는 시작할 때의 값을 들고 있다가 값이 바뀌었으면 그 배치의 그림으로 자리를 넘기지 않는다 —
+   * 배치는 시작할 때의 값을 들고 있다가, 그 뒤에 되돌린 열쇠(cursorResets)는 그 배치의 그림으로 넘기지 않는다 —
    * 처음 자리(0)에서 시작한 배치의 남은 장이 되돌린 자리를 다시 1로 넘기지 않게
    */
   cursorEpoch: number
+  cursorResets: CursorResets
   addFolder: (name: string) => number
   renameFolder: (id: number, name: string) => void
   deleteFolder: (id: number, deleteCharacters: boolean) => void
@@ -128,8 +141,8 @@ interface CharactersState extends CharactersData {
   setOptions: (p: Partial<CastOptions>) => void
   /**
    * 그림이 나온 장이 쓴 순서 자리를 넘긴다 (resolveCast의 advance — 같은 배치를 다시 넘겨도 한 번만).
-   * epoch = 그 배치가 시작할 때의 cursorEpoch. 그사이 되돌리기·백업 복원이 있었으면 넘기지 않고,
-   * 지운 슬롯·캐릭터·변형 그룹의 자리는 다시 만들지 않는다
+   * epoch = 그 배치가 시작할 때의 cursorEpoch. 그사이 처음부터로 되돌린 열쇠(전부 되돌렸거나 백업 복원이면 전부)는
+   * 넘기지 않고, 지운 슬롯·캐릭터·변형 그룹과 다른 모드로 바꾼 것(liveCursorKeys 밖)의 자리는 만들지 않는다
    */
   commitCursors: (advance: CastCursors, epoch: number) => void
   /** 순차 슬롯·변형 그룹을 다음 배치에 첫 후보·항목부터 (keys를 주면 그 열쇠만 — 지금 도는 배치가 끝나도 그대로) */
@@ -312,11 +325,72 @@ const sameCursors = (a: CastCursors, b: CastCursors): boolean => {
  * cursorEpoch는 이 기기의 것이라 들어온 값은 쓰지 않는다
  */
 export function replaceCharacters(patch: Record<string, unknown>): void {
-  const { cursorEpoch: _ignored, ...rest } = patch
+  const rest = { ...patch }
+  for (const k of CURSOR_DEVICE_KEYS) delete rest[k]
   useCharacters.setState((s) => {
     const moved = 'cursors' in rest && !sameCursors(cleanCursors(s.cursors), cleanCursors(rest.cursors))
-    return { ...rest, ...(moved ? { cursorEpoch: cursorEpochOf(s) + 1 } : {}) } as Partial<CharactersState>
+    if (!moved) return rest as Partial<CharactersState>
+    const epoch = cursorEpochOf(s) + 1
+    return { ...rest, cursorEpoch: epoch, cursorResets: { '*': epoch } } as Partial<CharactersState>
   })
+}
+
+/** 저장된 되돌린 세대 (깨진 값은 뺀다) */
+export function cursorResetsOf(s: { cursorResets?: unknown } = useCharacters.getState()): CursorResets {
+  const raw = s.cursorResets
+  const out: CursorResets = {}
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (typeof v === 'number' && Number.isFinite(v)) out[k] = v
+  }
+  return out
+}
+
+/**
+ * epoch에 시작한 배치가 그 열쇠의 자리를 넘기거나(commitCursors), 그때 적어 둔 자리를 되살려도(restoreSlots) 되는가 —
+ * 그 뒤에 그 열쇠나 전부를 처음부터로 되돌리지 않았을 때만
+ */
+export function cursorStillFrom(
+  s: { cursorEpoch?: unknown; cursorResets?: unknown },
+  key: string,
+  epoch: number
+): boolean {
+  const r = cursorResetsOf(s)
+  return epoch <= cursorEpochOf(s) && epoch >= (r['*'] ?? 0) && epoch >= (r[key] ?? 0)
+}
+
+/**
+ * 열쇠들의 순서 자리를 처음으로 — 자리를 빼고, 지금 도는 배치가 다시 넘기지 않게 되돌린 세대를 적는다.
+ * 없어진 슬롯·그룹의 기록과 전부 되돌린 때보다 앞선 기록은 이참에 버린다 (기록이 늘기만 하지 않게)
+ */
+function resetKeys(
+  s: Pick<CharactersState, 'cursors' | 'cursorEpoch' | 'cursorResets' | 'slots' | 'characters'>,
+  keys: Iterable<string>
+): Pick<CharactersState, 'cursors' | 'cursorEpoch' | 'cursorResets'> {
+  const drop = new Set(keys)
+  const epoch = cursorEpochOf(s) + 1
+  const old = cursorResetsOf(s)
+  const wipe = old['*'] ?? 0
+  const resets: CursorResets = old['*'] !== undefined ? { '*': wipe } : {}
+  for (const [k, v] of Object.entries(old)) if (k !== '*' && v > wipe && cursorTargetExists(k, s)) resets[k] = v
+  for (const k of drop) resets[k] = epoch
+  return { cursors: pruneCursors(s.cursors, (k) => !drop.has(k)), cursorEpoch: epoch, cursorResets: resets }
+}
+
+/**
+ * 슬롯·뽑기 설정·변형 그룹을 바꾼 뒤 — 더는 쓰이지 않게 된 순서 자리(순차가 아니게 됐거나, 장마다 + 한 바퀴만이 된 슬롯,
+ * 지웠거나 순차가 아니게 된 그룹)를 처음으로 되돌린다. 나중에 다시 순차로 바꾸면 첫 차례부터
+ * (예전 자리에서 말없이 이어 가지 않게), 그사이 도는 배치도 그 자리를 다시 만들지 않는다. 바뀐 것이 없으면 빈 객체
+ */
+function pruneDead(
+  prev: Pick<CharactersState, 'slots' | 'characters' | 'options'>,
+  next: Pick<CharactersState, 'cursors' | 'cursorEpoch' | 'cursorResets' | 'slots' | 'characters' | 'options'>
+): Partial<CharactersState> {
+  const live = liveCursorKeys(next.slots, next.characters, next.options)
+  const dead = new Set<string>()
+  for (const k of liveCursorKeys(prev.slots, prev.characters, prev.options)) if (!live.has(k)) dead.add(k)
+  for (const k of Object.keys(next.cursors ?? {})) if (!live.has(k) && cursorTargetExists(k, next)) dead.add(k)
+  return dead.size ? resetKeys(next, dead) : {}
 }
 
 /** 순서 자리의 열쇠가 가리키는 슬롯·변형 그룹이 아직 있는지 (열쇠는 resolveCast가 만드는 것과 같은 모양) */
@@ -383,6 +457,17 @@ function slotCursors(cursors: CastCursors, ids: Iterable<number>): CastCursors {
   return out
 }
 
+/** 적어 둔 자리 중 그 뒤에 처음부터로 되돌리지 않은 것만 (되돌리기용) */
+function keepCursors(
+  s: { cursorEpoch?: unknown; cursorResets?: unknown },
+  saved: CastCursors,
+  epoch: number
+): CastCursors {
+  const out: CastCursors = {}
+  for (const [k, v] of Object.entries(saved)) if (cursorStillFrom(s, k, epoch)) out[k] = v
+  return out
+}
+
 /** 라이브러리 이름순 (한글 가나다, 숫자는 크기대로) */
 export function compareNames(a: string, b: string): number {
   return a.localeCompare(b, 'ko', { numeric: true, sensitivity: 'base' })
@@ -410,6 +495,7 @@ export const useCharacters = create<CharactersState>()(
       cursors: {},
       castSets: [],
       cursorEpoch: 0,
+      cursorResets: {},
       addFolder: (name) => {
         const id = uid()
         set((s) => ({ folders: [...s.folders, { id, name: name.trim() || '새 폴더' }] }))
@@ -444,9 +530,9 @@ export const useCharacters = create<CharactersState>()(
             name: c.name.trim() || '이름 없음',
             variations: c.variations ?? prev?.variations ?? []
           }
-          return {
-            characters: prev ? s.characters.map((x) => (x.id === id ? next : x)) : [...s.characters, next]
-          }
+          const characters = prev ? s.characters.map((x) => (x.id === id ? next : x)) : [...s.characters, next]
+          // 지웠거나 순차가 아니게 된 그룹의 순서 자리는 처음으로
+          return { characters, ...pruneDead(s, { ...s, characters }) }
         })
         return id
       },
@@ -511,7 +597,12 @@ export const useCharacters = create<CharactersState>()(
         set((s) => ({ slots: [...s.slots, slot] }))
         return slot.id
       },
-      patchSlot: (id, p) => set((s) => ({ slots: s.slots.map((x) => (x.id === id ? { ...x, ...p } : x)) })),
+      patchSlot: (id, p) =>
+        set((s) => {
+          const slots = s.slots.map((x) => (x.id === id ? { ...x, ...p } : x))
+          // 순차가 아니게 됐거나 이어 가지 않게 된 슬롯의 순서 자리는 처음으로
+          return { slots, ...pruneDead(s, { ...s, slots }) }
+        }),
       removeSlot: (id) => void get().takeSlots([id]),
       takeSlots: (ids) => {
         const s = get()
@@ -541,8 +632,10 @@ export const useCharacters = create<CharactersState>()(
             const keep = back.find((x) => x.id === slot.id)
             if (keep) slots.splice(Math.min(index, slots.length), 0, keep)
           }
-          // 그사이 순서를 처음부터로 되돌리지 않았으면 내린 순차 슬롯의 자리도 되살린다
-          const restore = cursorEpochOf(s) === r.epoch ? slotCursors(r.cursors, back.map((x) => x.id)) : {}
+          // 그사이 그 순서(또는 전부)를 처음부터로 되돌리지 않았으면 내린 순차 슬롯의 자리도 되살린다
+          const live = liveCursorKeys(back, [], s.options)
+          const saved = slotCursors(r.cursors, back.filter((x) => live.has(`slot:${x.id}`)).map((x) => x.id))
+          const restore = keepCursors(s, saved, r.epoch)
           return { slots, ...(Object.keys(restore).length ? { cursors: { ...s.cursors, ...restore } } : {}) }
         }),
       moveSlot: (id, dir) =>
@@ -623,27 +716,36 @@ export const useCharacters = create<CharactersState>()(
       restoreSlotSetup: (before) =>
         set((s) => {
           const { slots } = dropMissing(clone(before.slots), s.characters, s.folders)
-          const restore = cursorEpochOf(s) === before.epoch ? slotCursors(before.cursors, slots.map((x) => x.id)) : {}
+          const options = clone(before.options)
+          const live = liveCursorKeys(slots, s.characters, options)
+          const saved = slotCursors(before.cursors, slots.filter((x) => live.has(`slot:${x.id}`)).map((x) => x.id))
           return {
             slots,
-            options: clone(before.options),
-            cursors: { ...pruneCursors(s.cursors, (k) => !k.startsWith('slot:')), ...restore }
+            options,
+            cursors: { ...pruneCursors(s.cursors, (k) => !k.startsWith('slot:')), ...keepCursors(s, saved, before.epoch) }
           }
         }),
-      setOptions: (p) => set((s) => ({ options: { ...s.options, ...p } })),
+      setOptions: (p) =>
+        set((s) => {
+          const options = { ...s.options, ...p }
+          // 배치에 한 번 → 장마다로 바꾸면 "한 바퀴만" 순차 슬롯은 배치마다 처음부터 — 그 자리는 처음으로
+          return { options, ...pruneDead(s, { ...s, options }) }
+        }),
       commitCursors: (advance, epoch) =>
         set((s) => {
-          if (epoch !== cursorEpochOf(s)) return s
-          const live: CastCursors = {}
-          for (const [k, v] of Object.entries(advance)) if (cursorTargetExists(k, s)) live[k] = v
-          const cursors = advanceCursors(s.cursors, live)
+          const live = liveCursorKeys(s.slots, s.characters, s.options)
+          const ok: CastCursors = {}
+          for (const [k, v] of Object.entries(advance)) if (live.has(k) && cursorStillFrom(s, k, epoch)) ok[k] = v
+          const cursors = advanceCursors(s.cursors, ok)
           return cursors ? { cursors } : s
         }),
       resetCursors: (keys) =>
         set((s) => {
-          if (!keys) return { cursors: {}, cursorEpoch: cursorEpochOf(s) + 1 }
-          const drop = new Set(keys)
-          return { cursors: pruneCursors(s.cursors, (k) => !drop.has(k)), cursorEpoch: cursorEpochOf(s) + 1 }
+          if (!keys) {
+            const epoch = cursorEpochOf(s) + 1
+            return { cursors: {}, cursorEpoch: epoch, cursorResets: { '*': epoch } }
+          }
+          return resetKeys(s, keys)
         })
     }),
     {
@@ -651,10 +753,17 @@ export const useCharacters = create<CharactersState>()(
       version: CHARACTERS_VERSION,
       // 예전 저장분(prompt 한 칸 + cast)을 3분할 + 슬롯으로 — 내용은 그대로 옮긴다
       migrate: (persisted) => migrateCharacters(persisted) as unknown as CharactersState,
-      // 기본 합치기와 같다 — 출연 세트만 깨진 값이 들어오지 않게 다듬는다 (세트가 없던 저장분은 빈 목록)
+      // 기본 합치기와 같다 — 출연 세트만 깨진 값이 들어오지 않게 다듬는다 (세트가 없던 저장분은 빈 목록).
+      // 되돌린 세대가 없던 저장분(0.14 전)은 그때까지의 되돌리기를 모두 되돌린 것으로 — 앱이 죽기 전에 돌던 배치가
+      // 예전처럼 되돌린 뒤의 자리를 넘기지 않게
       merge: (persisted, current) => {
         const p = (persisted ?? {}) as Partial<CharactersState>
-        return { ...current, ...p, castSets: 'castSets' in p ? normalizeCastSets(p.castSets) : current.castSets }
+        return {
+          ...current,
+          ...p,
+          castSets: 'castSets' in p ? normalizeCastSets(p.castSets) : current.castSets,
+          cursorResets: 'cursorResets' in p ? cursorResetsOf(p) : { '*': cursorEpochOf(p) }
+        }
       }
     }
   )

@@ -32,6 +32,7 @@ import {
   castSlotsSummary,
   castSlotsWarning,
   librarySummary,
+  sequenceMoved,
   slotProblem
 } from '../lib/castSummary'
 import { useSectionOpen, type SectionEntry } from '../lib/sections'
@@ -170,9 +171,9 @@ function CastPreview(props: { max: number }): ReactNode {
 }
 
 function CastOptionsPanel(): ReactNode {
-  const { options, setOptions, cursors, resetCursors } = useCharacters()
-  // 순차 슬롯·변형 그룹이 첫 차례를 지났으면 되돌리기를 보여 준다
-  const moved = Object.values(cursors ?? {}).some((v) => v > 0)
+  const { options, setOptions, cursors, resetCursors, slots, characters } = useCharacters()
+  // 지금 이어 가는 순차 슬롯·변형 그룹이 첫 차례를 지났으면 되돌리기를 보여 준다 (쓰이지 않는 옛 자리는 세지 않는다)
+  const moved = sequenceMoved(cursors, slots, characters, options)
   return (
     <Section
       card
@@ -195,7 +196,7 @@ function CastOptionsPanel(): ReactNode {
       <p className="mt-1.5 text-xs text-dim">
         {options.scope === 'batch'
           ? '배치 안에서는 처음 뽑은 결과를 계속 씁니다. 순차 슬롯은 새 배치마다 다음 후보로 넘어갑니다. 변형은 그룹 설정대로 뽑습니다.'
-          : '장마다 새로 뽑습니다. 순차 슬롯은 장마다 다음 후보로 — 1장씩 생성해도 이어 갑니다. 변형은 그룹 설정대로 뽑습니다.'}
+          : '장마다 새로 뽑습니다. 순차 슬롯은 장마다 다음 후보로 — 1장씩 생성해도 이어 갑니다("한 바퀴만" 슬롯은 배치마다 처음부터). 변형은 그룹 설정대로 뽑습니다.'}
       </p>
       {moved && (
         <Row label="순서 처음부터" hint="순차 슬롯·변형 그룹을 모두 다음 생성부터 첫 후보·항목으로 되돌립니다">
@@ -329,7 +330,7 @@ export function CharacterSheet(props: { onClose: () => void }): ReactNode {
           ) : (
             <ul className="flex flex-col gap-1.5">
               {s.slots.map((slot, i) => {
-                const sum = slotSummary(slot, s.characters, s.folders, s.cursors)
+                const sum = slotSummary(slot, s.characters, s.folders, { cursors: s.cursors, options: s.options })
                 const problem = slotProblem(slot, s.characters)
                 return (
                   <li key={slot.id} className={cx('rounded-lg border bg-field', problem ? 'border-danger/50' : 'border-line')}>

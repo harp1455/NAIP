@@ -209,6 +209,16 @@ describe('once-per-batch sequences continue across batches', () => {
     expect(await press(1)).toEqual(['char A, crying'])
   }, 20000)
 
+  it('a per-image "한 바퀴만" slot gives the same round every batch and never sends an empty slot across taps', async () => {
+    // 검사자 재현: 후보 3명, 한 바퀴만, 장마다 — 1장씩 네 번 눌러도 매번 첫 후보 (넷째 요청이 캐릭터 없이 가지 않는다)
+    cast([seqSlot({ wrap: false })], { scope: 'image' })
+    for (let i = 0; i < 4; i++) expect(await press(1)).toEqual(['char A'])
+    // 3장 배치는 배치마다 A·B·C (예전과 같다)
+    expect(await press(3)).toEqual(['char A', 'char B', 'char C'])
+    expect(await press(3)).toEqual(['char A', 'char B', 'char C'])
+    expect(useCharacters.getState().cursors).toEqual({})
+  }, 20000)
+
   it('batches queued behind a running one each take the next turn', async () => {
     cast([seqSlot()], { scope: 'batch' })
     let open!: () => void
@@ -321,6 +331,45 @@ describe('a reset, restore or removal made while a batch is running is kept', ()
     const { sent } = await pressWhileSecondIsSent(2, () => useCharacters.getState().resetCursors())
     expect(sent).toEqual(['char A, swimsuit', 'char B, uniform'])
     expect(useCharacters.getState().cursors).toEqual({})
+  }, 20000)
+
+  it('처음부터 on one sequence leaves every other sequence of the running batch moving', async () => {
+    const face: VariationGroup = {
+      id: 9,
+      kind: 'expression',
+      name: '',
+      mode: 'sequential',
+      fixedId: null,
+      items: [
+        { id: 91, label: '웃음', prompt: 'smile', weight: 1 },
+        { id: 92, label: '울음', prompt: 'crying', weight: 1 },
+        { id: 93, label: '화남', prompt: 'angry', weight: 1 }
+      ]
+    }
+    const fixedA = { ...seqSlot(), id: 76, mode: 'fixed' as const, charId: 1, candidates: [] }
+    cast([fixedA, seqSlot({ candidates: [2, 3].map((id) => ({ kind: 'char' as const, id, weight: 1 })) })], { scope: 'image' }, [
+      char(1, 'A', [face]),
+      char(2, 'B'),
+      char(3, 'C')
+    ])
+    // 첫 장이 돌아온 뒤 슬롯 하나만 처음부터 (슬롯 편집의 "처음부터")
+    const { seen, sent } = await pressWhileSecondIsSent(3, () => useCharacters.getState().resetCursors([`slot:${SLOT}`]))
+    expect(seen).toEqual({ [`slot:${SLOT}`]: 1, 'var:1:9': 1 })
+    expect(sent).toEqual(['char A, smile + char B', 'char A, crying + char C', 'char A, angry + char B'])
+    // 되돌린 슬롯은 처음 그대로, 표정 순서는 이 배치의 남은 장만큼 나아갔다
+    expect(useCharacters.getState().cursors).toEqual({ 'var:1:9': 3 })
+    expect(await press(1)).toEqual(['char A, smile + char B'])
+  }, 20000)
+
+  it('switching a slot away from 순차 while a batch runs: its position is dropped and not written back', async () => {
+    cast([seqSlot()], { scope: 'image' })
+    useCharacters.setState({ cursors: { [`slot:${SLOT}`]: 1 } })
+    const { sent } = await pressWhileSecondIsSent(3, () => useCharacters.getState().patchSlot(SLOT, { mode: 'random' }))
+    expect(sent).toEqual(['char B', 'char C', 'char A'])
+    expect(useCharacters.getState().cursors).toEqual({})
+    // 다시 순차로 — 옛 자리에서 말없이 이어 가지 않고 첫 후보부터
+    useCharacters.getState().patchSlot(SLOT, { mode: 'sequential' })
+    expect(await press(1)).toEqual(['char A'])
   }, 20000)
 
   it('an overwrite backup restore', async () => {
