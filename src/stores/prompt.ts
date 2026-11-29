@@ -5,7 +5,7 @@ import { generationDefaultsForModel, isV5Model } from '../nai/models'
 import type { CastCursors, CastSlot } from '../nai/cast'
 import { removeComments } from '../nai/presets'
 import { uid } from '../lib/util'
-import { useCharacters } from './characters'
+import { cursorEpochOf, restorableSlotCursors, useCharacters } from './characters'
 
 export interface Params {
   model: string
@@ -326,6 +326,11 @@ export interface PromptSnapshot {
 export interface PromptUndoCast {
   slots: CastSlot[]
   cursors: CastCursors
+  /**
+   * 잡아 둘 때의 cursorEpoch — 그사이 그 순서(또는 전부)를 처음부터로 되돌렸으면 자리는 되살리지 않는다
+   * (슬롯 내리기·출연 세트의 되돌리기와 같게). 메모리에만 있는 것이라 예전 형식은 없다
+   */
+  epoch: number
 }
 
 /** 지금 출연 슬롯 (순서 자리는 슬롯 것만 — 변형 그룹의 자리는 되돌리지 않는다) */
@@ -333,7 +338,7 @@ export function castNow(): PromptUndoCast {
   const s = useCharacters.getState()
   const cursors: CastCursors = {}
   for (const [k, v] of Object.entries(s.cursors ?? {})) if (k.startsWith('slot:')) cursors[k] = v
-  return { slots: JSON.parse(JSON.stringify(s.slots)) as CastSlot[], cursors }
+  return { slots: JSON.parse(JSON.stringify(s.slots)) as CastSlot[], cursors, epoch: cursorEpochOf(s) }
 }
 
 function sameCast(a: PromptUndoCast, b: PromptUndoCast): boolean {
@@ -405,7 +410,8 @@ export function undoPromptReplace(): boolean {
   })
   if (snap.cast) {
     const cast = snap.cast
-    // 슬롯의 순서 자리만 그때 것으로 (변형 그룹의 자리는 그사이 나아간 그대로).
+    // 슬롯의 순서 자리만 그때 것으로 (변형 그룹의 자리는 그사이 나아간 그대로) — 그사이 그 순서(또는 전부)를
+    // 처음부터로 되돌렸으면 그 자리는 되살리지 않는다 (슬롯 내리기·출연 세트의 되돌리기와 같게).
     // 그사이 지운 캐릭터는 되살리지 않는다 — 그 캐릭터의 고정 슬롯·후보는 뺀다 (지울 때와 같게)
     useCharacters.setState((c) => {
       const ids = new Set(c.characters.map((x) => x.id))
@@ -416,7 +422,7 @@ export function undoPromptReplace(): boolean {
       )
       const cursors: CastCursors = {}
       for (const [k, v] of Object.entries(c.cursors ?? {})) if (!k.startsWith('slot:')) cursors[k] = v
-      return { slots, cursors: { ...cursors, ...cast.cursors } }
+      return { slots, cursors: { ...cursors, ...restorableSlotCursors(c, slots, c.options, cast.cursors, cast.epoch) } }
     })
   }
   const castKeep = !!castBefore && !!snap.cast && !sameCast(castBefore, snap.cast)

@@ -470,7 +470,9 @@ describe('설정 적용 and the cast slots', () => {
   })
 
   it('되돌리기 brings back the slots and their sequence positions (and can be redone)', () => {
-    useCharacters.setState({ cursors: { 'slot:900': 4, 'var:1:50': 2 } })
+    // 순서 자리는 순차 슬롯만 쓴다 (무작위 슬롯의 자리는 되돌려도 되살리지 않는다 — tests/characters-apply-v014d.test.ts)
+    const SEQ_SLOT: CastSlot = { ...RANDOM_SLOT, mode: 'sequential' }
+    useCharacters.setState({ slots: [SEQ_SLOT], cursors: { 'slot:900': 4, 'var:1:50': 2 } })
     const data = drawnImage()
     // 프롬프트는 깨끗한 상태 — 슬롯만 바꿔도 되돌릴 수 있어야 한다
     const r = applyImport(data, new Set(['chars']), null)
@@ -482,7 +484,7 @@ describe('설정 적용 and the cast slots', () => {
     useCharacters.setState((c) => ({ cursors: { ...c.cursors, 'var:1:50': 3 } }))
     expect(undoPromptReplace()).toBe(true)
     let s = useCharacters.getState()
-    expect(s.slots).toEqual([RANDOM_SLOT])
+    expect(s.slots).toEqual([SEQ_SLOT])
     expect(s.cursors).toEqual({ 'slot:900': 4, 'var:1:50': 3 })
     // 되돌리기 취소
     expect(undoPromptReplace()).toBe(true)

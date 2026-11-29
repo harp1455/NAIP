@@ -338,6 +338,7 @@ function imageCast(chars: Importable['chars'], make: Maker, made: CastCharacter[
  * 그 그림을 만들 때의 출연 슬롯 설정을 지금 라이브러리에 맞춘다 (무작위·순차·확률·위치·켜짐 그대로).
  * 슬롯이 가리키는 라이브러리 캐릭터는 그대로 쓰고, 그사이 지운 캐릭터는 그 슬롯이 실제로 뽑는 것만 그때 내용으로 다시 만든다
  * (고정 슬롯은 그 캐릭터, 뽑기 슬롯은 후보) — 같은 이름·프롬프트의 캐릭터가 있으면 그것을 쓴다.
+ * 다시 만든 캐릭터는 그때 있던 폴더(미분류면 미분류)에 넣고, 그 폴더도 지웠으면 "가져온 캐릭터" 폴더에 넣는다.
  * 뽑지 않는 참조(뽑기 슬롯에 남은 예전 고정 캐릭터, 고정 슬롯에 남은 예전 후보)는 지운 캐릭터면 뺀다.
  * 지운 폴더 후보는 그때 그 폴더에 있던 캐릭터들로 바꾼다 (비중은 나눠 갖던 그대로)
  */
@@ -353,11 +354,9 @@ function planCast(raw: CastPlan, make: Maker, made: CastCharacter[]): CastSlot[]
     const then = plan.characters.find((c) => c.id === id)
     if (!then) return void remap.set(id, null)
     const twin = [...useCharacters.getState().characters, ...made].find((c) => sameCharacter(c, then))
-    remap.set(
-      id,
-      twin?.id ??
-        make({ ...clone(then), id, folderId: then.folderId !== null && folders.has(then.folderId) ? then.folderId : 'import' })
-    )
+    // 그때 있던 자리로 — 미분류(null)는 미분류로, 폴더는 그 폴더가 아직 있으면 거기, 그사이 지웠으면 "가져온 캐릭터"
+    const folderId = then.folderId === null ? null : folders.has(then.folderId) ? then.folderId : 'import'
+    remap.set(id, twin?.id ?? make({ ...clone(then), id, folderId }))
   }
   const lost = (c: SlotCandidate): boolean => c.kind === 'folder' && c.id !== null && !folders.has(c.id)
   // 1) 실제로 뽑는 캐릭터만 되살린다

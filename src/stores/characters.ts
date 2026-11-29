@@ -133,9 +133,10 @@ interface CharactersState extends CharactersData {
   putCastSet: (set: CastSet, index?: number) => void
   /**
    * 세트를 불러온다 — 지금 슬롯·뽑기 설정을 세트 것으로 바꾼다 (슬롯 id는 새로, 순차는 첫 차례부터).
-   * 지워진 캐릭터·폴더는 빼고 뺀 수(dropped)를 알린다. 되돌릴 것(before)을 돌려준다
+   * 지워진 캐릭터·폴더는 빼고 뺀 수(dropped)를, 그래서 후보가 모두 없어져 뺀 뽑기 슬롯 수(emptied)를 알린다.
+   * 되돌릴 것(before)을 돌려준다
    */
-  loadCastSet: (id: number) => { before: SlotSetup; dropped: number; name: string } | null
+  loadCastSet: (id: number) => { before: SlotSetup; dropped: number; emptied: number; name: string } | null
   /** loadCastSet 전으로 되돌린다 */
   restoreSlotSetup: (before: SlotSetup) => void
   setOptions: (p: Partial<CastOptions>) => void
@@ -412,34 +413,59 @@ const varOf = (key: string): number => Number(/^var:(-?\d+):/.exec(key)?.[1] ?? 
 
 /**
  * 슬롯에서 지금 없는 캐릭터·폴더를 뺀다 (세트 불러오기·되돌리기용) — 고정 슬롯은 캐릭터가 없으면 슬롯째,
- * 후보는 그 후보만 뺀다. 미분류 폴더(null)는 늘 있다. 뺀 슬롯·후보 수를 함께 돌려준다
+ * 후보는 그 후보만 뺀다. 미분류 폴더(null)는 늘 있다.
+ * dropped = 뺀 캐릭터·폴더 수 (한 캐릭터가 여러 슬롯에 있어도 하나로 센다).
+ * dropEmptied면 후보가 모두 지워져 아무도 뽑지 않게 된 뽑기 슬롯도 슬롯째 빼고 emptied로 센다 (세트 불러오기 —
+ * "슬롯 추가"처럼 빈 슬롯을 들이지 않게). 확률 슬롯은 후보가 없으면 고정 캐릭터를 뽑으므로 그 캐릭터가 있으면 둔다
  */
 export function dropMissing(
   slots: readonly CastSlot[],
   characters: readonly Pick<CastCharacter, 'id'>[],
-  folders: readonly Pick<CharFolder, 'id'>[]
-): { slots: CastSlot[]; dropped: number } {
+  folders: readonly Pick<CharFolder, 'id'>[],
+  opts: { dropEmptied?: boolean } = {}
+): { slots: CastSlot[]; dropped: number; emptied: number } {
   const chars = new Set(characters.map((c) => c.id))
   const dirs = new Set(folders.map((f) => f.id))
-  let dropped = 0
+  const goneChars = new Set<number>()
+  const goneDirs = new Set<number>()
+  let emptied = 0
   const out = slots.flatMap((s) => {
     if (s.mode === 'fixed' && s.charId !== null && !chars.has(s.charId)) {
-      dropped++
+      goneChars.add(s.charId)
       return []
     }
-    const candidates = s.candidates.filter((c) =>
-      c.kind === 'char' ? c.id !== null && chars.has(c.id) : c.id === null || dirs.has(c.id)
-    )
-    dropped += s.candidates.length - candidates.length
+    const candidates = s.candidates.filter((c) => {
+      const ok = c.kind === 'char' ? c.id !== null && chars.has(c.id) : c.id === null || dirs.has(c.id)
+      if (!ok && c.id !== null) (c.kind === 'char' ? goneChars : goneDirs).add(c.id)
+      return ok
+    })
     const charId = s.charId !== null && !chars.has(s.charId) ? null : s.charId
+    // 후보가 없는 확률 슬롯은 고정 캐릭터를 뽑는다 (weightedCandidates) — 그 캐릭터가 지워졌으면 뺀 것으로 센다
+    if (s.mode === 'chance' && !candidates.length && s.charId !== null && charId === null) goneChars.add(s.charId)
+    // 뽑을 사람이 있던 뽑기 슬롯이 지운 것 때문에 아무도 뽑지 않게 됐는가
+    const chance = s.mode === 'chance'
+    const hadSomeone = s.candidates.length > 0 || (chance && s.charId !== null)
+    const drawsNobody = s.mode !== 'fixed' && hadSomeone && !candidates.length && (!chance || charId === null)
+    if (drawsNobody && opts.dropEmptied) {
+      emptied++
+      return []
+    }
     return [candidates.length === s.candidates.length && charId === s.charId ? s : { ...s, candidates, charId }]
   })
-  return { slots: out, dropped }
+  return { slots: out, dropped: goneChars.size + goneDirs.size, emptied }
 }
 
-/** 세트가 가리키는 지워진 캐릭터·폴더 수 (목록에 "지워진 캐릭터 n" 표시용) */
-export function missingInSet(cs: Pick<CastSet, 'slots'>, characters: readonly Pick<CastCharacter, 'id'>[], folders: readonly Pick<CharFolder, 'id'>[]): number {
-  return dropMissing(cs.slots, characters, folders).dropped
+/**
+ * 세트를 불러올 때 뺄 것 (목록에 "지워진 캐릭터 n개" 표시용) — 지워진 캐릭터·폴더 수와,
+ * 그래서 후보가 모두 없어져 뺄 뽑기 슬롯 수 (loadCastSet과 같게 센다)
+ */
+export function missingInSet(
+  cs: Pick<CastSet, 'slots'>,
+  characters: readonly Pick<CastCharacter, 'id'>[],
+  folders: readonly Pick<CharFolder, 'id'>[]
+): { missing: number; emptied: number } {
+  const r = dropMissing(cs.slots, characters, folders, { dropEmptied: true })
+  return { missing: r.dropped, emptied: r.emptied }
 }
 
 /** 지금 슬롯·뽑기 설정의 깊은 복사 (세트 저장용 — 슬롯 id도 그대로) */
@@ -466,6 +492,22 @@ function keepCursors(
   const out: CastCursors = {}
   for (const [k, v] of Object.entries(saved)) if (cursorStillFrom(s, k, epoch)) out[k] = v
   return out
+}
+
+/**
+ * 되돌리기로 되살리는 슬롯의 순서 자리 — 그 슬롯 중 이어 가는 순차 슬롯(liveCursorKeys)의 것만, 그리고 적어 둔 때(epoch)
+ * 뒤에 그 순서(또는 전부)를 처음부터로 되돌리지 않았을 때만. 슬롯 내리기·출연 세트·설정 불러오기의 되돌리기가 같이 쓴다
+ */
+export function restorableSlotCursors(
+  s: { cursorEpoch?: unknown; cursorResets?: unknown },
+  slots: readonly Pick<CastSlot, 'id' | 'mode' | 'wrap'>[],
+  options: Pick<CastOptions, 'scope'>,
+  saved: CastCursors,
+  epoch: number
+): CastCursors {
+  const live = liveCursorKeys(slots, [], options)
+  const ids = slots.filter((x) => live.has(`slot:${x.id}`)).map((x) => x.id)
+  return keepCursors(s, slotCursors(saved ?? {}, ids), epoch)
 }
 
 /** 라이브러리 이름순 (한글 가나다, 숫자는 크기대로) */
@@ -633,9 +675,7 @@ export const useCharacters = create<CharactersState>()(
             if (keep) slots.splice(Math.min(index, slots.length), 0, keep)
           }
           // 그사이 그 순서(또는 전부)를 처음부터로 되돌리지 않았으면 내린 순차 슬롯의 자리도 되살린다
-          const live = liveCursorKeys(back, [], s.options)
-          const saved = slotCursors(r.cursors, back.filter((x) => live.has(`slot:${x.id}`)).map((x) => x.id))
-          const restore = keepCursors(s, saved, r.epoch)
+          const restore = restorableSlotCursors(s, back, s.options, r.cursors, r.epoch)
           return { slots, ...(Object.keys(restore).length ? { cursors: { ...s.cursors, ...restore } } : {}) }
         }),
       moveSlot: (id, dir) =>
@@ -703,7 +743,8 @@ export const useCharacters = create<CharactersState>()(
           cursors: slotCursors(cleanCursors(s.cursors), s.slots.map((x) => x.id)),
           epoch: cursorEpochOf(s)
         }
-        const { slots, dropped } = dropMissing(clone(cs.slots), s.characters, s.folders)
+        // 후보가 모두 지워진 뽑기 슬롯은 들이지 않는다 (생성할 때마다 "후보가 없어 비웠습니다"가 뜨지 않게)
+        const { slots, dropped, emptied } = dropMissing(clone(cs.slots), s.characters, s.folders, { dropEmptied: true })
         // 슬롯 id는 새로 — 세트를 다시 불러와도 예전 슬롯의 순서 자리를 물려받지 않고 첫 차례부터
         const fresh = slots.map((x) => ({ ...x, id: uid() }))
         set((st) => ({
@@ -711,18 +752,19 @@ export const useCharacters = create<CharactersState>()(
           options: clone(cs.options),
           cursors: pruneCursors(st.cursors, (k) => !k.startsWith('slot:'))
         }))
-        return { before, dropped, name: cs.name }
+        return { before, dropped, emptied, name: cs.name }
       },
       restoreSlotSetup: (before) =>
         set((s) => {
           const { slots } = dropMissing(clone(before.slots), s.characters, s.folders)
           const options = clone(before.options)
-          const live = liveCursorKeys(slots, s.characters, options)
-          const saved = slotCursors(before.cursors, slots.filter((x) => live.has(`slot:${x.id}`)).map((x) => x.id))
           return {
             slots,
             options,
-            cursors: { ...pruneCursors(s.cursors, (k) => !k.startsWith('slot:')), ...keepCursors(s, saved, before.epoch) }
+            cursors: {
+              ...pruneCursors(s.cursors, (k) => !k.startsWith('slot:')),
+              ...restorableSlotCursors(s, slots, options, before.cursors, before.epoch)
+            }
           }
         }),
       setOptions: (p) =>
