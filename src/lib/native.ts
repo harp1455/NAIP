@@ -1,5 +1,6 @@
 import { Capacitor, registerPlugin, type Plugin } from '@capacitor/core'
 import { blobToBase64 } from './image'
+import { setJobHeld, whenJobAllowed } from './jobHold'
 import { sleep } from './util'
 
 /** android/app/src/main/java/.../NaipNativePlugin.java 와 짝 */
@@ -89,18 +90,49 @@ export function setKeepAwake(on: boolean): void {
   if (isNative) void NaipNative.setKeepAwake({ on }).catch(() => {})
 }
 
-/** 백그라운드 생성용 포그라운드 서비스 + 진행 알림 (웹에서는 아무것도 하지 않음) */
+let holdWired = false
+/**
+ * 네이티브의 "멈춤"(jobHold)을 받는다 — 생성 서비스 없이 뒤에 있는 동안 생성이 새 요청을 보내지 않게 (lib/jobHold.ts).
+ * 앱 화면이 다시 보이면 풀어 둔다: "이어서" 이벤트를 놓쳐도 앱을 연 채로 멈춰 있지 않게
+ */
+function wireHold(): void {
+  if (holdWired || !isNative) return
+  holdWired = true
+  void NaipNative.addListener('jobHold', (e: { held?: boolean }) => setJobHeld(e?.held === true)).catch(() => {
+    holdWired = false
+  })
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') setJobHeld(false)
+  })
+}
+
+/**
+ * 백그라운드 생성용 포그라운드 서비스 + 진행 알림 (웹에서는 아무것도 하지 않음).
+ * 서비스가 언제 뜨고 내리는지는 네이티브(GenerationJob.java)가 정한다 — 띄우지 못하면(앱이 이미 뒤에 있음 등) 앱을 연 동안은
+ * 그대로 이어지고, 뒤로 가면 멈췄다가(알림으로 알림) 앱을 열 때 다시 띄운다. 운영체제가 끝까지 이어 가 주는 것은 아니다
+ */
 export const job = {
   start(text: string): void {
-    if (isNative) void NaipNative.startJob({ text }).catch(() => {})
+    setJobHeld(false)
+    if (!isNative) return
+    wireHold()
+    void NaipNative.startJob({ text }).catch(() => {})
   },
   update(text: string, done: number, total: number): void {
     if (isNative) void NaipNative.updateJob({ text, done, total }).catch(() => {})
   },
   /** text를 주면 앱이 뒤에 있을 때 완료 알림을 남긴다 */
   stop(text: string | undefined, vibrate: boolean): void {
+    setJobHeld(false)
     if (isNative) void NaipNative.stopJob({ ...(text ? { text } : {}), vibrate }).catch(() => {})
     else if (vibrate) navigator.vibrate?.(200)
+  },
+  /**
+   * 다음 요청을 보내기 전에 — 서비스 없이 뒤에 있어 멈춘 동안(시간 한도 등)은 앱을 열 때까지 기다린다. 중지하면 AbortError.
+   * 멈추지 않았으면 바로 끝난다 (웹은 늘 그렇다)
+   */
+  ready(signal?: AbortSignal): Promise<void> {
+    return whenJobAllowed(signal)
   }
 }
 
@@ -148,6 +180,11 @@ export async function installUpdate(
  * 휴대폰에서는 네이티브 타이머로 기다려 백그라운드 생성의 장 사이 간격이 늘어지지 않게 한다.
  */
 export function wait(ms: number, signal?: AbortSignal): Promise<void> {
+  // 생성의 장 사이·재시도 간격 — 다 기다린 뒤 멈춤(서비스 없이 뒤에 있음)이면 앱을 열 때까지 더 기다린다 (job.ready)
+  return delay(ms, signal).then(() => whenJobAllowed(signal))
+}
+
+function delay(ms: number, signal?: AbortSignal): Promise<void> {
   if (!isNative) return sleep(ms, signal)
   return new Promise((resolve, reject) => {
     const aborted = (): void => reject(new DOMException('Aborted', 'AbortError'))

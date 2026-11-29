@@ -9,13 +9,10 @@ import android.content.ContentUris;
 import android.content.ContentValues;
 import android.content.Intent;
 import android.content.pm.PackageInfo;
-import android.content.pm.PackageManager;
 import android.database.Cursor;
-import android.os.Build;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
 import androidx.core.app.ActivityCompat;
-import androidx.core.content.ContextCompat;
 import androidx.core.content.FileProvider;
 import android.net.Uri;
 import android.os.Environment;
@@ -53,130 +50,102 @@ import java.nio.charset.StandardCharsets;
  * - copyImage: 이미지를 캐시에 쓰고 그 content:// 주소를 클립보드에 올린다 (메신저에 바로 붙여 넣기)
  * - haptic: 꾹 눌렀을 때의 짧은 진동
  * - readClipboard: 프롬프트 칸의 붙여넣기 버튼 (웹뷰는 클립보드 읽기 권한이 없음)
- * - startJob / updateJob / stopJob: 백그라운드 생성용 포그라운드 서비스와 진행·완료 알림
+ * - startJob / updateJob / stopJob: 백그라운드 생성용 포그라운드 서비스와 진행·완료 알림. 생성 중인데 서비스 없이 뒤에
+ *   있으면(시간 한도 등) jobHold 이벤트로 웹뷰의 새 요청을 멈추고, 앱을 열면 서비스를 다시 띄운 뒤 풀어 준다 (GenerationJob)
  */
 @CapacitorPlugin(name = "NaipNative")
 public class NaipNativePlugin extends Plugin {
 
-    private boolean inForeground = true;
-    /** 생성 서비스가 돌고 있다 (서비스의 시간 한도 처리가 다른 스레드에서 끈다) */
-    private volatile boolean jobRunning = false;
     /**
-     * 시간 한도로 서비스만 멈췄고 웹뷰의 생성은 아직 끝나지 않았다 (stopJob 전). 사용자가 앱을 열면 시스템이 한도를 다시 채우므로
-     * 그때(handleOnResume) 서비스를 다시 띄워, 다시 뒤로 보내도 진행 알림·wake lock 이 이어지게 한다
+     * 생성 서비스를 띄우고 내리는 결정은 GenerationJob 이 한 잠금 안에서 한다 (플러그인 스레드의 startJob/stopJob 과
+     * 메인 스레드의 onResume·서비스 콜백이 서로 앞지르지 않게). 이것은 그 결정을 이 앱의 Context·웹뷰로 옮긴다
      */
-    private volatile boolean timedOut = false;
-    /** 마지막 진행 글 — 서비스를 다시 띄울 때 알림에 쓴다 */
-    private volatile String lastText = "";
-    /** 알림의 "중지" 단추가 웹뷰에 알릴 수 있도록 살아 있는 플러그인을 기억해 둔다 */
-    private static NaipNativePlugin instance;
+    private final GenerationJob.Host jobHost = new GenerationJob.Host() {
+        @Override
+        public boolean startService(String text) {
+            Intent intent = new Intent(getContext(), GenerationService.class);
+            intent.putExtra(GenerationService.EXTRA_TEXT, text);
+            // Android 12+ 는 앱이 뒤에 있으면 ForegroundServiceStartNotAllowedException 을 던진다 — GenerationJob 이 받는다.
+            // 시스템이 조용히 거절하면(null) 띄우지 못한 것으로 본다 (minSdk 29 라 Context 의 것을 바로 쓴다)
+            return getContext().startForegroundService(intent) != null;
+        }
+
+        @Override
+        public void hold(boolean held) {
+            JSObject data = new JSObject();
+            data.put("held", held);
+            notifyListeners("jobHold", data);
+        }
+
+        @Override
+        public void notice(String text) {
+            if (!GenerationService.canNotify(getContext())) return;
+            GenerationService.createChannels(getContext());
+            getContext()
+                .getSystemService(NotificationManager.class)
+                .notify(GenerationService.ID_DONE, GenerationService.doneNotification(getContext(), text));
+        }
+
+        @Override
+        public void clearProgress() {
+            getContext().getSystemService(NotificationManager.class).cancel(GenerationService.ID_PROGRESS);
+        }
+
+        @Override
+        public boolean requestStop() {
+            notifyListeners("stopRequested", new JSObject());
+            return true;
+        }
+    };
 
     @Override
     public void load() {
-        instance = this;
-    }
-
-    /** 알림에서 "중지"를 눌렀을 때 — 웹뷰로 stopRequested 이벤트를 보낸다. 받을 곳이 없으면 false */
-    static boolean requestStop() {
-        NaipNativePlugin plugin = instance;
-        if (plugin == null || !plugin.jobRunning) return false;
-        plugin.notifyListeners("stopRequested", new JSObject());
-        return true;
-    }
-
-    /** 시스템이 시간 한도로 생성 서비스를 멈췄을 때 (GenerationService.onTimeout) — 뒤이은 진행 소식이 진행 알림을 다시 띄우지 않게 */
-    static void jobTimedOut() {
-        NaipNativePlugin plugin = instance;
-        if (plugin == null || !plugin.jobRunning) return;
-        plugin.jobRunning = false;
-        plugin.timedOut = true;
+        GenerationJob.get().attach(jobHost);
     }
 
     @Override
     protected void handleOnResume() {
-        inForeground = true;
-        // 앱으로 돌아오면 완료 알림은 더 필요 없다
+        // 앱으로 돌아오면 완료·멈춤 알림은 더 필요 없다
         getContext().getSystemService(NotificationManager.class).cancel(GenerationService.ID_DONE);
-        if (timedOut) {
-            timedOut = false;
-            try {
-                startService(lastText);
-            } catch (Exception e) {
-                // 다시 띄우지 못하면 앱을 연 동안만 이어진다 (뒤로 보내면 멈출 수 있고, 남은 대기열은 다음에 열 때 묻는다)
-            }
-        }
-    }
-
-    /** 생성 서비스를 띄운다 (앞에 있을 때만 부른다 — 뒤에서는 시스템이 막는다) */
-    private void startService(String text) {
-        Intent intent = new Intent(getContext(), GenerationService.class);
-        intent.putExtra(GenerationService.EXTRA_TEXT, text);
-        ContextCompat.startForegroundService(getContext(), intent);
-        jobRunning = true;
+        // 시간 한도 등으로 서비스 없이 멈춘 생성이 있으면 지금(앞에 있을 때) 서비스를 다시 띄우고 웹뷰에 "이어서"를 보낸다
+        GenerationJob.get().onResume();
     }
 
     @Override
     protected void handleOnPause() {
-        inForeground = false;
+        GenerationJob.get().onPause();
     }
 
     @Override
     protected void handleOnDestroy() {
-        if (instance == this) instance = null;
-        getContext().stopService(new Intent(getContext(), GenerationService.class));
-    }
-
-    private boolean canNotify() {
-        return (
-            Build.VERSION.SDK_INT < 33 ||
-            ContextCompat.checkSelfPermission(getContext(), Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
-        );
+        // 웹뷰가 없어진다 — 그 생성의 서비스를 내린다 (띄우는 중이면 startForeground 뒤에 스스로 내린다)
+        GenerationJob.get().detach(jobHost);
     }
 
     @PluginMethod
     public void startJob(PluginCall call) {
-        if (!canNotify()) {
+        if (!GenerationService.canNotify(getContext())) {
             // 알림을 거부해도 서비스는 돈다 (알림만 안 보임). 한 번 물어본다.
             ActivityCompat.requestPermissions(getActivity(), new String[] { Manifest.permission.POST_NOTIFICATIONS }, 7001);
         }
-        timedOut = false;
-        lastText = call.getString("text", "");
-        try {
-            startService(lastText);
-            call.resolve();
-        } catch (Exception e) {
-            call.reject("foreground service failed: " + e.getMessage(), e);
-        }
+        if (GenerationJob.get().start(call.getString("text", ""))) call.resolve();
+        // 띄우지 못했다 — 앱을 연 동안은 생성이 이어지고, 뒤로 가면 멈췄다가 앱을 열 때 다시 띄운다 (GenerationJob)
+        else call.reject("foreground service not started");
     }
 
     @PluginMethod
     public void updateJob(PluginCall call) {
-        lastText = call.getString("text", "");
-        // 진행이 이어지는 동안 wake lock 을 붙잡아 둔다 (소식이 끊기면 저절로 풀린다)
-        if (jobRunning) GenerationService.refreshWakeLock();
-        if (jobRunning && canNotify()) {
-            getContext()
-                .getSystemService(NotificationManager.class)
-                .notify(
-                    GenerationService.ID_PROGRESS,
-                    GenerationService.progressNotification(
-                        getContext(),
-                        call.getString("text", ""),
-                        call.getInt("done", 0),
-                        call.getInt("total", 0)
-                    )
-                );
-        }
+        // 서비스가 돌 때만 진행 알림을 쓰고 wake lock 을 다시 잡는다 (소식이 끊기면 저절로 풀린다)
+        GenerationJob.get().update(call.getString("text", ""), call.getInt("done", 0), call.getInt("total", 0));
         call.resolve();
     }
 
     @PluginMethod
     public void stopJob(PluginCall call) {
-        jobRunning = false;
-        timedOut = false;
-        getContext().stopService(new Intent(getContext(), GenerationService.class));
+        GenerationJob job = GenerationJob.get();
+        job.stop();
         String text = call.getString("text");
-        if (text != null && !inForeground && canNotify()) {
+        if (text != null && !job.isForeground() && GenerationService.canNotify(getContext())) {
             GenerationService.createChannels(getContext());
             getContext()
                 .getSystemService(NotificationManager.class)
