@@ -88,12 +88,27 @@ function itemRecords(items: unknown): Record<string, AssetItem> {
   return out
 }
 
+/**
+ * 값의 프롬프트 조각이 글이 아니면(손으로 고친·다른 앱이 만든 백업에서 빠진 prompt) 빈 글로 — 화면·생성이 .trim()에서 멈추지 않게.
+ * 그 밖의 칸과 모양이 다른 축·값은 그대로 둔다
+ */
+function normalizeAxes(axes: unknown): Axis[] | undefined {
+  if (!Array.isArray(axes)) return undefined
+  return axes.map((a) =>
+    isRecord(a) && Array.isArray(a.values)
+      ? { ...a, values: a.values.map((v) => (isRecord(v) && typeof v.prompt !== 'string' ? { ...v, prompt: '' } : v)) }
+      : a
+  ) as Axis[]
+}
+
 /** 예전 버전에서 저장한 프로젝트에 빠진 칸을 채운다 */
 export function normalizeProject(p: Partial<Project> & Pick<Project, 'id' | 'name'>): Project {
   const base = createProject(p.name, p.params, p.createdAt ?? Date.now())
+  const axes = normalizeAxes(p.axes)
   return {
     ...base,
     ...p,
+    ...(axes ? { axes } : {}),
     params: { ...base.params, ...p.params },
     defaults: { ...base.defaults, ...p.defaults },
     limits: { ...base.limits, ...p.limits },
@@ -168,17 +183,43 @@ export function removeCharacter(p: Project, charId: string): Project {
   return carryItemKeys(p, {
     ...scrubbed,
     characters: scrubbed.characters.filter((c) => c.id !== charId),
-    // 캐릭터별 조각도 정리
+    // 캐릭터별 조각도 정리 (변형 그룹이 적은 표시도 함께 — 화면은 characterOwnTags로 먼저 알린다)
     axes: scrubbed.axes.map((a) => ({
       ...a,
       values: a.values.map((v) => {
-        if (!v.perCharacter?.[charId]) return v
-        const per = { ...v.perCharacter }
-        delete per[charId]
-        return { ...v, perCharacter: per }
+        if (v.perCharacter?.[charId] === undefined && v.groupTags?.[charId] === undefined) return v
+        const next: AxisValue = { ...v }
+        if (v.perCharacter?.[charId] !== undefined) {
+          const per = { ...v.perCharacter }
+          delete per[charId]
+          next.perCharacter = per
+        }
+        if (v.groupTags?.[charId] !== undefined) {
+          const tags = { ...v.groupTags }
+          delete tags[charId]
+          if (Object.keys(tags).length) next.groupTags = tags
+          else delete next.groupTags
+        }
+        return next
       })
     }))
   })
+}
+
+/**
+ * 이 캐릭터 전용 태그가 적힌 값 (캐릭터를 빼면 함께 지워진다 — 확인 창용).
+ * bare: 그중 공용 태그가 비어 있어 남은 캐릭터에게도 태그 없는 값이 되는 것 (변형 그룹에서 가져온 값이 보통 그렇다)
+ */
+export function characterOwnTags(p: Pick<Project, 'axes'>, charId: string): { labels: string[]; bare: string[] } {
+  const labels: string[] = []
+  const bare: string[] = []
+  for (const a of p.axes)
+    for (const v of a.values) {
+      if (!v.perCharacter?.[charId]?.trim()) continue
+      labels.push(v.label)
+      if (!(v.prompt ?? '').trim()) bare.push(v.label)
+    }
+  return { labels, bare }
 }
 
 // ── 축 · 값 ──────────────────────────────────────────────────────────────────
@@ -249,6 +290,16 @@ export function addValue(
     project: carryItemKeys(p, { ...p, axes: p.axes.map((a) => (a.id === axisId ? { ...a, values: [...a.values, value] } : a)) }),
     id
   }
+}
+
+/**
+ * 값 고치기 — 파일 이름을 바꾸면 "앱이 지어낸 파일 이름" 표시(slugAuto)는 지운다 (사용자가 정한 파일 이름이 되어,
+ * 세트·변형 그룹을 넣을 때 같은 파일 이름의 값을 같은 값으로 본다)
+ */
+export function patchedValue(v: AxisValue, patch: Partial<Omit<AxisValue, 'id'>>): AxisValue {
+  const next: AxisValue = { ...v, ...patch }
+  if ('slug' in patch && (patch.slug ?? '') !== (v.slug ?? '')) delete next.slugAuto
+  return next
 }
 
 /** 값을 가리키는 제외·덮어쓰기·분류 규칙 정리 */

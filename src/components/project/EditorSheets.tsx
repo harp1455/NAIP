@@ -8,6 +8,7 @@ import {
   addCharacter,
   addValue,
   characterCode,
+  characterOwnTags,
   exclusionDirty,
   exclusionFromDraft,
   overrideDirty,
@@ -17,11 +18,13 @@ import {
   libraryOwner,
   newId,
   orphanedByEdit,
+  pairExcluded,
   parseValueLines,
   projectAxes,
   useProjects,
   type Axis,
   type AxisKind,
+  type AxisValue,
   type ComboOverride,
   type ExclusionRule,
   type Project,
@@ -207,6 +210,21 @@ export function LibraryPickerSheet(props: { project: Project; onClose: () => voi
   )
 }
 
+/**
+ * 캐릭터 빼기 확인 글 — 규칙과 함께 지워지는 이 캐릭터 전용 태그도 (변형 그룹에서 가져온 값은 태그가 그 캐릭터 전용뿐이라
+ * 남은 캐릭터에게도 태그 없는 값이 된다)
+ */
+export function removeCharacterText(p: Pick<Project, 'axes'>, c: Pick<ProjectCharacter, 'id' | 'name'>): string {
+  const own = characterOwnTags(p, c.id)
+  const names = (list: string[]): string => (list.length > 3 ? `${list.slice(0, 3).join('·')} 외 ${list.length - 3}개` : list.join('·'))
+  const tags = own.labels.length
+    ? ` ${c.name} 전용 태그 ${own.labels.length}개(${names(own.labels)})도 지워집니다${
+        own.bare.length ? ` — 그중 ${own.bare.length}개(${names(own.bare)})는 공용 태그가 비어 있어 태그 없는 값이 됩니다` : ''
+      }.`
+    : ''
+  return `"${c.name}"을(를) 프로젝트에서 뺄까요? 이 캐릭터를 가리키는 제외·덮어쓰기 규칙도 지워집니다.${tags} 만든 그림은 히스토리와 "행렬에서 빠진 조합"에 남습니다.`
+}
+
 export function CharacterEditSheet(props: { project: Project; charId: string; onClose: () => void }): ReactNode {
   const p = props.project
   const c = p.characters.find((x) => x.id === props.charId)
@@ -224,7 +242,7 @@ export function CharacterEditSheet(props: { project: Project; charId: string; on
           <Button
             variant="danger"
             onClick={() => {
-              if (!window.confirm(`"${c.name}"을(를) 프로젝트에서 뺄까요? 이 캐릭터를 가리키는 제외·덮어쓰기 규칙도 지워집니다. 만든 그림은 히스토리와 "행렬에서 빠진 조합"에 남습니다.`)) return
+              if (!window.confirm(removeCharacterText(p, c))) return
               s.removeCharacter(p.id, c.id)
               props.onClose()
             }}
@@ -459,7 +477,7 @@ export function AxisEditSheet(props: { project: Project; axisId: string; onClose
                     {v.label}
                     {v.slug ? <span className="ml-1 font-mono text-[11px] text-dim">({v.slug})</span> : null}
                   </span>
-                  <span className="block truncate font-mono text-[11px] text-dim">{v.prompt || '(빈 프롬프트)'}</span>
+                  <span className="block truncate font-mono text-[11px] text-dim">{valueTagText(p, v)}</span>
                 </button>
                 <IconButton label={`${v.label} 위로`} disabled={i === 0} onClick={() => s.moveValue(p.id, axis.id, v.id, -1)}>
                   <ArrowUp size={15} />
@@ -475,6 +493,17 @@ export function AxisEditSheet(props: { project: Project; axisId: string; onClose
       {valueId && <ValueEditSheet project={p} axis={axis} valueId={valueId} onClose={() => setValueId(null)} />}
     </Sheet>
   )
+}
+
+/**
+ * 축 편집 목록에 보일 값의 태그 — 공용 태그, 공용이 비었으면 캐릭터 전용 태그("민지: glasses" — 변형 그룹에서 가져온 값),
+ * 둘 다 없으면 (빈 프롬프트)
+ */
+export function valueTagText(p: Pick<Project, 'characters'>, v: Pick<AxisValue, 'prompt' | 'perCharacter'>): string {
+  // 손으로 고친 백업에서 prompt가 빠진 값도 목록이 멈추지 않게 (normalizeProject도 빈 글로 채운다)
+  if ((v.prompt ?? '').trim()) return v.prompt
+  const own = p.characters.filter((c) => v.perCharacter?.[c.id]?.trim()).map((c) => `${c.name}: ${v.perCharacter![c.id]}`)
+  return own.length ? own.join(' · ') : '(빈 프롬프트)'
 }
 
 function ValueEditSheet(props: { project: Project; axis: Axis; valueId: string; onClose: () => void }): ReactNode {
@@ -526,11 +555,16 @@ function ValueEditSheet(props: { project: Project; axis: Axis; valueId: string; 
           <section className="flex flex-col gap-2">
             <h3 className="text-xs text-dim">캐릭터별 프롬프트 — 적으면 그 캐릭터 조합에서는 위 조각 대신 씁니다</h3>
             {p.characters.map((c) => (
-              <Field key={c.id} label={c.name}>
+              <Field
+                key={c.id}
+                label={c.name}
+                // 그 캐릭터 × 이 값이 제외 규칙으로 통째로 빠져 있으면 적은 태그가 쓰이지 않는다 (변형 그룹 "조합만"이 만든 규칙 등)
+                hint={pairExcluded(p, props.axis.id, c.id, v.id) ? '제외 규칙으로 빠진 조합 — 이 태그를 쓰려면 설정의 제외 규칙에서 풀어 주세요' : undefined}
+              >
                 <DraftInput
                   label={`${c.name}의 ${v.label} 프롬프트`}
                   value={v.perCharacter?.[c.id] ?? ''}
-                  placeholder={v.prompt}
+                  placeholder={v.prompt || '(태그 없음)'}
                   onCommit={(t) => {
                     const per = { ...(v.perCharacter ?? {}) }
                     if (t.trim()) per[c.id] = t
@@ -565,7 +599,8 @@ export function ExclusionSheet(props: { project: Project; rule: ExclusionRule | 
   const [when, setWhen] = useState<Record<string, string[]>>(props.rule?.when ?? {})
   const [note, setNote] = useState(props.rule?.note ?? '')
   const save = (): void => {
-    const rule: ExclusionRule = exclusionFromDraft(props.rule?.id ?? newId(), { when, note })
+    // 변형 그룹 "조합만"이 만든 규칙은 고른 값을 바꾸지 않았으면 그 표시를 둔다 (drafts.exclusionFromDraft)
+    const rule: ExclusionRule = exclusionFromDraft(props.rule?.id ?? newId(), { when, note }, props.rule)
     patchLatest(p.id, (latest) => ({
       exclusions: props.rule ? latest.exclusions.map((r) => (r.id === rule.id ? rule : r)) : [...latest.exclusions, rule]
     }))
