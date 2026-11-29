@@ -159,7 +159,7 @@ describe('캐릭터 화면', () => {
     expect(html).toContain('>한 바퀴만</span>')
     expect(html).toMatch(/class="flex h-10 items-center gap-1 px-1\.5 text-xs text-accent"[^>]*>.*출연 세트/)
     expect(html).toMatch(/<button type="button" class="h-10 px-1\.5 text-xs text-dim">모두 내리기<\/button>/)
-    expect(html).toMatch(/<button type="button" class="h-10 px-1\.5 text-xs text-dim">순서 바꾸기<\/button>/)
+    expect(html).toMatch(/<button type="button" class="h-10 px-1\.5 text-xs text-dim">이름순<\/button>/)
     expect(html).not.toMatch(/class="h-8 /)
   })
 })

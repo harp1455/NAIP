@@ -1,15 +1,11 @@
 import { Fragment, useMemo, useState, type ReactNode } from 'react'
 import {
   ArrowDown,
-  ArrowDownAZ,
   ArrowUp,
-  Check,
-  Copy,
   Dices,
   FolderPlus,
   Layers,
   MapPin,
-  Pencil,
   Plus,
   RotateCcw,
   SlidersHorizontal,
@@ -42,9 +38,9 @@ import { mergePromptParts, usePrompt } from '../stores/prompt'
 import { toast } from '../stores/toast'
 import { CastSetSheet } from './CastSetSheet'
 import { CharacterEditor } from './CharacterEditor'
+import { LibraryTree } from './LibraryTree'
 import { PositionCanvas } from './PositionCanvas'
 import {
-  chipClass,
   SearchBox,
   Segmented,
   slotSummary,
@@ -52,7 +48,7 @@ import {
   toastRemovedSlots,
   useLibraryFilter
 } from './SlotEditor'
-import { Button, Empty, FoldAllButton, IconButton, Row, Section, Sheet, Toggle } from './ui'
+import { Button, FoldAllButton, IconButton, Row, Section, Sheet, Toggle } from './ui'
 
 /** 캐릭터 시트의 접는 구역 (열쇠는 'naip-sections'에 기억) — 뽑기 설정·위치는 처음에 접어 둔다 (예전과 같게) */
 const SHEET_SECTIONS = {
@@ -257,8 +253,6 @@ export function CharacterSheet(props: { onClose: () => void }): ReactNode {
   const [editing, setEditing] = useState<Partial<Character> | null>(null)
   const [slotOpen, setSlotOpen] = useState<{ id: number; fresh: boolean } | null>(null)
   const [setsOpen, setSetsOpen] = useState(false)
-  /** 라이브러리 순서 바꾸기 (켜면 줄마다 ↑↓, 누르기로 출연시키지 않는다) */
-  const [ordering, setOrdering] = useState(false)
   const [slotsOpen] = useSectionOpen(SHEET_SECTIONS.slots.key, SHEET_SECTIONS.slots.defaultOpen)
   const [libraryOpen] = useSectionOpen(SHEET_SECTIONS.library.key, SHEET_SECTIONS.library.defaultOpen)
   const { width, height } = usePrompt((p) => p.params)
@@ -275,7 +269,6 @@ export function CharacterSheet(props: { onClose: () => void }): ReactNode {
   }
   const enabled = s.slots.filter((x) => x.enabled)
   const placed = enabled.filter((x) => x.center).length
-  const folder = typeof lib.folder === 'number' ? s.folders.find((f) => f.id === lib.folder) : undefined
   // "모두 접기"는 지금 보이는 구역만 (예시·위치는 켜진 슬롯이 있을 때만 보인다)
   const visibleSections: SectionEntry[] = [
     SHEET_SECTIONS.slots,
@@ -294,7 +287,7 @@ export function CharacterSheet(props: { onClose: () => void }): ReactNode {
           <Button
             variant="primary"
             className="flex-1"
-            onClick={() => setEditing({ folderId: typeof lib.folder === 'number' ? lib.folder : null })}
+            onClick={() => setEditing({ folderId: null })}
           >
             <Plus size={16} />
             캐릭터 추가
@@ -436,192 +429,54 @@ export function CharacterSheet(props: { onClose: () => void }): ReactNode {
             persistKey={SHEET_SECTIONS.library.key}
             defaultOpen={SHEET_SECTIONS.library.defaultOpen}
             title="라이브러리"
-            hint={ordering ? '↑↓로 순서를 바꿉니다' : '누르면 고정 슬롯으로 출연'}
+            hint="누르면 출연 · ≡를 끌어 옮기기"
             summary={librarySummary(s.characters, s.folders.length)}
             right={
               libraryOpen &&
-              s.characters.length > 1 &&
-              (ordering ? (
-                // 누르는 곳은 40×44, 보이는 단추는 그대로 작게
+              s.characters.length > 1 && (
                 <button
                   type="button"
-                  aria-label="순서 바꾸기 끝"
-                  className="flex h-10 min-w-11 items-center justify-center"
-                  onClick={() => setOrdering(false)}
-                >
-                  <span className="flex h-8 items-center rounded-md bg-accent px-2.5 text-xs font-medium text-accent-fg">끝</span>
-                </button>
-              ) : (
-                <button type="button" className="h-10 px-1.5 text-xs text-dim" onClick={() => setOrdering(true)}>
-                  순서 바꾸기
-                </button>
-              ))
-            }
-          >
-            {ordering && (
-              <div className="mb-2 flex items-center gap-2 rounded-lg border border-line bg-field px-2.5 py-1.5">
-                <p className="min-w-0 flex-1 text-[11px] text-dim">
-                  {typeof lib.folder === 'number' || lib.folder === null || lib.query
-                    ? '보이는 캐릭터끼리 자리를 바꿉니다'
-                    : '이 순서가 폴더 후보를 순차로 뽑는 순서가 됩니다'}
-                </p>
-                <button
-                  type="button"
-                  className="flex h-10 shrink-0 items-center gap-1 rounded-md px-2 text-xs text-accent active:bg-raised"
-                  disabled={lib.shown.length < 2}
+                  className="h-10 px-1.5 text-xs text-dim"
                   onClick={() => {
-                    const before = s.sortCharactersByName(lib.shown.map((c) => c.id))
-                    toast('이름순으로 정렬했습니다', false, {
+                    const before = s.sortCharactersByName()
+                    toast('폴더마다 이름순으로 정렬했습니다', false, {
                       label: '되돌리기',
                       run: () => useCharacters.getState().setCharacterOrder(before)
                     })
                   }}
                 >
-                  <ArrowDownAZ size={15} />
                   이름순
                 </button>
-              </div>
-            )}
-            {s.characters.length > 6 && <SearchBox label="라이브러리 찾기" value={lib.query} onChange={lib.setQuery} />}
-            <div className="scroll-thin -mx-3 mt-2 flex gap-1.5 overflow-x-auto px-3 pb-2">
-              <button type="button" className={chipClass(lib.folder === 'all')} onClick={() => lib.setFolder('all')}>
-                전체 {s.characters.length}
-              </button>
-              <button type="button" className={chipClass(lib.folder === null)} onClick={() => lib.setFolder(null)}>
-                미분류 {s.characters.filter((c) => c.folderId === null).length}
-              </button>
-              {s.folders.map((f) => (
-                <button key={f.id} type="button" className={chipClass(lib.folder === f.id)} onClick={() => lib.setFolder(f.id)}>
-                  {f.name} {s.characters.filter((c) => c.folderId === f.id).length}
-                </button>
-              ))}
+              )
+            }
+          >
+            <div className="mb-2 flex items-center gap-2">
+              {s.characters.length > 6 && (
+                <div className="min-w-0 flex-1">
+                  <SearchBox label="라이브러리 찾기" value={lib.query} onChange={lib.setQuery} />
+                </div>
+              )}
               <button
                 type="button"
-                className="flex h-9 shrink-0 items-center gap-1 rounded-full border border-dashed border-line px-3 text-[13px] text-dim"
+                className="flex h-10 shrink-0 items-center gap-1 rounded-lg border border-dashed border-line px-3 text-[13px] text-dim"
                 onClick={() => {
                   const name = window.prompt('새 폴더 이름', '')
-                  if (name !== null) lib.setFolder(s.addFolder(name))
+                  if (name !== null) s.addFolder(name)
                 }}
               >
                 <FolderPlus size={15} />
-                폴더
+                새 폴더
               </button>
             </div>
-            {folder && (
-              <div className="mb-2 flex items-center gap-1 text-xs text-dim">
-                <span className="min-w-0 flex-1 truncate">폴더: {folder.name}</span>
-                <button
-                  type="button"
-                  className="h-10 rounded-md px-2 active:bg-raised"
-                  onClick={() => {
-                    const name = window.prompt('폴더 이름', folder.name)
-                    if (name !== null) s.renameFolder(folder.id, name)
-                  }}
-                >
-                  이름 바꾸기
-                </button>
-                <button
-                  type="button"
-                  className="h-10 rounded-md px-2 text-danger active:bg-raised"
-                  onClick={() => {
-                    const n = s.characters.filter((c) => c.folderId === folder.id).length
-                    if (!window.confirm(`"${folder.name}" 폴더를 삭제할까요?`)) return
-                    const withChars =
-                      n > 0 &&
-                      window.confirm(
-                        `폴더 안의 캐릭터 ${n}명도 함께 삭제할까요?\n취소를 누르면 캐릭터는 미분류로 옮깁니다.`
-                      )
-                    s.deleteFolder(folder.id, withChars)
-                    lib.setFolder('all')
-                  }}
-                >
-                  폴더 삭제
-                </button>
-              </div>
-            )}
-            {lib.shown.length === 0 ? (
-              <Empty>{lib.query ? '찾는 캐릭터가 없습니다' : '이 폴더에 캐릭터가 없습니다'}</Empty>
-            ) : (
-              <ul className="flex flex-col gap-1.5">
-                {lib.shown.map((c, i) => {
-                  const on = fixedOn.has(c.id)
-                  const off = !on && fixedOff.has(c.id)
-                  const groups = c.variations.filter((g) => g.mode !== 'off' && g.items.length).length
-                  return (
-                    <li
-                      key={c.id}
-                      className={cx(
-                        'flex items-center rounded-lg border bg-field',
-                        on ? 'border-accent' : 'border-line'
-                      )}
-                    >
-                      <button
-                        type="button"
-                        aria-pressed={on}
-                        aria-disabled={ordering || undefined}
-                        className="flex min-w-0 flex-1 items-center gap-3 px-3 py-2.5 text-left"
-                        // 순서 바꾸는 동안은 눌러도 출연시키지 않는다 (↑↓만)
-                        onClick={() => !ordering && tapLibrary(c)}
-                      >
-                        {!ordering && (
-                          <span
-                            className={cx(
-                              'flex h-5 w-5 shrink-0 items-center justify-center rounded border',
-                              on ? 'border-accent bg-accent text-accent-fg' : off ? 'border-dashed border-accent' : 'border-dim'
-                            )}
-                          >
-                            {on && <Check size={14} strokeWidth={3} />}
-                          </span>
-                        )}
-                        <span className="min-w-0 flex-1">
-                          <span className="flex items-center gap-1.5">
-                            <span className="truncate font-medium">{c.name}</span>
-                            {off && (
-                              <span className="shrink-0 rounded-full border border-dashed border-line px-1.5 text-[10px] text-dim">
-                                꺼짐
-                              </span>
-                            )}
-                            {groups > 0 && (
-                              <span className="shrink-0 rounded-full bg-raised px-1.5 text-[10px] text-accent">변형 {groups}</span>
-                            )}
-                          </span>
-                          <span className="block truncate font-mono text-xs text-dim">
-                            {c.base || '(빈 고정 프롬프트)'}
-                          </span>
-                        </span>
-                      </button>
-                      {ordering ? (
-                        <>
-                          <IconButton
-                            label={`${c.name} 위로`}
-                            disabled={i === 0}
-                            onClick={() => s.shiftCharacter(c.id, -1, lib.shown.map((x) => x.id))}
-                          >
-                            <ArrowUp size={17} />
-                          </IconButton>
-                          <IconButton
-                            label={`${c.name} 아래로`}
-                            disabled={i === lib.shown.length - 1}
-                            onClick={() => s.shiftCharacter(c.id, 1, lib.shown.map((x) => x.id))}
-                          >
-                            <ArrowDown size={17} />
-                          </IconButton>
-                        </>
-                      ) : (
-                        <>
-                          <IconButton label={`${c.name} 복제`} onClick={() => s.duplicateCharacter(c.id)}>
-                            <Copy size={17} />
-                          </IconButton>
-                          <IconButton label={`${c.name} 편집`} onClick={() => setEditing(c)}>
-                            <Pencil size={17} />
-                          </IconButton>
-                        </>
-                      )}
-                    </li>
-                  )
-                })}
-              </ul>
-            )}
+            <LibraryTree
+              characters={s.characters}
+              folders={s.folders}
+              query={lib.query}
+              fixedOn={fixedOn}
+              fixedOff={fixedOff}
+              onTap={tapLibrary}
+              onEdit={(c) => setEditing(c)}
+            />
           </Section>
         </div>
       </Sheet>

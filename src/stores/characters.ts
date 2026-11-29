@@ -109,6 +109,13 @@ interface CharactersState extends CharactersData {
   sortCharactersByName: (ids?: readonly number[]) => number[]
   /** 라이브러리 순서를 id 목록대로 (이름순 되돌리기용 — 목록에 없는 캐릭터는 뒤에 그대로) */
   setCharacterOrder: (ids: readonly number[]) => void
+  /**
+   * 라이브러리 끌어 놓기: 캐릭터를 folderId 폴더(null = 미분류)의 beforeId 앞(null이면 그 폴더 끝)으로 옮긴다.
+   * 바뀌었으면 되돌릴 것을, 그대로거나 없는 캐릭터·폴더면 null
+   */
+  placeCharacter: (id: number, folderId: number | null, beforeId: number | null) => LibraryPlacement | null
+  /** placeCharacter 되돌리기 — 그 사이 지운 폴더였으면 미분류로 */
+  restoreLibraryPlacement: (p: LibraryPlacement) => void
   addSlot: (slot?: Partial<Omit<CastSlot, 'id'>>) => number
   patchSlot: (id: number, p: Partial<Omit<CastSlot, 'id'>>) => void
   removeSlot: (id: number) => void
@@ -603,6 +610,13 @@ export function restorableSlotCursors(
   return out
 }
 
+/** 끌어 놓기 전의 라이브러리 순서와 옮긴 캐릭터의 원래 폴더 */
+export interface LibraryPlacement {
+  order: number[]
+  id: number
+  folderId: number | null
+}
+
 /** 라이브러리 이름순 (한글 가나다, 숫자는 크기대로) */
 export function compareNames(a: string, b: string): number {
   return a.localeCompare(b, 'ko', { numeric: true, sensitivity: 'base' })
@@ -727,6 +741,39 @@ export const useCharacters = create<CharactersState>()(
           const rest = s.characters.filter((c) => !rank.has(c.id))
           return { characters: [...known, ...rest] }
         }),
+      placeCharacter: (id, folderId, beforeId) => {
+        const s = get()
+        const moving = s.characters.find((c) => c.id === id)
+        if (!moving || beforeId === id) return null
+        if (folderId !== null && !s.folders.some((f) => f.id === folderId)) return null
+        const rest = s.characters.filter((c) => c.id !== id)
+        let at: number
+        if (beforeId !== null) {
+          at = rest.findIndex((c) => c.id === beforeId)
+          if (at < 0) return null
+          // 앞에 둘 캐릭터의 폴더로 (화면에서 그 줄 앞에 놓았으니)
+          folderId = rest[at].folderId
+        } else {
+          // 그 폴더의 마지막 캐릭터 뒤 (폴더가 비었으면 맨 끝)
+          let last = -1
+          rest.forEach((c, i) => {
+            if (c.folderId === folderId) last = i
+          })
+          at = last < 0 ? rest.length : last + 1
+        }
+        const characters = [...rest.slice(0, at), moving.folderId === folderId ? moving : { ...moving, folderId }, ...rest.slice(at)]
+        if (characters.every((c, i) => c === s.characters[i])) return null
+        const undo: LibraryPlacement = { order: s.characters.map((c) => c.id), id, folderId: moving.folderId }
+        set({ characters })
+        return undo
+      },
+      restoreLibraryPlacement: (p) => {
+        set((s) => {
+          const folderId = p.folderId === null || s.folders.some((f) => f.id === p.folderId) ? p.folderId : null
+          return { characters: s.characters.map((c) => (c.id === p.id && c.folderId !== folderId ? { ...c, folderId } : c)) }
+        })
+        get().setCharacterOrder(p.order)
+      },
       addSlot: (p) => {
         const slot = newSlot(p)
         set((s) => ({ slots: [...s.slots, slot] }))

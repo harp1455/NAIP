@@ -488,6 +488,51 @@ describe('라이브러리 순서', () => {
   })
 })
 
+describe('라이브러리 끌어 놓기 (placeCharacter)', () => {
+  const names = () => st().characters.map((c) => `${c.name}:${c.folderId ?? '-'}`)
+  const setup = () => {
+    reset([], [char(1, '하린', { folderId: 10 }), char(2, '도윤'), char(3, '민지', { folderId: 10 }), char(4, '가은'), char(5, '나래', { folderId: 20 })])
+    useCharacters.setState({ folders: [{ id: 10, name: '학생' }, { id: 20, name: '선생' }] })
+  }
+
+  it('같은 폴더 안에서 다른 캐릭터 앞으로, 폴더 끝으로', () => {
+    setup()
+    expect(st().placeCharacter(3, 10, 1)).not.toBeNull()
+    expect(names()).toEqual(['민지:10', '하린:10', '도윤:-', '가은:-', '나래:20'])
+    expect(st().placeCharacter(3, 10, null)).not.toBeNull()
+    expect(names()).toEqual(['하린:10', '민지:10', '도윤:-', '가은:-', '나래:20'])
+    // 이미 그 자리면 null (되돌릴 것 없음)
+    expect(st().placeCharacter(3, 10, null)).toBeNull()
+  })
+
+  it('다른 폴더·미분류로 옮기고 되돌린다, 빈 폴더에도 넣는다', () => {
+    setup()
+    useCharacters.setState({ folders: [...st().folders, { id: 30, name: '빈 폴더' }] })
+    const u = st().placeCharacter(1, 20, null)!
+    expect(names()).toEqual(['도윤:-', '민지:10', '가은:-', '나래:20', '하린:20'])
+    expect(u.folderId).toBe(10)
+    // 앞에 둘 캐릭터의 폴더를 따른다
+    st().placeCharacter(3, 20, 4)
+    expect(names()).toEqual(['도윤:-', '민지:-', '가은:-', '나래:20', '하린:20'])
+    st().placeCharacter(2, 30, null)
+    expect(names()).toEqual(['민지:-', '가은:-', '나래:20', '하린:20', '도윤:30'])
+    st().restoreLibraryPlacement(u)
+    expect(st().characters.find((c) => c.id === 1)!.folderId).toBe(10)
+    expect(st().characters.map((c) => c.id).slice(0, 1)).toEqual([1])
+  })
+
+  it('없는 폴더·없는 캐릭터·자기 앞은 받지 않고, 지운 폴더로 되돌리면 미분류로', () => {
+    setup()
+    expect(st().placeCharacter(1, 99, null)).toBeNull()
+    expect(st().placeCharacter(99, 10, null)).toBeNull()
+    expect(st().placeCharacter(1, 10, 1)).toBeNull()
+    const u = st().placeCharacter(5, null, null)!
+    st().deleteFolder(20, false)
+    st().restoreLibraryPlacement(u)
+    expect(st().characters.find((c) => c.id === 5)!.folderId).toBeNull()
+  })
+})
+
 describe('펼쳐서 여는 구역 · 접어도 남는 입력란', () => {
   it('다른 슬롯에서 "후보"를 접어 두어도 새 슬롯·빈 슬롯은 후보를 펼쳐서 연다', () => {
     setSectionsOpen(['slot.candidates', 'slot.mode'], false)
