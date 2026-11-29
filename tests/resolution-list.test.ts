@@ -310,17 +310,18 @@ describe('backup', () => {
     expect(useSettings.getState().hiddenResolutions).toEqual(['640x640', '1920x1088'])
   })
 
-  it('merging fills an empty list from the backup and keeps a list that is already there', async () => {
+  it('merging fills an empty list from the backup and adds the backup sizes after a list that is already there', async () => {
     useSettings.setState({ resolutions: MINE, hiddenResolutions: [] })
     const incoming = await roundTrip(collectStoreData())
     useSettings.setState({ resolutions: [] })
     applyRestorePlan(planRestore(collectStoreData(), incoming, { mode: 'merge' }))
     expect(useSettings.getState().resolutions).toEqual(MINE)
 
+    // 0.14 C4: 지금 목록은 그대로 두고 백업에만 있는 크기를 뒤에 더한다 (예전에는 백업의 크기를 버렸다)
     const here = [{ name: '여기', width: 1024, height: 1088 }]
     useSettings.setState({ resolutions: here })
     applyRestorePlan(planRestore(collectStoreData(), incoming, { mode: 'merge' }))
-    expect(useSettings.getState().resolutions).toEqual(here)
+    expect(useSettings.getState().resolutions).toEqual([...here, ...MINE])
   })
 
   it('restores an old backup without the list and leaves the current list alone', async () => {

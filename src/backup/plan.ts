@@ -16,7 +16,10 @@
  *   프로젝트 캐릭터의 libraryId·vibeIds·refIds 는 바뀐 id 를 따라가고, 프로젝트 그림(AssetImage.id = 히스토리 id)은
  *   바꾸지 않는다 — 히스토리 id 는 만든 시각(ms)이라 같은 id 를 같은 그림으로 본다 (restoreHistory 의 합치기도 같은 규칙).
  * - 합치기에서 컬렉션이 아닌 값(출연 슬롯·고른 프로젝트 등)은 지금 것이 비어 있을 때(빈 배열·null)만 백업 것을 쓴다.
+ * - (0.14) 앱 설정의 해상도 목록은 sizeList 로 짝지어 합친다: 내 해상도는 크기로 합집합, 숨긴 기본 해상도는 지금 것 그대로 —
+ *   빈 숨김을 백업 것으로 채우면 고르는 칸이 백업의 내 해상도 없이 줄어들었다.
  */
+import { MAX_USER_RESOLUTIONS, normalizeHiddenResolutions, normalizeUserResolutions, sizeKey } from '../nai/resolutionList'
 import { countSection } from './format'
 import { DATA_SECTION_IDS, SECTION_LABELS, type BackupData, type DataSectionId, type SectionId } from './types'
 
@@ -50,6 +53,12 @@ export interface SectionSchema {
    * (새 id·이름 바꾸기 없음). 에셋 프로젝트처럼 id 가 다른 데이터에 박혀 있어 바꿀 수 없는 것용 — Phase 4 UI
    */
   addMissing?: { key: string; nameField?: string }[]
+  /**
+   * 짝으로 합치는 크기 목록 — 앱 설정의 내 해상도(sizes)와 숨긴 기본 해상도(hidden). 합치기에서 내 해상도는 크기(가로×세로)로
+   * 합집합(지금 것 먼저, 50개까지)이고, 숨김은 지금 것을 그대로 둔다 — 백업의 숨김이 지금 보이는 기본 해상도를 가리지 않는다.
+   * 그래서 합친 고르는 칸은 지금 보이는 것보다 줄지 않는다 (덮어쓰기는 백업 그대로)
+   */
+  sizeList?: { sizes: string; hidden: string }
 }
 
 export interface RefSchema {
@@ -86,7 +95,7 @@ const ORDER: DataSectionId[] = [
 
 export const RESTORE_SCHEMA: { sections: Record<DataSectionId, SectionSchema>; refs: RefSchema[] } = {
   sections: {
-    settings: {},
+    settings: { sizeList: { sizes: 'resolutions', hidden: 'hiddenResolutions' } },
     prompt: {},
     presets: { collections: [{ key: 'presets', nameField: 'name' }] },
     characters: {
@@ -611,9 +620,42 @@ export function planRestore(current: BackupData, incoming: BackupData, opts: Pla
       ...collectionKeys,
       ...(schema.addMissing ?? []).map((c) => c.key),
       ...(schema.maps ?? []).map((m) => m.key),
-      ...(schema.lists ?? [])
+      ...(schema.lists ?? []),
+      ...(schema.sizeList ? [schema.sizeList.sizes, schema.sizeList.hidden] : [])
     ])
     let keptCurrent = 0
+    const sl = schema.sizeList
+    if (sl) {
+      // 내 해상도: 지금 것은 그대로(순서·이름), 백업에만 있는 크기를 뒤에 더한다 (같은 크기는 지금 것)
+      if (sl.sizes in curObj || sl.sizes in incObj) {
+        const mine = Array.isArray(curObj[sl.sizes]) ? (curObj[sl.sizes] as unknown[]) : []
+        const keys = new Set(normalizeUserResolutions(mine).map((r) => sizeKey(r.width, r.height)))
+        const merged: unknown[] = [...mine]
+        let over = 0
+        for (const r of normalizeUserResolutions(incObj[sl.sizes])) {
+          const k = sizeKey(r.width, r.height)
+          if (keys.has(k)) {
+            stats.identical++
+            continue
+          }
+          if (keys.size >= MAX_USER_RESOLUTIONS) {
+            over++
+            continue
+          }
+          keys.add(k)
+          merged.push(r)
+          stats.added++
+        }
+        result[sl.sizes] = merged
+        if (over) notes.push(`${SECTION_LABELS[id]}: 내 해상도가 ${MAX_USER_RESOLUTIONS}개라 백업의 해상도 ${over}개는 더하지 않습니다`)
+      }
+      // 숨긴 기본 해상도: 지금 것 그대로 (비어 있어도 백업 것으로 채우지 않는다 — 채우면 고르는 칸이 줄어든다)
+      if (sl.hidden in curObj) {
+        result[sl.hidden] = curObj[sl.hidden]
+        const sorted = (v: unknown): string[] => normalizeHiddenResolutions(v).sort()
+        if (sl.hidden in incObj && !deepEqual(sorted(curObj[sl.hidden]), sorted(incObj[sl.hidden]))) keptCurrent++
+      }
+    }
     for (const key of new Set([...Object.keys(curObj), ...Object.keys(incObj)])) {
       if (handled.has(key)) continue
       const isEmpty = (v: unknown): boolean => v === null || v === undefined || (Array.isArray(v) && !v.length)

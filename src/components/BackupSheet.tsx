@@ -58,6 +58,7 @@ import { lastBackupLines, recordBackup, useLastBackup } from '../lib/lastBackup'
 import { cx } from '../lib/util'
 import { formatBytes, freeSpace } from '../storage'
 import { useGeneration } from '../stores/generation'
+import { useHistory } from '../stores/history'
 import { toast } from '../stores/toast'
 import { Segmented } from './SlotEditor'
 import { Button, IconButton, Row, Select, Sheet, Toggle } from './ui'
@@ -270,11 +271,13 @@ function CreateGroup(props: {
   const empty = mode === 'custom' && !picked.size
   const n = est?.historyCount
   const last = useLastBackup()
+  // 히스토리가 한 장도 없으면 "히스토리를 담은 백업: 없음"을 보이지 않는다
+  const historyTotal = useHistory((h) => h.total)
 
   return (
     <Group title="백업 만들기" testId="backup-create">
       <p className="pb-2 text-xs text-fg/80" data-testid="last-backup">
-        {lastBackupLines(last).map((line) => (
+        {lastBackupLines(last, undefined, historyTotal).map((line) => (
           <span key={line} className="block">
             {line}
           </span>
