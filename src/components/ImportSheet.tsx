@@ -4,6 +4,7 @@ import { MODELS, SAMPLERS, UC_PRESET_OPTIONS } from '../nai/constants'
 import {
   applyImport,
   availableParts,
+  castCreates,
   defaultCastFrom,
   defaultParts,
   importLoses,
@@ -58,6 +59,8 @@ export function ImportSheet(): ReactNode {
   const loses = importLoses(data, checked, prompt)
   const unsaved = hasUnsavedPrompt(prompt)
   const drawSlots = slots.filter((s) => s.mode !== 'fixed').length
+  // 캐릭터를 고르면 라이브러리에 새로 만들 캐릭터 (미리 알린다 — 되돌려도 남는다)
+  const creates = checked.has('chars') ? castCreates(data, castFrom) : []
   const quality = data.params.transparentBackground ? `${PART_LABEL.quality} · 배경 투명` : PART_LABEL.quality
   const promptLines = (
     [
@@ -72,8 +75,9 @@ export function ImportSheet(): ReactNode {
   const preview: Record<ImportPart, string> = {
     prompt: promptLines.join('\n'),
     scene: [
-      data.scene?.prompt.trim() && `${data.scene.name ? `「${data.scene.name}」 ` : ''}${data.scene.prompt.trim()}`,
-      data.scene?.negative.trim() && `네거티브  ${data.scene.negative.trim()}`
+      [data.scene?.name && `「${data.scene.name}」`, data.scene?.prompt.trim()].filter(Boolean).join(' '),
+      data.scene?.negative.trim() && `네거티브  ${data.scene.negative.trim()}`,
+      data.scene?.size && `해상도  ${data.scene.size.width}×${data.scene.size.height}`
     ]
       .filter(Boolean)
       .join('\n'),
@@ -108,7 +112,14 @@ export function ImportSheet(): ReactNode {
   }
   /** 항목 아래에 덧붙이는 설명 (체크했을 때만) */
   const note: Partial<Record<ImportPart, ReactNode>> = {
-    scene: '디테일 끝에 붙입니다 (씬 네거티브는 네거티브 끝에) — 이 그림을 보낸 순서 그대로',
+    scene: (
+      <>
+        {data.scene?.prompt.trim() || data.scene?.negative.trim()
+          ? `디테일 끝에 붙입니다 (씬 네거티브는 네거티브 끝에)${data.scene?.size ? ', 해상도도 이 그림대로' : ''} — 이 그림을 보낸 그대로. `
+          : '해상도를 이 그림대로 바꿉니다. '}
+        <span className="text-fg">씬 탭에서 이 씬으로 만들 거라면 끄세요</span> — 씬 프롬프트가 두 번 붙습니다.
+      </>
+    ),
     chars: (
       <>
         {data.cast?.slots.length ? (
@@ -133,11 +144,17 @@ export function ImportSheet(): ReactNode {
             <p className="mt-1">
               {castFrom === 'plan'
                 ? '이 그림을 만들 때의 슬롯(무작위·순차·위치)을 그대로 되살립니다. 라이브러리 캐릭터를 그대로 씁니다.'
-                : '이 그림에 나온 캐릭터를 고정 슬롯으로 넣습니다. 라이브러리 캐릭터로는 똑같이 보낼 수 없으면(무작위 변형 등) "가져온 캐릭터" 폴더에 새로 만듭니다.'}
+                : '이 그림에 나온 캐릭터를 고정 슬롯으로 넣습니다. 라이브러리 캐릭터로는 똑같이 보낼 수 없으면(무작위 변형 등) 새로 만듭니다.'}
             </p>
           </>
         ) : (
-          <p>라이브러리에 똑같은 캐릭터가 없으면 "가져온 캐릭터" 폴더에 새로 만듭니다.</p>
+          <p>이 그림에 나온 캐릭터를 고정 슬롯으로 넣습니다.</p>
+        )}
+        {creates.length > 0 && (
+          <p className="mt-1 text-fg">
+            {castFrom === 'plan' && data.cast?.slots.length ? '그사이 지운 캐릭터' : '라이브러리에 없는 캐릭터'} {creates.length}명(
+            {creates.join(', ')})을 라이브러리에 다시 만듭니다 — 되돌려도 라이브러리에 남습니다.
+          </p>
         )}
         {slots.length > 0 &&
           (castFrom === 'plan' && data.cast && JSON.stringify(data.cast.slots) === JSON.stringify(slots) ? (
@@ -191,10 +208,13 @@ export function ImportSheet(): ReactNode {
             className="flex-1"
             disabled={checked.size === 0}
             onClick={() => {
-              const { undoable } = applyImport(data, checked, asPreset ? name : null, { vibeModel, castFrom })
+              const { undoable, created } = applyImport(data, checked, asPreset ? name : null, { vibeModel, castFrom })
               close()
               const saved = asPreset ? usePrompt.getState().presets.find((x) => x.id === usePrompt.getState().activePresetId) : null
-              toastPromptReplaced(saved ? `「${saved.name}」 프리셋으로 불러왔습니다` : '설정을 불러왔습니다', undoable)
+              toastPromptReplaced(
+                `${saved ? `「${saved.name}」 프리셋으로 불러왔습니다` : '설정을 불러왔습니다'}${created.length ? ` · 캐릭터 ${created.length}명 새로 만듦` : ''}`,
+                undoable
+              )
             }}
           >
             {asPreset ? `${checked.size}개 항목을 새 프리셋으로` : `${checked.size}개 항목 적용`}

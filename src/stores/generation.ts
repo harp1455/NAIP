@@ -233,7 +233,8 @@ function isAbort(e: unknown): boolean {
 }
 
 /**
- * 히스토리에 남길 설정 스냅샷 — 해상도는 그 장에 실제로 보낸 것(씬 해상도·i2i 소스 크기)으로, 씬이면 씬 프롬프트 원문도.
+ * 히스토리에 남길 설정 스냅샷 — 씬이면 씬 프롬프트 원문과, 메인 해상도와 다른 크기로 보냈으면 그 크기(씬 해상도)를 scene에 따로 남긴다.
+ * params는 메인 설정 그대로 둔다 ("설정 적용"이 메인만·씬까지 고르게).
  * 다시 생성은 원본 스냅샷을 물려받으므로 씬 원문이 비어 있으면(보낸 문장에 이미 들어 있다) 원본 것을 그대로 둔다
  */
 export function recordedSnap(
@@ -241,12 +242,19 @@ export function recordedSnap(
   request: Pick<GenerationRequest, 'width' | 'height'>,
   scene?: { name: string; prompt: string; negative: string }
 ): SettingsSnapshot {
+  if (!scene) return snap
+  const text = scene.prompt.trim() !== '' || scene.negative.trim() !== ''
+  const main = snap.params as { width?: unknown; height?: unknown }
+  const sized = request.width !== main.width || request.height !== main.height
+  if (!text && (snap.scene || !sized)) return snap
   return {
     ...snap,
-    params: { ...snap.params, width: request.width, height: request.height },
-    ...(scene && (scene.prompt.trim() || scene.negative.trim())
-      ? { scene: { name: scene.name, prompt: scene.prompt, negative: scene.negative } }
-      : {})
+    scene: {
+      name: scene.name,
+      prompt: scene.prompt,
+      negative: scene.negative,
+      ...(sized ? { size: { width: request.width, height: request.height } } : {})
+    }
   }
 }
 

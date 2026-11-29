@@ -63,6 +63,7 @@ import {
   appendToPart,
   applyImport,
   availableParts,
+  castCreates,
   defaultCastFrom,
   defaultParts,
   fromSnapshot,
@@ -234,30 +235,61 @@ describe('설정 적용 from a history image', () => {
     )
   })
 
-  it('uses the size of the image itself (scene size), not the main size recorded in old snapshots', () => {
-    const data = fromSnapshot(snapOf(), 5, meta({ width: 1216, height: 832, sceneName: '해변' }))
-    expect([data.params.width, data.params.height]).toEqual([1216, 832])
-    // 그림 정보 없이 부르는 예전 방식은 그대로
+  it('uses the size of the image itself (i2i source size); a scene image keeps the main size and offers the scene size with 씬', () => {
+    // 씬이 아닌 그림(i2i 소스 크기로 보낸 장 등)은 그림 크기 그대로
+    const i2i = fromSnapshot(snapOf(), 5, meta({ width: 1024, height: 1024, kind: 'i2i' }))
+    expect([i2i.params.width, i2i.params.height]).toEqual([1024, 1024])
+    expect(i2i.scene).toBeUndefined()
+    // 예전 기록의 씬 그림: 기본은 0.13.1처럼 메인 해상도, 씬 해상도는 "씬" 항목으로 따로 (씬 프롬프트 원문은 기록에 없다)
+    const old = fromSnapshot(snapOf(), 5, meta({ width: 1216, height: 832, sceneName: '해변' }))
+    expect([old.params.width, old.params.height]).toEqual([832, 1216])
+    expect(old.scene).toEqual({ name: '해변', prompt: '', negative: '', size: { width: 1216, height: 832 } })
+    expect(availableParts(old)).toContain('scene')
+    expect(defaultParts(old, []).has('scene')).toBe(false)
+    applyImport(old, defaultParts(old, []), null)
+    expect([usePrompt.getState().params.width, usePrompt.getState().params.height]).toEqual([832, 1216])
+    resetStores()
+    applyImport(old, new Set(['scene']), null)
+    expect([usePrompt.getState().params.width, usePrompt.getState().params.height]).toEqual([1216, 832])
+    // 씬이 메인 해상도로 만든 장(씬 해상도 없음)·그림 정보 없이 부르는 예전 방식은 메인 해상도
+    expect(fromSnapshot(snapOf(), 5, meta({ sceneName: '해변' })).scene).toBeUndefined()
     expect(fromSnapshot(snapOf()).params.width).toBe(832)
   })
 
-  it('offers the scene prompt on its own and appends it where it was sent (end of 디테일 / 네거티브)', () => {
+  it('offers the scene prompt on its own (off by default) and appends it where it was sent (end of 디테일 / 네거티브)', () => {
     const data = fromSnapshot(
       snapOf({ detail: 'soft light', scene: { name: '해변', prompt: 'beach, sunset', negative: 'indoors' } }),
       5,
       meta({ sceneName: '해변' })
     )
     expect(availableParts(data)).toEqual(expect.arrayContaining(['prompt', 'scene', 'negative']))
-    expect(defaultParts(data, []).has('scene')).toBe(true)
+    // 기본으로 체크하지 않는다 — 메인 프롬프트·새 프리셋에 들어가면 씬 탭에서 만들 때 두 번 붙는다
+    expect(defaultParts(data, []).has('scene')).toBe(false)
+    applyImport(data, defaultParts(data, []), 'B')
+    expect(usePrompt.getState().detail).toBe('soft light')
+    expect(usePrompt.getState().presets.find((x) => x.name === 'B')?.detail).toBe('soft light')
+    resetStores()
     applyImport(data, new Set(['prompt', 'scene', 'negative']), null)
     const s = usePrompt.getState()
     expect(s.detail).toBe('soft light, beach, sunset')
     expect(s.negative).toBe('lowres, indoors')
     expect(mergePromptParts(s)).toBe('1girl, soft light, beach, sunset')
-    // 씬만 고르면 지금 디테일 끝에
+    // 씬만 고르면 지금 디테일 끝에 — 같은 그림을 다시 적용해도 두 번 붙지 않는다
     resetStores()
     applyImport(data, new Set(['scene']), null)
     expect(usePrompt.getState().detail).toBe('soft light, beach, sunset')
+    applyImport(data, new Set(['scene']), null)
+    expect(usePrompt.getState().detail).toBe('soft light, beach, sunset')
+    expect(usePrompt.getState().negative).toBe('lowres, indoors')
+  })
+
+  it('does not append tags that are already there in that order', () => {
+    expect(appendToPart('soft light, beach, sunset', 'beach, sunset')).toBe('soft light, beach, sunset')
+    expect(appendToPart('beach,  sunset\n# 메모', 'beach, sunset')).toBe('beach,  sunset\n# 메모')
+    // 순서가 다르거나 일부만 있으면 보낸 그대로 붙인다
+    expect(appendToPart('soft light, beach', 'beach, sunset')).toBe('soft light, beach, beach, sunset')
+    // 주석 안에 있는 것은 없는 것이다
+    expect(appendToPart('soft light\n# beach, sunset', 'beach, sunset')).toBe('soft light, beach, sunset\n# beach, sunset')
   })
 
   it('reads the scene prompt of older images that only kept it with the cast (cast.scene)', () => {
@@ -279,14 +311,33 @@ describe('설정 적용 from a history image', () => {
 })
 
 describe('recording a scene image', () => {
-  it('keeps the size that was sent and the scene prompt; a regenerate without scene text keeps the original', () => {
+  it('keeps the main settings and records the scene prompt and the scene size apart; a regenerate keeps the original', () => {
     const base = snapOf()
     const rec = recordedSnap(base, { width: 1216, height: 832 }, { name: '해변', prompt: 'beach', negative: '' })
-    expect([rec.params.width, rec.params.height]).toEqual([1216, 832])
-    expect(rec.scene).toEqual({ name: '해변', prompt: 'beach', negative: '' })
+    expect([rec.params.width, rec.params.height]).toEqual([832, 1216])
+    expect(rec.scene).toEqual({ name: '해변', prompt: 'beach', negative: '', size: { width: 1216, height: 832 } })
+    // 메인 해상도로 보낸 씬은 크기를 남기지 않는다. 글 없이 크기만 다른 씬은 크기만
+    expect(recordedSnap(base, { width: 832, height: 1216 }, { name: '해변', prompt: 'beach', negative: '' }).scene).toEqual({
+      name: '해변',
+      prompt: 'beach',
+      negative: ''
+    })
+    expect(recordedSnap(base, { width: 1216, height: 832 }, { name: '가로', prompt: '', negative: '' }).scene).toEqual({
+      name: '가로',
+      prompt: '',
+      negative: '',
+      size: { width: 1216, height: 832 }
+    })
+    expect(recordedSnap(base, { width: 832, height: 1216 }, { name: '빈 씬', prompt: '', negative: '' })).toBe(base)
     // 다시 생성은 씬 원문 없이(보낸 문장에 이미 들어 있다) 원본 스냅샷을 물려받는다
     expect(recordedSnap(rec, { width: 1216, height: 832 }, { name: '해변', prompt: '', negative: '' }).scene).toEqual(rec.scene)
-    expect(recordedSnap(base, { width: 832, height: 1216 }).scene).toBeUndefined()
+    expect(recordedSnap(base, { width: 1216, height: 832 })).toBe(base)
+    // 씬 원문이 비어 있는 기록이어도 예전 cast.scene의 글을 읽는다
+    const castScene = snapOf({
+      scene: { name: '비', prompt: '', negative: '', size: { width: 1216, height: 832 } },
+      cast: { plan: { slots: [], options: migrateCharacters({}).options, characters: [] }, scene: { prompt: 'rain', negative: '' } }
+    })
+    expect(fromSnapshot(castScene).scene).toEqual({ name: '비', prompt: 'rain', negative: '', size: { width: 1216, height: 832 } })
   })
 
   it('end to end: a scene image applies back to what was sent (prompt, size), with the same request text', async () => {
@@ -305,14 +356,15 @@ describe('recording a scene image', () => {
     await new Promise((r) => setTimeout(r, 20))
     const m = useHistory.getState().items[0]
     expect(sent).toHaveLength(1)
-    expect(m.snap?.scene).toEqual({ name: '해변', prompt: 'beach, sunset', negative: 'indoors' })
-    expect([m.snap?.params.width, m.snap?.params.height]).toEqual([1216, 832])
+    expect(m.snap?.scene).toEqual({ name: '해변', prompt: 'beach, sunset', negative: 'indoors', size: { width: 1216, height: 832 } })
+    expect([m.snap?.params.width, m.snap?.params.height]).toEqual([832, 1216])
     const first = sent[0]
 
-    // 화면을 다른 것으로 바꿔 둔 뒤 설정 적용 → 같은 시드로 생성하면 같은 요청
+    // 화면을 다른 것으로 바꿔 둔 뒤 설정 적용(씬까지) → 같은 시드로 생성하면 같은 요청
     usePrompt.setState({ base: 'other', negative: 'other neg', params: { ...PARAMS, width: 640, height: 640 } })
     const data = fromSnapshot(m.snap!, m.seed, m)
-    applyImport(data, defaultParts(data, []).add('seed'), null)
+    expect(defaultParts(data, []).has('scene')).toBe(false)
+    applyImport(data, defaultParts(data, []).add('seed').add('scene'), null)
     await useGeneration.getState().start()
     for (let i = 0; i < 500 && useGeneration.getState().running; i++) await new Promise((r) => setTimeout(r, 10))
     expect(sent).toHaveLength(2)
@@ -445,12 +497,62 @@ describe('설정 적용 and the cast slots', () => {
     expect(useCharacters.getState().slots[0].candidates).toEqual([{ kind: 'char', id: 1, weight: 3 }])
   })
 
-  it('applying without slots (or without 캐릭터) leaves the cast and the undo alone', () => {
+  it('applying into an empty cast can be undone back to no slots; without 캐릭터 the cast and the undo are left alone', () => {
     useCharacters.setState({ slots: [] })
-    expect(applyImport(drawnImage(), new Set(['chars']), null).undoable).toBe(false)
+    const r = applyImport(drawnImage(), new Set(['prompt', 'chars']), null)
+    expect(r.undoable).toBe(true)
+    expect(useCharacters.getState().slots).toHaveLength(1)
+    expect(undoPromptReplace()).toBe(true)
+    expect(useCharacters.getState().slots).toEqual([])
+    // 되돌리기 취소로 다시 넣을 수 있다
+    expect(undoPromptReplace()).toBe(true)
+    expect(useCharacters.getState().slots).toHaveLength(1)
+    // 같은 슬롯이 되면 바꾼 것이 없다
+    resetStores()
+    useCharacters.setState({ slots: [] })
+    expect(applyImport(fromSnapshot(snapOf()), new Set(['chars']), null).undoable).toBe(false)
     resetStores()
     applyImport(drawnImage(), new Set(['prompt']), null)
     expect(useCharacters.getState().slots).toEqual([RANDOM_SLOT])
+    expect(usePromptUndo.getState().snap).toBeNull()
+  })
+
+  it('"그때 출연 설정" only re-creates deleted characters that a restored slot actually draws, and says which', () => {
+    const gone = char(3, '지운 캐릭터')
+    const old = char(4, '예전 후보')
+    useCharacters.setState({ characters: [minji, haneul], folders: [], slots: [] })
+    const plan = planOf(
+      [
+        // 고정에서 무작위로 바꾼 슬롯 — charId 3은 뽑지 않는 예전 값
+        slot({ id: 910, mode: 'random', charId: 3, candidates: [{ kind: 'char', id: 1, weight: 1 }] }),
+        // 무작위에서 고정으로 바꾼 슬롯 — 후보 4는 뽑지 않는 예전 값
+        slot({ id: 911, charId: 2, candidates: [{ kind: 'char', id: 4, weight: 1 }, { kind: 'folder', id: 77, weight: 1 }] })
+      ],
+      [minji, haneul, gone, old]
+    )
+    const data = drawnImage(plan)
+    expect(castCreates(data, 'plan')).toEqual([])
+    const r = applyImport(data, new Set(['chars']), null)
+    expect(r.created).toEqual([])
+    const s = useCharacters.getState()
+    expect(s.characters.map((c) => c.id)).toEqual([1, 2])
+    expect(s.folders).toEqual([])
+    expect(s.slots.map((x) => [x.id, x.mode, x.charId, x.candidates])).toEqual([
+      [910, 'random', null, [{ kind: 'char', id: 1, weight: 1 }]],
+      [911, 'fixed', 2, []]
+    ])
+    // 실제로 뽑는 지운 캐릭터는 다시 만들고, 미리 보기(아무것도 바꾸지 않는다)와 결과가 그 이름을 알린다
+    resetStores()
+    useCharacters.setState({ characters: [minji], folders: [], slots: [] })
+    const drawsGone = drawnImage(planOf([slot({ id: 912, charId: 3 }), RANDOM_SLOT], [minji, haneul, gone]))
+    expect(castCreates(drawsGone, 'plan')).toEqual(['지운 캐릭터', '하늘'])
+    expect(useCharacters.getState().characters.map((c) => c.id)).toEqual([1])
+    expect(applyImport(drawsGone, new Set(['chars']), null).created).toEqual(['지운 캐릭터', '하늘'])
+    expect(useCharacters.getState().characters.map((c) => c.id)).toEqual([1, 3, 2])
+    // "이 그림의 캐릭터"도 미리 알린다
+    resetStores()
+    expect(castCreates(drawnImage(), 'image')).toEqual(['민지 (교복)'])
+    expect(useCharacters.getState().characters).toHaveLength(2)
   })
 })
 
@@ -479,5 +581,9 @@ describe('what applying would replace', () => {
     expect(importLoses(data, new Set(['scene']), { ...s, detail: 'EDITED detail' })).toEqual([])
     expect(importLoses(data, new Set(['prompt', 'scene']), { ...s, detail: 'EDITED detail' })).toEqual(['디테일'])
     expect(importLoses(data, new Set(['negative']), edited)).toEqual([])
+    // 씬 해상도도 생성 설정을 바꾼다
+    const sized: Importable = { ...data, scene: { name: '해변', prompt: 'beach', negative: '', size: { width: 1216, height: 832 } } }
+    expect(importLoses(sized, new Set(['scene']), edited)).toEqual(['생성 설정'])
+    expect(importLoses(sized, new Set(['scene']), { ...edited, params: { ...edited.params, width: 1216, height: 832 } })).toEqual([])
   })
 })

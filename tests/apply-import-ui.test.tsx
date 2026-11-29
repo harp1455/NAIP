@@ -66,11 +66,13 @@ beforeEach(() => {
 })
 
 describe('toast', () => {
-  it('sits at the bottom above the bars and only its button takes taps', () => {
+  it('sits at the bottom (measured above the bars — tests/toast-floor.test.ts) and only its button takes taps', () => {
     toast('저장하지 않고 옮겼습니다', false, { label: '되돌리기', run: () => {} })
     const html = renderToString(<Toast />)
     expect(html).not.toContain('top-14')
-    expect(html).toContain('bottom-[calc(env(safe-area-inset-bottom)+128px)]')
+    // 재기 전(서버 렌더링)에는 화면 아래 — 정해 둔 막대 높이(128px)를 쓰지 않는다
+    expect(html).not.toContain('128px')
+    expect(html).toContain('bottom-[calc(env(safe-area-inset-bottom)+16px)]')
     // 글자 상자는 눌리지 않는다 (아래 프리셋 버튼 등을 그대로 누를 수 있게) — 버튼만
     expect(html.match(/pointer-events-auto/g)).toHaveLength(1)
     expect(html).toMatch(/<button[^>]*class="pointer-events-auto[^"]*"[^>]*>되돌리기<\/button>/)
@@ -102,6 +104,43 @@ describe('import sheet wording', () => {
     expect(html).toContain('가변 프롬프트는 화면에만 넣고 프리셋에는 저장하지 않습니다')
     // 고친 고정을 바꾸는 것도 미리 알린다
     expect(html).toContain('저장하지 않은 내용을 바꿉니다')
+    useImporter.getState().close()
+  })
+
+  it('leaves 씬 프롬프트 off and says why; names the characters it would re-create before applying', () => {
+    useCharacters.setState({
+      ...migrateCharacters({
+        characters: [{ id: 1, name: '민지', folderId: null, base: 'girl', additional: '', detail: '', negative: '', variations: [] }]
+      }),
+      cursors: {}
+    })
+    const gone = { id: 3, name: '지운 캐릭터', folderId: null, base: 'boy', additional: '', detail: '', negative: '', variations: [] }
+    const plan = migrateCharacters({
+      characters: [gone],
+      slots: [{ id: 9, enabled: true, mode: 'fixed', charId: 3, candidates: [], chance: 50, wrap: true, center: null }]
+    })
+    useImporter.getState().open(
+      fromSnapshot(
+        {
+          base: '1girl',
+          additional: '',
+          detail: '',
+          negative: '',
+          params: { ...PARAMS },
+          chars: [{ name: '지운 캐릭터', prompt: 'boy', negative: '' }],
+          scene: { name: '해변', prompt: 'beach', negative: '', size: { width: 1216, height: 832 } },
+          cast: { plan: { slots: plan.slots, options: plan.options, characters: plan.characters } }
+        },
+        5,
+        { width: 1216, height: 832, model: PARAMS.model, sceneName: '해변' }
+      ),
+      '해변'
+    )
+    const html = renderToString(<ImportSheet />).replace(/<!-- -->/g, '')
+    expect(html).toMatch(/role="checkbox" aria-checked="false"[^>]*>(?:(?!role="checkbox").)*씬 프롬프트/)
+    expect(html).toContain('해상도  1216×832')
+    // 캐릭터는 슬롯이 없어 기본으로 체크된다 — 다시 만들 캐릭터를 미리 말한다
+    expect(html).toContain('그사이 지운 캐릭터 1명(지운 캐릭터)을 라이브러리에 다시 만듭니다 — 되돌려도 라이브러리에 남습니다.')
     useImporter.getState().close()
   })
 
