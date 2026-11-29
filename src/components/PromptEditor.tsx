@@ -278,9 +278,12 @@ export function PromptEditor(props: {
   const canWeigh = (dir: 1 | -1): boolean => !!sel && adjustEmphasis(props.value, sel.start, sel.end, dir) !== null
   // 단추를 눌러도 textarea의 포커스·고른 범위를 잃지 않게 한다
   const keepFocus = (e: React.SyntheticEvent): void => e.preventDefault()
-  const tool = 'flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-2 text-xs text-dim active:bg-raised disabled:opacity-40'
-  // 고른 글자가 있으면 강조·약화 자리를 내주려고 붙여넣기·비우기는 아이콘만 (좁은 캐릭터 변형 칸에서도 한 줄)
+  // 보이는 높이는 32px 그대로, 누르는 곳은 위아래 4px씩 넓혀 40px (::before)
+  const tool =
+    "relative flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-2 text-xs text-dim active:bg-raised disabled:opacity-40 before:absolute before:inset-x-0 before:-inset-y-1 before:content-['']"
+  // 고른 글자가 있으면 강조·약화 자리를 내주려고 붙여넣기·비우기는 아이콘만 (좁은 캐릭터 변형 칸에서도 한 줄) — 아이콘만일 때도 폭 40px
   const compact = !!emphasis
+  const iconTool = compact ? cx(tool, 'w-10 justify-center px-0') : tool
 
   const text = 'p-2.5 font-mono text-[13px] leading-relaxed whitespace-pre-wrap break-words'
   return (
@@ -376,7 +379,7 @@ export function PromptEditor(props: {
         ) : (
           pasteError && <span className="mr-auto pl-1.5 text-xs text-danger">클립보드를 읽지 못했습니다</span>
         )}
-        <button type="button" className={tool} aria-label={`${props.label} 붙여넣기`} onClick={() => void paste()}>
+        <button type="button" className={iconTool} aria-label={`${props.label} 붙여넣기`} onClick={() => void paste()}>
           <ClipboardPaste size={14} />
           {!compact && '붙여넣기'}
         </button>
@@ -396,7 +399,7 @@ export function PromptEditor(props: {
         ) : (
           <button
             type="button"
-            className={tool}
+            className={iconTool}
             aria-label={`${props.label} 비우기`}
             disabled={props.value === ''}
             onClick={clear}

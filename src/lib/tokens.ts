@@ -83,14 +83,15 @@ export async function countPromptTokens(model: string, texts: readonly string[],
 
 /**
  * 실제로 보낼 내용 기준의 합산 토큰 수 (countPromptTokens의 합계). 아직 계산 전이거나 실패하면 null.
+ * resolved: 이미 보낼 문장(조각 치환·주석 제거 끝)이라 그대로 센다
  */
-export function useTokenCount(model: string, texts: string[]): number | null {
+export function useTokenCount(model: string, texts: string[], resolved = false): number | null {
   const [count, setCount] = useState<number | null>(null)
   const key = texts.join('\u0000')
   useEffect(() => {
     let live = true
     const t = setTimeout(() => {
-      void countPromptTokens(model, key.split('\u0000')).then((r) => {
+      void countPromptTokens(model, key.split('\u0000'), resolved).then((r) => {
         if (live) setCount(r ? r.total : null)
       })
     }, 250)
@@ -98,6 +99,6 @@ export function useTokenCount(model: string, texts: string[]): number | null {
       live = false
       clearTimeout(t)
     }
-  }, [model, key])
+  }, [model, key, resolved])
   return count
 }

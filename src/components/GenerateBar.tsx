@@ -1,9 +1,9 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { cx } from '../lib/util'
-import { Lock, ListPlus, RotateCcw, SlidersHorizontal, Square, X } from 'lucide-react'
-import { useGeneration } from '../stores/generation'
+import { Lock, ListPlus, LoaderCircle, RotateCcw, SlidersHorizontal, Square, X } from 'lucide-react'
+import { useGeneration, type QueueBatch } from '../stores/generation'
 import { usePrompt } from '../stores/prompt'
-import { retryFailed, retryLabel, useRetry } from '../stores/retry'
+import { retryFailed, retryLabel, safeRetryCount, useRetry } from '../stores/retry'
 import { useSettings } from '../stores/settings'
 import { toast } from '../stores/toast'
 import { uid } from '../lib/util'
@@ -113,8 +113,9 @@ function SeedChip(): ReactNode {
               run: () => usePrompt.getState().set({ seed })
             })
           }}
-          className="flex h-7 w-8 shrink-0 items-center justify-center rounded-full active:bg-accent/20"
+          className="relative flex h-7 w-10 shrink-0 items-center justify-center rounded-full active:bg-accent/20 before:absolute before:inset-x-0 before:-inset-y-1.5 before:content-['']"
         >
+          {/* 보이는 칩은 그대로 두고 누르는 곳만 위아래로 넓힌다 (40×40) — 아래 장수 단추와는 칩 아래 틈만큼 떨어져 있다 */}
           <X size={14} />
         </button>
       </span>
@@ -126,32 +127,45 @@ function SeedChip(): ReactNode {
 function RetryRow(): ReactNode {
   const summary = useRetry((s) => s.summary)
   const running = useGeneration((s) => s.running)
+  // "생성"을 눌러 보내기 전 확인(토큰 수) 중에는 누르지 않게 — 그 생성이 시작되면 이 줄은 닫힌다
+  const preparing = useGeneration((s) => s.preparing)
   if (!summary || running) return null
   const label = retryLabel(summary)
+  const enqueue = (batches: QueueBatch[]): Promise<boolean> => useGeneration.getState().enqueueBatches(batches)
   const retry = (): void => {
-    if (
-      summary.interrupted &&
-      !window.confirm(
+    if (summary.interrupted) {
+      const all = window.confirm(
         `이 중 ${summary.interrupted}장은 생성 도중 연결이 끊겨 이미 Anlas가 빠졌을 수 있습니다. 그래도 함께 다시 생성할까요?`
       )
-    )
-      return
+      if (!all) {
+        // 끊기지 않은 장(실패가 확실해 과금되지 않은 장)만 다시 — 끊긴 장은 목록에서 뺀다
+        const safe = safeRetryCount(summary)
+        if (safe > 0 && window.confirm(`끊긴 ${summary.interrupted}장은 빼고 나머지 ${safe}장만 다시 생성할까요?`))
+          void retryFailed(uid, enqueue, { skipInterrupted: true })
+        return
+      }
+    }
     // 꺼내면서 비운다 — 두 번 눌러도 한 번만 돈다. 생성 쪽이 받지 않으면(토큰 없음·공간 경고 취소) 되돌려 놓아 다시 누를 수 있다
-    void retryFailed(uid, (batches) => useGeneration.getState().enqueueBatches(batches))
+    void retryFailed(uid, enqueue)
   }
   return (
     <div className="mt-1.5 flex items-center gap-1">
       <button
         type="button"
         onClick={retry}
-        className="flex h-9 min-w-0 flex-1 items-center justify-center gap-1.5 rounded-md bg-danger/15 text-xs font-medium text-danger active:bg-danger/25"
+        disabled={preparing}
+        className="relative flex h-9 min-w-0 flex-1 items-center justify-center gap-1.5 rounded-md bg-danger/15 text-xs font-medium text-danger active:bg-danger/25 disabled:opacity-40 before:absolute before:inset-x-0 before:-inset-y-0.5 before:content-['']"
       >
         <RotateCcw size={14} className="shrink-0" />
         <span className="truncate">{label}</span>
         {/* 무작위 시드로 보내지 못한 장은 새 시드로 보낸다 — 그때는 "같은 시드"라고 하지 않는다 */}
         <span className="shrink-0 text-[11px] font-normal opacity-80">· 같은 {summary.sameSeed ? '시드' : '설정'}</span>
       </button>
-      <IconButton label="다시 생성 닫기" onClick={() => useRetry.getState().reset()} className="h-9 w-9">
+      <IconButton
+        label="다시 생성 닫기"
+        onClick={() => useRetry.getState().reset()}
+        className="relative h-9 w-10 before:absolute before:inset-x-0 before:-inset-y-0.5 before:content-['']"
+      >
         <X size={16} />
       </IconButton>
     </div>
@@ -222,6 +236,18 @@ export function GenerateBar(props: {
             <ListPlus size={19} />
           </button>
           </>
+        ) : g.preparing ? (
+          // 누른 생성이 보내기 전 확인(토큰 수·저장 공간) 중 — 눌린 것을 바로 보여 주고, 다시 눌러도 두 번 들어가지 않는다
+          // (누를 것이 없는 단추. disabled는 흐리게 보여 "안 눌렸다"로 읽히므로 aria-disabled로)
+          <button
+            type="button"
+            aria-disabled="true"
+            aria-busy="true"
+            className="flex h-11 min-w-0 flex-1 cursor-default items-center justify-center gap-1.5 rounded-lg bg-accent text-sm font-semibold text-accent-fg"
+          >
+            <LoaderCircle size={16} className="shrink-0 animate-spin" />
+            확인 중…
+          </button>
         ) : scene ? (
           <button
             type="button"
