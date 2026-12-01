@@ -25,6 +25,7 @@ import { toast } from '../../stores/toast'
 import { ResolutionSelect, resolutionPrefs } from '../ResolutionSelect'
 import { Button, Row, Section, Select, SliderRow, Stepper, TextInput, Toggle } from '../ui'
 import { DraftArea, DraftInput, Field, NumberInput, patchLatest, Segmented, useKeptScroll } from './common'
+import { ModeSection } from './SortView'
 import {
   AxisEditSheet,
   CharacterEditSheet,
@@ -72,6 +73,7 @@ export function ProjectEditor(props: { project: Project; onMatrix: () => void })
   return (
     <div ref={scrollRef} className="scroll-thin min-h-0 flex-1 overflow-y-auto">
       <div className="mx-auto flex max-w-3xl flex-col gap-2 p-3">
+        <ModeSection project={p} />
         {!started && (
           <SetupChecklist
             characters={p.characters.length}

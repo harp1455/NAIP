@@ -344,6 +344,48 @@ export const DEFAULT_LIMITS: PlanLimits = {
   hardLimit: 20000
 }
 
+// ── 작업 방식 ────────────────────────────────────────────────────────────────
+
+/**
+ * generate: 축 조합마다 생성해서 고른다 (원래 방식, 기본값 — mode가 없는 예전 프로젝트도 이것).
+ * sort: 이미 뽑아 둔 그림을 넣어 직접 고르고 "캐릭터이름_상황.png"로 내보낸다 (project/sort.ts)
+ */
+export type ProjectMode = 'generate' | 'sort'
+
+export const PROJECT_MODE_LABEL: Record<ProjectMode, string> = {
+  generate: '생성해서 고르기',
+  sort: '뽑아 둔 그림 정리'
+}
+
+export type PickMark = 'unreviewed' | 'kept' | 'dropped'
+
+export const PICK_MARK_LABEL: Record<PickMark, string> = {
+  unreviewed: '미선별',
+  kept: '남김',
+  dropped: '뺌'
+}
+
+/** "뽑아 둔 그림 정리" 프로젝트에 넣은 그림 한 장 — 원본은 히스토리에 있고 여기에는 선별·이름만 */
+export interface PickedImage {
+  /** 히스토리 이미지 id (파일에서 넣은 그림도 히스토리에 한 장으로 들어간다) */
+  id: number
+  /** 넣은 시각 */
+  added: number
+  /** history: 히스토리에서 고름, file: 기기 파일에서 넣음 */
+  source: 'history' | 'file'
+  /** 파일에서 넣었으면 그 파일 이름과 내용 해시 (같은 파일을 두 번 넣지 않게) */
+  fileName?: string
+  hash?: string
+  width?: number
+  height?: number
+  mime?: string
+  mark: PickMark
+  character?: string
+  situation?: string
+  /** 마지막으로 내보낸 경로·시각·크기 */
+  exported?: { path: string; at: number; bytes?: number }
+}
+
 // ── 프로젝트 ──────────────────────────────────────────────────────────────────
 
 export interface Project {
@@ -384,6 +426,12 @@ export interface Project {
   exportCounters: Record<string, number>
   /** 조합 키 → 에셋 항목 (그림이 하나라도 있거나 상태가 있는 조합만) */
   items: Record<string, AssetItem>
+  /** 작업 방식 (없으면 generate) */
+  mode?: ProjectMode
+  /** sort 방식에서 넣은 그림 (넣은 순서) */
+  picks?: PickedImage[]
+  /** sort 방식에서 내보낼 폴더 이름 (비우면 프로젝트 이름) */
+  sortFolder?: string
 }
 
 /** 히스토리 이미지에 붙일 분류 표시 — 리드가 HistoryMeta에 `project` 같은 필드로 저장한다 */

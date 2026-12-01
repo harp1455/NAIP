@@ -1,0 +1,645 @@
+/**
+ * "뽑아 둔 그림 정리" 방식 화면 — 그림 넣기(히스토리·파일), 선별(남김/뺌 + 캐릭터 이름·상황), 내보내기("캐릭터이름_상황.png").
+ * 원본(히스토리·기기 파일)은 지우거나 바꾸지 않는다. 뺌은 표시만 한다.
+ */
+import { useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
+import { AlertTriangle, Check, ChevronLeft, ChevronRight, FileDown, FileImage, History, ImagePlus, Search, Trash2, X } from 'lucide-react'
+import * as db from '../../lib/db'
+import { pickImageFiles } from '../../lib/image'
+import { isNative } from '../../lib/native'
+import { cx } from '../../lib/util'
+import {
+  PICK_MARK_LABEL,
+  PROJECT_MODE_LABEL,
+  clashNotice,
+  missingName,
+  nameSuggestions,
+  pickCounts,
+  planSortExport,
+  projectMode,
+  projectPicks,
+  sortFolderName,
+  useProjects,
+  type PickedImage,
+  type PickMark,
+  type Project,
+  type ProjectMode
+} from '../../project'
+import { existingPaths, type ExportTarget } from '../../project/save'
+import { describeAdded, importPickFiles, PICK_FILE_ACCEPT, pickFromMeta } from '../../project/sort-import'
+import { runSortExport } from '../../project/sort-save'
+import { imageUrl } from '../../stores/history'
+import { useCharacters } from '../../stores/characters'
+import { toast } from '../../stores/toast'
+import { Button, Empty, IconButton, Section, Sheet, TextInput } from '../ui'
+import { Chip, DraftInput, Field, Segmented, Thumb, useKept, useKeptScroll, useMetas, type DraftHandle } from './common'
+import { startExportRun, SummaryCard, useExportRun } from './ExportView'
+
+const MODE_HINT: Record<ProjectMode, string> = {
+  generate: '캐릭터 × 표정 × 의상 같은 조합마다 그림을 생성해서 고르고, 정해 둔 이름 규칙으로 내보냅니다.',
+  sort: '이미 뽑아 둔 그림을 넣어 직접 고르고, 상황 이름을 붙여 "캐릭터이름_상황.png"로 새 폴더에 내보냅니다.'
+}
+
+export const MODE_OPTIONS: { value: ProjectMode; label: string }[] = [
+  { value: 'generate', label: PROJECT_MODE_LABEL.generate },
+  { value: 'sort', label: PROJECT_MODE_LABEL.sort }
+]
+
+/** 작업 방식 고르기 (새 프로젝트 · 설정) */
+export function ModePicker(props: { value: ProjectMode; onChange: (m: ProjectMode) => void; note?: string; titled?: boolean }): ReactNode {
+  return (
+    <div className="flex flex-col gap-1.5">
+      {props.titled && <span className="text-xs text-dim">작업 방식</span>}
+      <Segmented label="작업 방식" value={props.value} onChange={props.onChange} options={MODE_OPTIONS} />
+      <p className="text-xs text-dim">{MODE_HINT[props.value]}</p>
+      {props.note && <p className="text-[11px] text-dim">{props.note}</p>}
+    </div>
+  )
+}
+
+/** 설정 화면 맨 위의 작업 방식 */
+export function ModeSection(props: { project: Project }): ReactNode {
+  const p = props.project
+  return (
+    <Section title={`작업 방식: ${PROJECT_MODE_LABEL[projectMode(p)]}`} defaultOpen={projectMode(p) === 'sort'} persistKey="project-mode">
+      <div className="pb-2">
+        <ModePicker
+          value={projectMode(p)}
+          onChange={(m) => useProjects.getState().setMode(p.id, m)}
+          note="바꿔도 다른 방식에서 만든 그림·선별·설정은 지우지 않고 그대로 둡니다."
+        />
+      </div>
+    </Section>
+  )
+}
+
+// ── 설정 ─────────────────────────────────────────────────────────────────────
+
+export function SortSettings(props: { project: Project; onPicks: () => void }): ReactNode {
+  const p = props.project
+  const c = pickCounts(p)
+  return (
+    <div className="scroll-thin min-h-0 flex-1 overflow-y-auto">
+      <div className="mx-auto flex max-w-3xl flex-col gap-2 p-3">
+        <ModeSection project={p} />
+        <section className="rounded-xl border border-line bg-panel p-3 text-sm">
+          <h3 className="font-semibold">순서</h3>
+          <ol className="mt-1 list-decimal pl-5 text-xs text-dim">
+            <li>선별 화면에서 "히스토리에서"나 "파일에서"로 그림을 넣습니다 (원본은 그대로).</li>
+            <li>그림을 눌러 한 장씩 남김·뺌을 고르고 캐릭터 이름과 상황을 적습니다.</li>
+            <li>내보내기에서 폴더 이름을 정하고 "캐릭터이름_상황.png"로 내보냅니다.</li>
+          </ol>
+          <p className="mt-2 text-xs">
+            그림 {c.total}장 · 남김 {c.kept} · 뺌 {c.dropped} · 미선별 {c.unreviewed}
+            {c.missing ? <span className="text-danger"> · 이름 빠짐 {c.missing}</span> : null}
+          </p>
+          <Button variant="primary" className="mt-2 w-full" onClick={props.onPicks}>
+            선별 화면으로
+          </Button>
+        </section>
+      </div>
+    </div>
+  )
+}
+
+// ── 선별 ─────────────────────────────────────────────────────────────────────
+
+type Filter = 'all' | 'unreviewed' | 'kept' | 'missing' | 'dropped'
+
+function matches(x: PickedImage, f: Filter): boolean {
+  if (f === 'all') return true
+  if (f === 'missing') return missingName(x)
+  return x.mark === f
+}
+
+const MARK_STYLE: Record<PickMark, string> = {
+  unreviewed: 'bg-black/60 text-white',
+  kept: 'bg-ok text-white',
+  dropped: 'bg-danger text-white'
+}
+
+export function SortPicksView(props: { project: Project; onExport: () => void }): ReactNode {
+  const p = props.project
+  const picks = projectPicks(p)
+  const counts = pickCounts(p)
+  const [filter, setFilter] = useKept<Filter>(`project:${p.id}:sort-filter`, 'all')
+  const [historyOpen, setHistoryOpen] = useState(false)
+  const [busy, setBusy] = useState(false)
+  /** 한 장씩 보기 — 지금 목록(필터)에서의 그림 id */
+  const [open, setOpen] = useState<number | null>(null)
+  const scrollRef = useKeptScroll(`project:${p.id}:sort`)
+  const shown = picks.filter((x) => matches(x, filter))
+  const metas = useMetas(shown.map((x) => x.id))
+  // 한 장씩 보는 동안의 순서는 연 때의 목록으로 고정한다 (남김으로 바꿔 "미선별" 목록에서 빠져도 다음으로 넘어갈 수 있게)
+  const [order, setOrder] = useState<number[]>([])
+
+  const addFiles = async (): Promise<void> => {
+    const files = await pickImageFiles(true, PICK_FILE_ACCEPT)
+    if (!files.length) return
+    setBusy(true)
+    try {
+      const r = await importPickFiles(p.id, files)
+      toast(`파일: ${describeAdded(r)}${r.failed.length ? ` — ${r.failed[0]}` : ''}`, r.failed.length > 0 && r.added === 0)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const filters: { value: Filter; label: string; n: number }[] = [
+    { value: 'all', label: '전체', n: counts.total },
+    { value: 'unreviewed', label: '미선별', n: counts.unreviewed },
+    { value: 'kept', label: '남김', n: counts.kept },
+    { value: 'missing', label: '이름 빠짐', n: counts.missing },
+    { value: 'dropped', label: '뺌', n: counts.dropped }
+  ]
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col">
+      <div className="shrink-0 border-b border-line px-3 py-2">
+        <div className="mx-auto flex max-w-3xl flex-col gap-2">
+          <div className="flex gap-2">
+            <Button variant="default" className="flex-1 px-2" disabled={busy} onClick={() => setHistoryOpen(true)}>
+              <History size={16} />
+              히스토리에서
+            </Button>
+            <Button variant="default" className="flex-1 px-2" disabled={busy} onClick={() => void addFiles()}>
+              <FileImage size={16} />
+              {busy ? '넣는 중…' : '파일에서'}
+            </Button>
+          </div>
+          <div className="scroll-thin -mx-3 flex gap-1.5 overflow-x-auto px-3" role="group" aria-label="보기">
+            {filters.map((f) => (
+              <Chip key={f.value} on={filter === f.value} onClick={() => setFilter(f.value)} label={`${f.label} ${f.n}`} className={cx('h-10', f.value === 'missing' && f.n > 0 && filter !== f.value && 'border-danger/60 text-danger')}>
+                {f.label} {f.n}
+              </Chip>
+            ))}
+          </div>
+        </div>
+      </div>
+      <div ref={scrollRef} className="scroll-thin min-h-0 flex-1 overflow-y-auto">
+        <div className="mx-auto max-w-3xl p-3">
+          {picks.length === 0 ? (
+            <Empty>
+              <ImagePlus size={28} className="mx-auto mb-2 text-dim" />
+              이미 뽑아 둔 그림을 넣어 주세요. 히스토리 그림은 가리키기만 하고, 기기 파일은 히스토리에 한 장으로 들어갑니다. 원본은 지우지 않습니다.
+            </Empty>
+          ) : shown.length === 0 ? (
+            <Empty>이 보기에 맞는 그림이 없습니다</Empty>
+          ) : (
+            <ul className="grid grid-cols-3 gap-2 sm:grid-cols-4" aria-label="넣은 그림">
+              {shown.map((x) => {
+                const miss = missingName(x)
+                const label = x.character || x.situation ? `${x.character ?? '?'}_${x.situation ?? '?'}` : ''
+                return (
+                  <li key={x.id}>
+                    <button
+                      type="button"
+                      aria-label={`그림 ${label || x.fileName || x.id} (${PICK_MARK_LABEL[x.mark]}${miss ? ', 이름 빠짐' : ''})`}
+                      onClick={() => {
+                        setOrder(shown.map((y) => y.id))
+                        setOpen(x.id)
+                      }}
+                      className={cx('relative block w-full overflow-hidden rounded-lg border', miss ? 'border-danger' : 'border-line')}
+                    >
+                      <Thumb meta={metas.get(x.id)} className={cx('aspect-[2/3] w-full', x.mark === 'dropped' && 'opacity-40')} />
+                      <span className={cx('absolute left-1 top-1 rounded px-1.5 py-0.5 text-[10px] font-semibold', MARK_STYLE[x.mark])}>{PICK_MARK_LABEL[x.mark]}</span>
+                      {miss && (
+                        <span className="absolute right-1 top-1 rounded bg-danger px-1 py-0.5 text-[10px] font-semibold text-white">이름</span>
+                      )}
+                      <span className={cx('block truncate px-1 py-1 text-left text-[11px]', label ? 'text-fg' : 'text-dim')}>{label || '이름 없음'}</span>
+                    </button>
+                  </li>
+                )
+              })}
+            </ul>
+          )}
+        </div>
+      </div>
+      {picks.length > 0 && (
+        <div className="shrink-0 border-t border-line bg-panel px-3 py-2">
+          <div className="mx-auto flex max-w-3xl items-center gap-2">
+            <span className="min-w-0 flex-1 text-xs text-dim">
+              내보낼 수 있는 그림 {counts.ready}장{counts.missing ? <span className="text-danger"> · 이름 빠짐 {counts.missing}</span> : null}
+            </span>
+            <Button variant="primary" className="px-3" disabled={!counts.ready} onClick={props.onExport}>
+              <FileDown size={16} />
+              내보내기
+            </Button>
+          </div>
+        </div>
+      )}
+      {historyOpen && <HistoryPickSheet project={p} onClose={() => setHistoryOpen(false)} />}
+      {open !== null && <PickSheet project={p} order={order} id={open} onMove={setOpen} onClose={() => setOpen(null)} />}
+    </div>
+  )
+}
+
+/** 한 장씩 보기 — 남김/뺌, 캐릭터 이름, 상황, 이전/다음 */
+function PickSheet(props: { project: Project; order: number[]; id: number; onMove: (id: number) => void; onClose: () => void }): ReactNode {
+  const p = props.project
+  const picks = projectPicks(p)
+  const ids = props.order.filter((id) => picks.some((x) => x.id === id))
+  const pick = picks.find((x) => x.id === props.id)
+  const at = ids.indexOf(props.id)
+  const library = useCharacters((s) => s.characters)
+  const chips = useMemo(() => nameSuggestions(p, library.map((c) => c.name)), [p, library])
+  const meta = useMetas(pick ? [pick.id] : []).get(props.id)
+  const [src, setSrc] = useState<string | null>(null)
+  const charRef = useRef<DraftHandle | null>(null)
+  const sitRef = useRef<DraftHandle | null>(null)
+
+  useEffect(() => {
+    let live = true
+    setSrc(null)
+    if (pick) void imageUrl(pick.id, pick.mime ?? 'image/png').then((u) => live && setSrc(u)).catch(() => {})
+    return () => {
+      live = false
+    }
+  }, [pick?.id, pick?.mime])
+
+  if (!pick) {
+    return (
+      <Sheet title="그림" onClose={props.onClose}>
+        <Empty>프로젝트에서 빠진 그림입니다</Empty>
+      </Sheet>
+    )
+  }
+  const s = useProjects.getState()
+  const prev = at > 0 ? ids[at - 1] : null
+  const next = at >= 0 && at < ids.length - 1 ? ids[at + 1] : null
+  const setMark = (mark: PickMark): void => s.patchPick(p.id, pick.id, { mark: pick.mark === mark ? 'unreviewed' : mark })
+  const miss = missingName(pick)
+
+  return (
+    <Sheet
+      title={`${at + 1} / ${ids.length}`}
+      onClose={props.onClose}
+      actions={
+        <IconButton
+          label="프로젝트에서 빼기"
+          onClick={() => {
+            if (!window.confirm('이 그림을 프로젝트에서 뺄까요?\n원본(히스토리)은 지우지 않습니다.')) return
+            s.removePicks(p.id, [pick.id])
+            if (next !== null) props.onMove(next)
+            else if (prev !== null) props.onMove(prev)
+            else props.onClose()
+          }}
+        >
+          <Trash2 size={18} />
+        </IconButton>
+      }
+      footer={
+        <>
+          <Button variant="default" className="px-3" disabled={prev === null} onClick={() => prev !== null && props.onMove(prev)}>
+            <ChevronLeft size={16} />
+            이전
+          </Button>
+          <Button variant="primary" className="flex-1" onClick={() => (next !== null ? props.onMove(next) : props.onClose())}>
+            {next !== null ? '다음' : '마치기'}
+            {next !== null && <ChevronRight size={16} />}
+          </Button>
+        </>
+      }
+    >
+      <div className="flex flex-col gap-3">
+        <div className="flex justify-center rounded-lg bg-raised">
+          {src ? (
+            <img src={src} alt="" draggable={false} className={cx('h-[42vh] w-full object-contain', pick.mark === 'dropped' && 'opacity-40')} onError={() => setSrc(null)} />
+          ) : (
+            <Thumb meta={meta} className="h-[42vh] w-full object-contain" />
+          )}
+        </div>
+        {pick.fileName && <p className="truncate text-[11px] text-dim">파일: {pick.fileName}</p>}
+        <div className="grid grid-cols-2 gap-2" role="group" aria-label="선별">
+          <button
+            type="button"
+            aria-pressed={pick.mark === 'dropped'}
+            onClick={() => setMark('dropped')}
+            className={cx('flex h-11 items-center justify-center gap-1.5 rounded-lg border text-sm font-medium', pick.mark === 'dropped' ? 'border-danger bg-danger/15 text-danger' : 'border-line text-dim')}
+          >
+            <X size={16} />뺌
+          </button>
+          <button
+            type="button"
+            aria-pressed={pick.mark === 'kept'}
+            onClick={() => setMark('kept')}
+            className={cx('flex h-11 items-center justify-center gap-1.5 rounded-lg border text-sm font-medium', pick.mark === 'kept' ? 'border-ok bg-ok/15 text-ok' : 'border-line text-dim')}
+          >
+            <Check size={16} />남김
+          </button>
+        </div>
+        <NameField
+          key={`c${pick.id}`}
+          label="캐릭터 이름"
+          placeholder="예: 유나"
+          value={pick.character ?? ''}
+          chips={chips.characters}
+          handle={charRef}
+          onCommit={(character) => s.patchPick(p.id, pick.id, { character })}
+        />
+        <NameField
+          key={`s${pick.id}`}
+          label="상황"
+          placeholder="예: 웃음, 교실, 잠옷"
+          value={pick.situation ?? ''}
+          chips={chips.situations}
+          handle={sitRef}
+          onCommit={(situation) => s.patchPick(p.id, pick.id, { situation })}
+        />
+        {miss && (
+          <p className="flex gap-1.5 text-xs text-danger">
+            <AlertTriangle size={14} className="shrink-0" />
+            캐릭터 이름과 상황을 모두 적어야 내보냅니다
+          </p>
+        )}
+        {(pick.character || pick.situation) && (
+          <p className="break-all font-mono text-[11px] text-dim">→ {`${pick.character ?? '?'}_${pick.situation ?? '?'}`}.png</p>
+        )}
+      </div>
+    </Sheet>
+  )
+}
+
+function NameField(props: {
+  label: string
+  placeholder: string
+  value: string
+  chips: string[]
+  handle: RefObject<DraftHandle | null>
+  onCommit: (v: string) => void
+}): ReactNode {
+  const [all, setAll] = useState(false)
+  const list = all ? props.chips : props.chips.slice(0, 12)
+  return (
+    <Field label={props.label}>
+      <DraftInput label={props.label} value={props.value} placeholder={props.placeholder} onCommit={props.onCommit} handle={props.handle} />
+      {props.chips.length > 0 && (
+        <div className="mt-1.5 flex flex-wrap gap-1.5" role="group" aria-label={`${props.label} 고르기`}>
+          {list.map((c) => (
+            <Chip key={c} on={c === props.value} onClick={() => props.handle.current?.replace(c)} label={`${props.label} ${c}`} className="h-10">
+              {c}
+            </Chip>
+          ))}
+          {!all && props.chips.length > 12 && (
+            <Chip on={false} onClick={() => setAll(true)} className="h-10">
+              {props.chips.length - 12}개 더
+            </Chip>
+          )}
+        </div>
+      )}
+    </Field>
+  )
+}
+
+// ── 히스토리에서 고르기 ──────────────────────────────────────────────────────
+
+const PAGE = 60
+
+function HistoryPickSheet(props: { project: Project; onClose: () => void }): ReactNode {
+  const p = props.project
+  const inProject = useMemo(() => new Set(projectPicks(p).map((x) => x.id)), [p])
+  const [items, setItems] = useState<db.HistoryMeta[]>([])
+  const [more, setMore] = useState(false)
+  const [loading, setLoading] = useState(false)
+  const [query, setQuery] = useState('')
+  const [searched, setSearched] = useState<string | null>(null)
+  const [picked, setPicked] = useState<Set<number>>(new Set())
+  const searchIds = useRef<number[]>([])
+
+  const load = async (reset: boolean, q = searched): Promise<void> => {
+    setLoading(true)
+    try {
+      let list: db.HistoryMeta[]
+      if (q) {
+        if (reset) searchIds.current = await db.searchIds(q)
+        const from = reset ? 0 : items.length
+        list = await db.getMetas(searchIds.current.slice(from, from + PAGE))
+        setMore(from + PAGE < searchIds.current.length)
+      } else {
+        const last = reset ? undefined : items[items.length - 1]?.id
+        list = await db.listMeta(PAGE, last)
+        setMore(list.length === PAGE)
+      }
+      setItems((old) => (reset ? list : [...old, ...list]))
+    } finally {
+      setLoading(false)
+    }
+  }
+  useEffect(() => {
+    void load(true, null)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  const toggle = (id: number): void =>
+    setPicked((s) => {
+      const n = new Set(s)
+      if (n.has(id)) n.delete(id)
+      else n.add(id)
+      return n
+    })
+
+  const add = (): void => {
+    const chosen = items.filter((m) => picked.has(m.id))
+    const r = useProjects.getState().addPicks(p.id, chosen.map(pickFromMeta))
+    toast(`히스토리: ${describeAdded(r)}`)
+    props.onClose()
+  }
+
+  return (
+    <Sheet
+      title="히스토리에서 넣기"
+      onClose={props.onClose}
+      footer={
+        <>
+          {picked.size > 0 && (
+            <Button variant="ghost" onClick={() => setPicked(new Set())}>
+              선택 해제
+            </Button>
+          )}
+          <Button variant="primary" className="flex-1" disabled={!picked.size} onClick={add}>
+            {picked.size ? `${picked.size}장 넣기` : '그림을 고르세요'}
+          </Button>
+        </>
+      }
+    >
+      <div className="flex flex-col gap-2">
+        <form
+          className="flex gap-2"
+          onSubmit={(e) => {
+            e.preventDefault()
+            const q = query.trim() || null
+            setSearched(q)
+            void load(true, q)
+          }}
+        >
+          <TextInput label="프롬프트로 찾기" value={query} onChange={setQuery} placeholder="프롬프트로 찾기 (쉼표로 여러 개)" />
+          <button type="submit" aria-label="찾기" className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg bg-raised">
+            <Search size={18} />
+          </button>
+        </form>
+        <p className="text-[11px] text-dim">눌러서 고르세요. 이미 넣은 그림은 표시되고 다시 넣지 않습니다. 원본은 복사하지 않고 가리키기만 합니다.</p>
+        {items.length === 0 && !loading ? (
+          <Empty>{searched ? '찾는 그림이 없습니다' : '히스토리가 비어 있습니다'}</Empty>
+        ) : (
+          <ul className="grid grid-cols-3 gap-2 sm:grid-cols-4" aria-label="히스토리 그림">
+            {items.map((m) => {
+              const on = picked.has(m.id)
+              const have = inProject.has(m.id)
+              return (
+                <li key={m.id}>
+                  <button
+                    type="button"
+                    aria-pressed={on}
+                    aria-label={`히스토리 그림 ${m.id}${have ? ' (이미 넣음)' : ''}`}
+                    disabled={have}
+                    onClick={() => toggle(m.id)}
+                    className={cx('relative block w-full overflow-hidden rounded-lg border-2', on ? 'border-accent' : 'border-transparent')}
+                  >
+                    <Thumb meta={m} className={cx('aspect-[2/3] w-full', have && 'opacity-40')} />
+                    {on && (
+                      <span className="absolute right-1 top-1 flex h-6 w-6 items-center justify-center rounded-full bg-accent text-accent-fg">
+                        <Check size={14} />
+                      </span>
+                    )}
+                    {have && <span className="absolute inset-x-0 bottom-0 bg-black/60 py-0.5 text-center text-[10px] text-white">이미 넣음</span>}
+                  </button>
+                </li>
+              )
+            })}
+          </ul>
+        )}
+        {more && (
+          <Button variant="ghost" className="w-full" disabled={loading} onClick={() => void load(false)}>
+            {loading ? '읽는 중…' : '더 보기'}
+          </Button>
+        )}
+      </div>
+    </Sheet>
+  )
+}
+
+// ── 내보내기 ─────────────────────────────────────────────────────────────────
+
+export function SortExportView(props: { project: Project }): ReactNode {
+  const p = props.project
+  const [target, setTarget] = useKept<ExportTarget>(`project:${p.id}:sort-target`, isNative ? 'gallery' : 'zip')
+  const [existing, setExisting] = useState<string[]>([])
+  const [showAll, setShowAll] = useState(false)
+  const running = useExportRun((s) => s.running)
+  const summary = useExportRun((s) => s.summaries[p.id] ?? null)
+  const progress = running?.projectId === p.id ? running.progress : null
+  const folder = sortFolderName(p)
+  const plan = useMemo(() => planSortExport(p, { existing }), [p, existing])
+  const notice = clashNotice(plan)
+  const scrollRef = useKeptScroll(`project:${p.id}:sort-export`)
+
+  useEffect(() => {
+    let live = true
+    void existingPaths(target).then((list) => live && setExisting(list))
+    return () => {
+      live = false
+    }
+  }, [target, summary])
+
+  const run = (): void => {
+    if (notice && !window.confirm(`${notice}\n\n이대로 내보낼까요?`)) return
+    void startExportRun(p, plan.entries.length, (o) => runSortExport(p, { target, folder }, o))
+  }
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col">
+      <div ref={scrollRef} className="scroll-thin min-h-0 flex-1 overflow-y-auto">
+        <div className="mx-auto flex max-w-3xl flex-col gap-2 p-3">
+          {summary && <SummaryCard summary={summary} />}
+          <Section title="저장할 곳">
+            <div className="flex flex-col gap-2 pb-2">
+              <Field label="폴더 이름" hint="비우면 프로젝트 이름. 파일 이름에 쓸 수 없는 글자는 _로 바꿉니다">
+                <DraftInput label="폴더 이름" value={p.sortFolder ?? ''} placeholder={p.name} onCommit={(v) => useProjects.getState().patch(p.id, { sortFolder: v.trim() || undefined })} />
+              </Field>
+              <Segmented<ExportTarget>
+                label="저장할 곳"
+                value={target}
+                onChange={setTarget}
+                options={isNative ? [{ value: 'gallery', label: '갤러리 (사진/NAIP)' }, { value: 'zip', label: 'ZIP 파일 하나로' }] : [{ value: 'zip', label: 'ZIP 파일 (내려받기)' }]}
+              />
+              <p className="break-all text-[11px] text-dim">
+                {target === 'gallery' ? `사진/NAIP/${folder}/ 에 저장합니다.` : `${folder}.zip 안의 ${folder}/ 폴더에 담습니다.`} PNG는 원본 그대로(메타데이터 유지), JPG·WebP는 PNG로 바꿉니다.
+              </p>
+            </div>
+          </Section>
+          <Section title={`미리보기 ${plan.entries.length}장`}>
+            <div className="flex flex-col gap-1.5 pb-2">
+              {notice && (
+                <p className="flex gap-1.5 text-xs text-tag-meta">
+                  <AlertTriangle size={14} className="shrink-0" />
+                  {notice}
+                </p>
+              )}
+              {(plan.skipped.missing > 0 || plan.skipped.unreviewed > 0 || plan.skipped.dropped > 0) && (
+                <p className={cx('text-xs', plan.skipped.missing ? 'text-danger' : 'text-dim')}>
+                  빠지는 그림:{' '}
+                  {[
+                    plan.skipped.missing ? `이름 빠짐 ${plan.skipped.missing}` : '',
+                    plan.skipped.unreviewed ? `미선별 ${plan.skipped.unreviewed}` : '',
+                    plan.skipped.dropped ? `뺌 ${plan.skipped.dropped}` : ''
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')}
+                </p>
+              )}
+              {plan.entries.length === 0 ? (
+                <Empty>내보낼 그림이 없습니다. 선별에서 남김으로 고르고 캐릭터 이름·상황을 적어 주세요</Empty>
+              ) : (
+                <ul className="flex flex-col gap-1" aria-label="경로 미리보기">
+                  {(showAll ? plan.entries : plan.entries.slice(0, 30)).map((e) => (
+                    <li key={e.pick.id} className="rounded-md bg-field px-2.5 py-1.5">
+                      <div className="break-all font-mono text-[12px]">{e.path}</div>
+                      {(e.renamed || e.convert || e.own) && (
+                        <div className="flex gap-2 text-[11px]">
+                          {e.renamed && <span className="text-tag-meta">번호 붙임</span>}
+                          {e.own && <span className="text-accent">지난 파일 새로 씀</span>}
+                          {e.convert && <span className="text-dim">PNG로 바꿈</span>}
+                        </div>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              )}
+              {!showAll && plan.entries.length > 30 && (
+                <Button variant="ghost" className="w-full" onClick={() => setShowAll(true)}>
+                  {plan.entries.length - 30}개 더 보기
+                </Button>
+              )}
+            </div>
+          </Section>
+        </div>
+      </div>
+      <div className="shrink-0 border-t border-line bg-panel p-3">
+        {progress ? (
+          <div className="flex items-center gap-2">
+            <div className="min-w-0 flex-1">
+              <div className="truncate text-xs" aria-live="polite">
+                {progress.done}/{progress.total} · {progress.label}
+              </div>
+              <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-raised">
+                <div className="h-full bg-accent transition-[width]" style={{ width: `${progress.total ? (progress.done / progress.total) * 100 : 0}%` }} />
+              </div>
+            </div>
+            <Button variant="danger" onClick={() => running?.controller.abort()}>
+              취소
+            </Button>
+          </div>
+        ) : (
+          <Button variant="primary" className="w-full" disabled={!plan.entries.length || !!running} onClick={run}>
+            <FileDown size={16} />
+            {running
+              ? `"${running.projectName}" 내보내는 중 (${running.progress.done}/${running.progress.total})`
+              : plan.entries.length
+                ? `${plan.entries.length}장 내보내기`
+                : '내보낼 그림이 없습니다'}
+          </Button>
+        )}
+      </div>
+    </div>
+  )
+}

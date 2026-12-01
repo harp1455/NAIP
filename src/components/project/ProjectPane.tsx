@@ -6,7 +6,19 @@ import { useMemo, useState, type ReactNode } from 'react'
 import { AlertTriangle, ChevronLeft, ChevronRight, Copy, FolderKanban, Pencil, Plus, Square, Trash2 } from 'lucide-react'
 import { useBackClose } from '../../lib/back'
 import { cx } from '../../lib/util'
-import { deleteProjectQuestion, describeAction, expandMatrix, matrixTotals, projectGuide, useProjects, type Project } from '../../project'
+import {
+  PROJECT_MODE_LABEL,
+  deleteProjectQuestion,
+  describeAction,
+  expandMatrix,
+  matrixTotals,
+  pickCounts,
+  projectGuide,
+  projectMode,
+  useProjects,
+  type Project,
+  type ProjectMode
+} from '../../project'
 import { useGeneration } from '../../stores/generation'
 import { usePrompt } from '../../stores/prompt'
 import { useSettings } from '../../stores/settings'
@@ -16,6 +28,7 @@ import { GuideIntro } from './Guide'
 import { MatrixView } from './MatrixView'
 import { ProjectEditor } from './ProjectEditor'
 import { ExportView } from './ExportView'
+import { ModePicker, SortExportView, SortPicksView, SortSettings } from './SortView'
 
 /** 저장된 프로젝트 상태가 이보다 크면 경고 (localStorage는 기기마다 5MB 안팎) */
 export const PROJECTS_SIZE_WARN = 3 * 1024 * 1024
@@ -33,8 +46,18 @@ export function ProjectPane(): ReactNode {
   return project ? <ProjectView key={project.id} project={project} /> : <ProjectList />
 }
 
-function NameSheet(props: { title: string; initial: string; hint?: string; action: string; onSave: (name: string) => void; onClose: () => void }): ReactNode {
+function NameSheet(props: {
+  title: string
+  initial: string
+  hint?: string
+  action: string
+  /** 새 프로젝트면 작업 방식도 고른다 */
+  withMode?: boolean
+  onSave: (name: string, mode: ProjectMode) => void
+  onClose: () => void
+}): ReactNode {
   const [name, setName] = useState(props.initial)
+  const [mode, setMode] = useState<ProjectMode>('generate')
   return (
     <Sheet
       title={props.title}
@@ -45,7 +68,7 @@ function NameSheet(props: { title: string; initial: string; hint?: string; actio
           className="flex-1"
           disabled={!name.trim()}
           onClick={() => {
-            props.onSave(name.trim())
+            props.onSave(name.trim(), mode)
             props.onClose()
           }}
         >
@@ -53,23 +76,44 @@ function NameSheet(props: { title: string; initial: string; hint?: string; actio
         </Button>
       }
     >
-      <div className="flex flex-col gap-2">
+      <div className="flex flex-col gap-3">
         <TextInput label="프로젝트 이름" value={name} onChange={setName} placeholder="예: 봄 이벤트 표정 세트" />
-        {props.hint && <p className="text-xs text-dim">{props.hint}</p>}
+        {props.withMode && <ModePicker titled value={mode} onChange={setMode} />}
+        {props.hint && (!props.withMode || mode === 'generate') && <p className="text-xs text-dim">{props.hint}</p>}
       </div>
     </Sheet>
+  )
+}
+
+function SortCardBody(props: { project: Project }): ReactNode {
+  const c = pickCounts(props.project)
+  const next =
+    c.total === 0
+      ? '그림 넣기'
+      : c.unreviewed
+        ? `${c.unreviewed}장 고르기`
+        : c.missing
+          ? `이름 빠진 ${c.missing}장에 이름 적기`
+          : c.ready
+            ? `${c.ready}장 내보내기`
+            : '남길 그림 고르기'
+  return (
+    <>
+      <div className="mt-1 text-xs text-dim">
+        {PROJECT_MODE_LABEL.sort} · 그림 {c.total}장 · 남김 {c.kept} · 뺌 {c.dropped}
+      </div>
+      <ProgressBar className="mt-2" value={c.total ? (c.ready + c.dropped) / c.total : 0} label={`${props.project.name} 진행률`} />
+      <div className="mt-2 flex items-center gap-1 text-xs text-accent">
+        <span className="min-w-0 flex-1 truncate">다음: {next}</span>
+        <ChevronRight size={14} className="shrink-0" />
+      </div>
+    </>
   )
 }
 
 function ProjectCard(props: { project: Project; onRename: () => void }): ReactNode {
   const p = props.project
   const s = useProjects.getState()
-  const { totals, guide } = useMemo(() => {
-    const m = expandMatrix(p)
-    return { totals: m.tooMany ? null : matrixTotals(p, m), guide: projectGuide(p, m) }
-  }, [p])
-  const next = guide.actions[0]
-  const images = Object.values(p.items).reduce((n, i) => n + i.images.length, 0)
   return (
     <li className="rounded-xl border border-line bg-panel">
       <button type="button" onClick={() => s.setActive(p.id)} className="block w-full px-3 pb-2 pt-3 text-left" aria-label={`${p.name} 열기`}>
@@ -77,47 +121,70 @@ function ProjectCard(props: { project: Project; onRename: () => void }): ReactNo
           <span className="min-w-0 flex-1 truncate text-[15px] font-semibold">{p.name}</span>
           <span className="shrink-0 text-[11px] text-dim">{formatDate(p.updatedAt)}</span>
         </div>
-        {totals ? (
-          <>
-            <div className="mt-1 text-xs text-dim">
-              조합 {totals.combos}개 · 채택 {totals.adopted}/{totals.target} · 그림 {images}장
-            </div>
-            <ProgressBar className="mt-2" value={totals.progress} label={`${p.name} 진행률`} />
-          </>
-        ) : (
-          <div className="mt-1 text-xs text-danger">조합이 너무 많아 진행을 셀 수 없습니다</div>
-        )}
-        <div className={cx('mt-2 flex items-center gap-1 text-xs', next.kind === 'done' ? 'text-ok' : 'text-accent')}>
-          <span className="min-w-0 flex-1 truncate">
-            {next.kind === 'done' ? '' : '다음: '}
-            {describeAction(next)}
-          </span>
-          <ChevronRight size={14} className="shrink-0" />
-        </div>
+        {projectMode(p) === 'sort' ? <SortCardBody project={p} /> : <GenerateCardBody project={p} />}
       </button>
-      <div className="flex justify-end gap-0.5 border-t border-line px-1 py-0.5">
-        <IconButton label={`${p.name} 이름 바꾸기`} onClick={props.onRename}>
-          <Pencil size={16} />
-        </IconButton>
-        <IconButton label={`${p.name} 복제`} onClick={() => s.duplicate(p.id)}>
-          <Copy size={16} />
-        </IconButton>
-        <IconButton
-          label={`${p.name} 삭제`}
-          onClick={() => {
-            // 대기·생성 중인 장이 있으면 함께 취소할지 묻는다 — 그대로 두면 지운 프로젝트의 그림이 계속 생성(과금)된다
-            const busy = Object.values(p.items).reduce((n, i) => n + i.queued + i.generating, 0)
-            if (!window.confirm(deleteProjectQuestion(p.name, busy, useSettings.getState().historyLimit))) return
-            if (busy && window.confirm(`대기·생성 중인 ${busy}장도 취소할까요?\n취소하지 않으면 계속 생성(과금)되어 히스토리에만 남습니다.`)) {
-              useGeneration.getState().cancelProject(p.id)
-            }
-            s.remove(p.id)
-          }}
-        >
-          <Trash2 size={16} className="text-danger" />
-        </IconButton>
-      </div>
+      <ProjectCardActions project={p} onRename={props.onRename} />
     </li>
+  )
+}
+
+function GenerateCardBody(props: { project: Project }): ReactNode {
+  const p = props.project
+  const { totals, guide } = useMemo(() => {
+    const m = expandMatrix(p)
+    return { totals: m.tooMany ? null : matrixTotals(p, m), guide: projectGuide(p, m) }
+  }, [p])
+  const next = guide.actions[0]
+  const images = Object.values(p.items).reduce((n, i) => n + i.images.length, 0)
+  return (
+    <>
+      {totals ? (
+        <>
+          <div className="mt-1 text-xs text-dim">
+            조합 {totals.combos}개 · 채택 {totals.adopted}/{totals.target} · 그림 {images}장
+          </div>
+          <ProgressBar className="mt-2" value={totals.progress} label={`${p.name} 진행률`} />
+        </>
+      ) : (
+        <div className="mt-1 text-xs text-danger">조합이 너무 많아 진행을 셀 수 없습니다</div>
+      )}
+      <div className={cx('mt-2 flex items-center gap-1 text-xs', next.kind === 'done' ? 'text-ok' : 'text-accent')}>
+        <span className="min-w-0 flex-1 truncate">
+          {next.kind === 'done' ? '' : '다음: '}
+          {describeAction(next)}
+        </span>
+        <ChevronRight size={14} className="shrink-0" />
+      </div>
+    </>
+  )
+}
+
+function ProjectCardActions(props: { project: Project; onRename: () => void }): ReactNode {
+  const p = props.project
+  const s = useProjects.getState()
+  return (
+    <div className="flex justify-end gap-0.5 border-t border-line px-1 py-0.5">
+      <IconButton label={`${p.name} 이름 바꾸기`} onClick={props.onRename}>
+        <Pencil size={16} />
+      </IconButton>
+      <IconButton label={`${p.name} 복제`} onClick={() => s.duplicate(p.id)}>
+        <Copy size={16} />
+      </IconButton>
+      <IconButton
+        label={`${p.name} 삭제`}
+        onClick={() => {
+          // 대기·생성 중인 장이 있으면 함께 취소할지 묻는다 — 그대로 두면 지운 프로젝트의 그림이 계속 생성(과금)된다
+          const busy = Object.values(p.items).reduce((n, i) => n + i.queued + i.generating, 0)
+          if (!window.confirm(deleteProjectQuestion(p.name, busy, useSettings.getState().historyLimit))) return
+          if (busy && window.confirm(`대기·생성 중인 ${busy}장도 취소할까요?\n취소하지 않으면 계속 생성(과금)되어 히스토리에만 남습니다.`)) {
+            useGeneration.getState().cancelProject(p.id)
+          }
+          s.remove(p.id)
+        }}
+      >
+        <Trash2 size={16} className="text-danger" />
+      </IconButton>
+    </div>
   )
 }
 
@@ -147,7 +214,7 @@ function ProjectList(): ReactNode {
         {projects.length === 0 ? (
           <Empty>
             <FolderKanban size={28} className="mx-auto mb-2 text-dim" />
-            캐릭터 × 표정 × 의상처럼 조합마다 그림을 만들어 고르고, 정해 둔 이름으로 내보내는 작업 단위입니다.
+            캐릭터 × 표정 × 의상처럼 조합마다 그림을 만들어 고르고, 정해 둔 이름으로 내보내는 작업 단위입니다. 이미 뽑아 둔 그림을 골라 이름을 붙여 내보낼 수도 있습니다.
             <GuideIntro />
             <Button variant="primary" className="mx-auto mt-4" onClick={() => setCreating(true)}>
               <Plus size={16} />새 프로젝트 만들기
@@ -168,8 +235,9 @@ function ProjectList(): ReactNode {
           title="새 프로젝트"
           initial=""
           action="만들기"
+          withMode
           hint="지금 프롬프트 화면의 모델·해상도·샘플링 설정으로 시작합니다 (나중에 바꿀 수 있습니다). 만든 뒤 캐릭터와 축(표정·의상 …)을 넣습니다."
-          onSave={(name) => useProjects.getState().create(name, { ...usePrompt.getState().params })}
+          onSave={(name, mode) => useProjects.getState().create(name, { ...usePrompt.getState().params }, mode)}
           onClose={() => setCreating(false)}
         />
       )}
@@ -186,12 +254,19 @@ function ProjectList(): ReactNode {
   )
 }
 
-type View = 'matrix' | 'edit' | 'export'
+type View = 'matrix' | 'edit' | 'export' | 'sort'
 
 /** 화면 순서 = 작업 순서 (설정 → 행렬에서 생성·선별 → 내보내기) */
 const VIEWS: { value: View; label: string }[] = [
   { value: 'edit', label: '설정' },
   { value: 'matrix', label: '행렬' },
+  { value: 'export', label: '내보내기' }
+]
+
+/** 뽑아 둔 그림 정리 — 설정 → 선별 → 내보내기 */
+const SORT_VIEWS: { value: View; label: string }[] = [
+  { value: 'edit', label: '설정' },
+  { value: 'sort', label: '선별' },
   { value: 'export', label: '내보내기' }
 ]
 
@@ -239,7 +314,10 @@ export function RunStrip(): ReactNode {
 function ProjectView(props: { project: Project }): ReactNode {
   const p = props.project
   // 보던 화면은 다른 탭에 다녀와도 그대로 (프로젝트마다)
-  const [view, setView] = useKept<View>(`project:${p.id}:view`, () => (p.characters.length || p.axes.length ? 'matrix' : 'edit'))
+  const sortMode = projectMode(p) === 'sort'
+  const [kept, setView] = useKept<View>(`project:${p.id}:view`, () => (sortMode ? 'sort' : p.characters.length || p.axes.length ? 'matrix' : 'edit'))
+  // 작업 방식을 바꾼 뒤에도 그 방식에 있는 화면으로
+  const view: View = sortMode ? (kept === 'matrix' ? 'sort' : kept) : kept === 'sort' ? 'matrix' : kept
   const close = (): void => useProjects.getState().setActive(null)
   useBackClose(close)
   return (
@@ -255,14 +333,24 @@ function ProjectView(props: { project: Project }): ReactNode {
           label="프로젝트 화면"
           value={view}
           onChange={setView}
-          options={VIEWS}
+          options={sortMode ? SORT_VIEWS : VIEWS}
           className="mx-auto max-w-3xl"
         />
       </div>
       <div className={cx('flex min-h-0 flex-1 flex-col')}>
-        {view === 'matrix' && <MatrixView project={p} onEdit={() => setView('edit')} onExport={() => setView('export')} />}
-        {view === 'edit' && <ProjectEditor project={p} onMatrix={() => setView('matrix')} />}
-        {view === 'export' && <ExportView project={p} />}
+        {sortMode ? (
+          <>
+            {view === 'sort' && <SortPicksView project={p} onExport={() => setView('export')} />}
+            {view === 'edit' && <SortSettings project={p} onPicks={() => setView('sort')} />}
+            {view === 'export' && <SortExportView project={p} />}
+          </>
+        ) : (
+          <>
+            {view === 'matrix' && <MatrixView project={p} onEdit={() => setView('edit')} onExport={() => setView('export')} />}
+            {view === 'edit' && <ProjectEditor project={p} onMatrix={() => setView('matrix')} />}
+            {view === 'export' && <ExportView project={p} />}
+          </>
+        )}
       </div>
       <RunStrip />
     </div>

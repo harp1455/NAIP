@@ -22,6 +22,7 @@ import {
 } from './axis-templates'
 import * as cur from './curation'
 import * as model from './model'
+import * as sort from './sort'
 import type {
   AssetItem,
   AxisKind,
@@ -31,6 +32,7 @@ import type {
   Project,
   ProjectCharacter,
   PlatformPreset,
+  ProjectMode,
   ProjectParams
 } from './types'
 
@@ -41,7 +43,7 @@ interface ProjectsState {
   activeId: string | null
   presets: PlatformPreset[]
 
-  create: (name: string, params?: Partial<ProjectParams>) => string
+  create: (name: string, params?: Partial<ProjectParams>, mode?: ProjectMode) => string
   patch: (id: string, p: ProjectPatch) => void
   remove: (id: string) => void
   duplicate: (id: string) => string | null
@@ -110,6 +112,15 @@ interface ProjectsState {
   ) => void
   /** 히스토리에서 지운 그림을 모든 프로젝트에서 뺀다 */
   forgetImages: (historyIds: number[]) => void
+
+  // ── 뽑아 둔 그림 정리 (mode: 'sort')
+  setMode: (projectId: string, mode: ProjectMode) => void
+  /** 그림 넣기 — 넣은 장수와 이미 있어 건너뛴 장수 */
+  addPicks: (projectId: string, list: readonly sort.NewPick[]) => { added: number; duplicates: number }
+  patchPick: (projectId: string, imageId: number, patch: sort.PickPatch) => void
+  /** 프로젝트에서만 뺀다 (원본은 그대로) */
+  removePicks: (projectId: string, imageIds: readonly number[]) => void
+  markPicksExported: (projectId: string, done: readonly { id: number; path: string; bytes?: number }[]) => void
 
   // ── 변환 프리셋 (사용자 정의만)
   savePreset: (p: Omit<PlatformPreset, 'id'> & { id?: string }) => string
@@ -203,8 +214,8 @@ export const useProjects = create<ProjectsState>()(
         activeId: null,
         presets: [],
 
-        create: (name, params) => {
-          const p = model.createProject(name, params)
+        create: (name, params, mode) => {
+          const p = model.createProject(name, params, Date.now(), mode)
           set((s) => ({ projects: [...s.projects, p], activeId: p.id }))
           return p.id
         },
@@ -408,16 +419,36 @@ export const useProjects = create<ProjectsState>()(
           set((s) => ({
             projects: s.projects.map((p) => {
               let changed = false
+              let picks = p.picks
+              if (picks?.some((x) => ids.has(x.id))) {
+                picks = picks.filter((x) => !ids.has(x.id))
+                changed = true
+              }
               const items = { ...p.items }
               for (const [k, it] of Object.entries(p.items)) {
                 if (!it.images.some((img) => ids.has(img.id))) continue
                 items[k] = cur.removeImages(it, historyIds)
                 changed = true
               }
-              return changed ? { ...p, items, updatedAt: Date.now() } : p
+              return changed ? { ...p, items, ...(picks ? { picks } : {}), updatedAt: Date.now() } : p
             })
           }))
         },
+
+        setMode: (projectId, mode) =>
+          update(projectId, (p) => (sort.projectMode(p) === mode ? p : { ...p, mode, ...(mode === 'sort' && !p.picks ? { picks: [] } : {}) })),
+        addPicks: (projectId, list) => {
+          let out = { added: 0, duplicates: list.length }
+          update(projectId, (p) => {
+            const r = sort.addPicks(p, list)
+            out = { added: r.added, duplicates: r.duplicates }
+            return r.project
+          })
+          return out
+        },
+        patchPick: (projectId, imageId, patch) => update(projectId, (p) => sort.patchPick(p, imageId, patch)),
+        removePicks: (projectId, imageIds) => update(projectId, (p) => sort.removePicks(p, imageIds)),
+        markPicksExported: (projectId, done) => update(projectId, (p) => sort.markPicksExported(p, done)),
 
         savePreset: (preset) => {
           const id = preset.id ?? model.newId()
@@ -476,6 +507,8 @@ export function projectKeptImageIds(s: Pick<ProjectsState, 'projects'> = useProj
       if (it.representative !== undefined) ids.add(it.representative)
       for (const img of it.images) if (img.mark !== 'rejected' || img.exported) ids.add(img.id)
     }
+    // 뽑아 둔 그림 정리: 뺌이 아닌 것과 내보낸 것
+    for (const x of Array.isArray(p.picks) ? p.picks : []) if (x && typeof x.id === 'number' && (x.mark !== 'dropped' || x.exported)) ids.add(x.id)
   }
   return ids
 }
@@ -483,6 +516,9 @@ export function projectKeptImageIds(s: Pick<ProjectsState, 'projects'> = useProj
 /** 히스토리를 모두 지웠을 때 — 모든 프로젝트에서 그림을 뺀다 (선별·코드 기록은 칸에 남는다) */
 export function forgetAllProjectImages(): void {
   const s = useProjects.getState()
-  const ids = s.projects.flatMap((p) => Object.values(p.items).flatMap((i) => i.images.map((img) => img.id)))
+  const ids = s.projects.flatMap((p) => [
+    ...Object.values(p.items).flatMap((i) => i.images.map((img) => img.id)),
+    ...(p.picks ?? []).map((x) => x.id)
+  ])
   if (ids.length) s.forgetImages(ids)
 }

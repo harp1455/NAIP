@@ -20,7 +20,9 @@ import {
   type AxisKind,
   type AxisValue,
   type Project,
+  type PickedImage,
   type ProjectCharacter,
+  type ProjectMode,
   type ProjectParams
 } from './types'
 
@@ -50,8 +52,9 @@ export const DEFAULT_PROJECT_PARAMS: ProjectParams = {
   ucPreset: 0
 }
 
-export function createProject(name: string, params: Partial<ProjectParams> = {}, now = Date.now()): Project {
+export function createProject(name: string, params: Partial<ProjectParams> = {}, now = Date.now(), mode: ProjectMode = 'generate'): Project {
   return {
+    ...(mode === 'sort' ? { mode, picks: [] } : {}),
     id: newId(),
     name: name.trim() || '새 프로젝트',
     createdAt: now,
@@ -116,8 +119,43 @@ export function normalizeProject(p: Partial<Project> & Pick<Project, 'id' | 'nam
     manifest: { ...base.manifest, ...p.manifest },
     codes: { ...base.codes, ...p.codes },
     exportCounters: { ...(p.exportCounters ?? {}) },
-    items: itemRecords(p.items)
+    items: itemRecords(p.items),
+    ...(p.mode === 'sort' || p.mode === 'generate' ? { mode: p.mode } : {}),
+    ...(p.picks !== undefined ? { picks: pickRecords(p.picks) } : {})
   } as Project
+}
+
+/** 넣은 그림 목록에서 모양이 맞는 것만 (손상·조작된 백업의 항목은 빼고, 같은 id는 처음 것만) */
+function pickRecords(v: unknown): PickedImage[] {
+  if (!Array.isArray(v)) return []
+  const seen = new Set<number>()
+  const out: PickedImage[] = []
+  for (const x of v) {
+    if (!isRecord(x) || typeof x.id !== 'number' || seen.has(x.id)) continue
+    seen.add(x.id)
+    const mark = x.mark === 'kept' || x.mark === 'dropped' ? x.mark : 'unreviewed'
+    const str = (k: string): string | undefined => (typeof x[k] === 'string' && (x[k] as string).trim() ? (x[k] as string) : undefined)
+    const num = (k: string): number | undefined => (typeof x[k] === 'number' && Number.isFinite(x[k]) ? (x[k] as number) : undefined)
+    const exp = isRecord(x.exported) && typeof x.exported.path === 'string' ? x.exported : null
+    const pick: PickedImage = { id: x.id, added: num('added') ?? 0, source: x.source === 'file' ? 'file' : 'history', mark }
+    for (const k of ['fileName', 'hash', 'mime', 'character', 'situation'] as const) {
+      const v = str(k)
+      if (v !== undefined) pick[k] = v
+    }
+    for (const k of ['width', 'height'] as const) {
+      const v = num(k)
+      if (v !== undefined) pick[k] = v
+    }
+    if (exp) {
+      pick.exported = {
+        path: exp.path as string,
+        at: typeof exp.at === 'number' ? exp.at : 0,
+        ...(typeof exp.bytes === 'number' ? { bytes: exp.bytes } : {})
+      }
+    }
+    out.push(pick)
+  }
+  return out
 }
 
 /** 앱을 다시 열면 대기열은 비어 있으니 대기·생성 중 장수를 0으로 */
@@ -136,7 +174,7 @@ export function resetRuntime(p: Project): Project {
 /** 복제 — 설정만 (그림·선별·내보내기 기록은 빼고) */
 export function duplicateProject(p: Project, now = Date.now()): Project {
   return {
-    ...(JSON.parse(JSON.stringify({ ...p, items: {} })) as Project),
+    ...(JSON.parse(JSON.stringify({ ...p, items: {}, ...(p.picks ? { picks: [] } : {}) })) as Project),
     id: newId(),
     name: `${p.name} 복사`,
     createdAt: now,
