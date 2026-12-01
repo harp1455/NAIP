@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import { ArrowDown, ArrowUp, ClipboardPaste, Eraser, Undo2, X } from 'lucide-react'
+import { ArrowDown, ArrowUp, ClipboardPaste, Eraser, Eye, EyeOff, Undo2, X } from 'lucide-react'
 import { readClipboard } from '../lib/native'
 import { adjustEmphasis, detectEmphasis, formatWeight } from '../nai/emphasis'
 import { highlightRanges } from '../nai/weights'
+import { disabledSpans, enableAll, toggleDisabled } from '../nai/disabled'
 import { formatCount, searchTags, type TagCategory, type TagHit, type TagSourceSetting } from '../lib/tags'
 import { cx } from '../lib/util'
 import { useSettings } from '../stores/settings'
@@ -155,6 +156,7 @@ export function PromptEditor(props: {
 }): ReactNode {
   const area = useRef<HTMLTextAreaElement>(null)
   const backdrop = useRef<HTMLDivElement>(null)
+  const overlay = useRef<HTMLDivElement>(null)
   const pendingCaret = useRef<number | null>(null)
   /** 강조·약화 뒤에 다시 고를 범위 (값이 바뀐 뒤에 고른다) */
   const pendingSel = useRef<{ start: number; end: number } | null>(null)
@@ -169,12 +171,18 @@ export function PromptEditor(props: {
   const [focused, setFocused] = useState(false)
   const [token, setToken] = useState<Token | null>(null)
   const [hits, setHits] = useState<TagHit[] | null>(null)
+  /** 지금 커서·고른 범위 (끄기·켜기 단추가 무엇을 할지 보이려고) */
+  const [caret, setCaret] = useState<{ start: number; end: number } | null>(null)
 
   const ranges = useMemo(() => highlightRanges(props.value), [props.value])
+  const offCount = useMemo(() => disabledSpans(props.value).length, [props.value])
 
   const syncToken = (): void => {
     const el = area.current
     if (el) lastCaret.current = el.selectionEnd
+    setCaret((prev) =>
+      !el ? null : prev?.start === el.selectionStart && prev.end === el.selectionEnd ? prev : { start: el.selectionStart, end: el.selectionEnd }
+    )
     const picked = !!el && el.selectionStart !== el.selectionEnd
     setSel((prev) =>
       !picked || !el
@@ -273,6 +281,18 @@ export function PromptEditor(props: {
     setCleared(null)
     props.onChange(r.text)
   }
+  /** 고른 글자(없으면 커서 아래 태그)를 끄거나, 꺼 둔 곳에 닿아 있으면 다시 켠다 — `/* … *\/` 표시 */
+  const toggle = (): void => {
+    const el = area.current
+    if (!el) return
+    const r = toggleDisabled(props.value, el.selectionStart, el.selectionEnd)
+    if (!r) return
+    // 켠 뒤에는 커서만, 끈 뒤에는 감싼 범위 안에 커서를 둔다 — 한 번 더 누르면 되돌아간다
+    pendingSel.current = r.disabled ? { start: r.end - 2, end: r.end - 2 } : { start: r.end, end: r.end }
+    setCleared(null)
+    props.onChange(r.text)
+  }
+  const toggleKind = focused && caret ? toggleDisabled(props.value, caret.start, caret.end) : null
   const emphasis = focused && sel ? detectEmphasis(props.value, sel.start, sel.end) : null
   // 더 올리거나 내릴 수 없으면(×5·×0.1) 그 단추는 끈다
   const canWeigh = (dir: 1 | -1): boolean => !!sel && adjustEmphasis(props.value, sel.start, sel.end, dir) !== null
@@ -284,7 +304,10 @@ export function PromptEditor(props: {
     "relative flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-2 text-xs text-dim active:bg-raised disabled:opacity-40 before:absolute before:inset-x-0 before:-inset-y-1 before:content-['']"
   // 고른 글자가 있으면 강조·약화 자리를 내주려고 붙여넣기·비우기는 아이콘만 (좁은 캐릭터 변형 칸에서도 한 줄) — 아이콘만일 때도 폭 40px
   const compact = !!emphasis
-  const iconTool = compact ? cx(tool, 'w-10 justify-center px-0') : tool
+  // 꺼 둔 것이 있는 칸을 고치는 동안에는 "꺼짐 N · 모두 켜기"와 끄기·켜기 자리를 내주려고 붙여넣기·비우기를 아이콘만으로
+  const pasteCompact = compact || (focused && offCount > 0)
+  const iconWide = cx(tool, 'w-10 justify-center px-0')
+  const iconTool = pasteCompact ? iconWide : tool
 
   // 입력 칸 아래 여백은 6px로 줄인다 — 툴바 위아래 여백 8px를 더해도 편집기 높이는 4px만 는다 (뒤 글자 칠하기 층도 같은 여백)
   const text = 'px-2.5 pt-2.5 pb-1.5 font-mono text-[13px] leading-relaxed whitespace-pre-wrap break-words'
@@ -327,6 +350,7 @@ export function PromptEditor(props: {
           setSel(null)
           props.onChange(e.target.value)
           setToken(currentToken(e.target.value, e.target.selectionStart))
+          setCaret({ start: e.target.selectionStart, end: e.target.selectionEnd })
         }}
         onSelect={syncToken}
         onFocus={() => {
@@ -336,12 +360,42 @@ export function PromptEditor(props: {
         onBlur={() => setFocused(false)}
         onScroll={(e) => {
           if (backdrop.current) backdrop.current.scrollTop = e.currentTarget.scrollTop
+          if (overlay.current) overlay.current.scrollTop = e.currentTarget.scrollTop
         }}
         className={cx(
           'no-scrollbar relative block w-full resize-y bg-transparent text-fg outline-none placeholder:text-dim/60',
           text
         )}
       />
+      {offCount > 0 && (
+        // 꺼 둔 글자는 입력 칸 위에 칸 바탕색을 반쯤 덮어 흐리게 + 취소선 (보내지 않는 글자)
+        <div
+          ref={overlay}
+          aria-hidden="true"
+          data-off-overlay=""
+          className={cx('pointer-events-none absolute inset-0 overflow-hidden text-transparent', text)}
+        >
+          {ranges.map((r) => (
+            <span
+              key={r.start}
+              data-off={r.kind === 'off' ? '' : undefined}
+              style={
+                r.kind === 'off'
+                  ? {
+                      backgroundColor: 'color-mix(in srgb, var(--color-field) 55%, transparent)',
+                      textDecoration: 'line-through',
+                      textDecorationColor: 'var(--color-dim)',
+                      textDecorationThickness: '1.5px'
+                    }
+                  : undefined
+              }
+            >
+              {props.value.slice(r.start, r.end)}
+            </span>
+          ))}
+          {'\n'}
+        </div>
+      )}
       </div>
       <div className="relative flex items-center justify-end gap-0.5 border-t border-line/60 px-1 py-1">
         {emphasis?.kind === 'mixed' ? (
@@ -379,12 +433,46 @@ export function PromptEditor(props: {
               </span>
             )}
           </div>
+        ) : pasteError ? (
+          <span className="mr-auto pl-1.5 text-xs text-danger">클립보드를 읽지 못했습니다</span>
         ) : (
-          pasteError && <span className="mr-auto pl-1.5 text-xs text-danger">클립보드를 읽지 못했습니다</span>
+          offCount > 0 && (
+            <div className="mr-auto flex min-w-0 items-center gap-0.5" onPointerDown={keepFocus} onMouseDown={keepFocus}>
+              <span className="shrink-0 pl-1.5 text-[11px] text-dim" title="꺼 둔 부분(/* … */)은 보내지 않습니다">
+                꺼짐 {offCount}
+              </span>
+              <button
+                type="button"
+                className={cx(tool, 'text-accent')}
+                aria-label={`${props.label} 모두 켜기`}
+                onClick={() => {
+                  setCleared(null)
+                  props.onChange(enableAll(props.value))
+                }}
+              >
+                모두 켜기
+              </button>
+            </div>
+          )
+        )}
+        {focused && (
+          <button
+            type="button"
+            className={cx(compact ? iconWide : tool, toggleKind && !toggleKind.disabled && 'text-accent')}
+            aria-label={`${props.label} ${toggleKind && !toggleKind.disabled ? '켜기' : '끄기'}`}
+            title="고른 글자(없으면 커서가 있는 태그)를 보내지 않게 끄거나 다시 켭니다"
+            disabled={!toggleKind}
+            onPointerDown={keepFocus}
+            onMouseDown={keepFocus}
+            onClick={toggle}
+          >
+            {toggleKind && !toggleKind.disabled ? <Eye size={14} /> : <EyeOff size={14} />}
+            {!compact && (toggleKind && !toggleKind.disabled ? '켜기' : '끄기')}
+          </button>
         )}
         <button type="button" className={iconTool} aria-label={`${props.label} 붙여넣기`} onClick={() => void paste()}>
           <ClipboardPaste size={14} />
-          {!compact && '붙여넣기'}
+          {!pasteCompact && '붙여넣기'}
         </button>
         {cleared !== null && props.value === '' ? (
           <button
@@ -408,7 +496,7 @@ export function PromptEditor(props: {
             onClick={clear}
           >
             <Eraser size={14} />
-            {!compact && '비우기'}
+            {!pasteCompact && '비우기'}
           </button>
         )}
       </div>

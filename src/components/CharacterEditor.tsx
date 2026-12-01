@@ -12,6 +12,7 @@ import {
   type VariationItem,
   type VariationKind
 } from '../nai/cast'
+import { dropDisabledLines } from '../nai/disabled'
 import {
   EMPTY_TEXT,
   groupSequenceNext,
@@ -193,7 +194,7 @@ const PROMPT_PREFIXES = new Set(['artist', 'text', 'character', 'copyright', 'ge
 
 /** "이름: 프롬프트" 또는 프롬프트만 — 한 줄에 항목 하나 */
 export function parseItemLines(text: string): VariationItem[] {
-  return text
+  return dropDisabledLines(text)
     .split('\n')
     .map((l) => l.trim())
     .filter((l) => l && !l.startsWith('#'))

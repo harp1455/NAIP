@@ -1,3 +1,4 @@
+import { removeComments } from '../nai/presets'
 import {
   liveCursorKeys,
   orderedCandidates,
@@ -20,11 +21,10 @@ import {
 
 export const EMPTY_TEXT = '비어 있음'
 
-/** 프롬프트 칸의 앞부분 (주석 줄은 빼고 한 줄로) */
+/** 프롬프트 칸의 앞부분 (주석 줄·꺼 둔 부분은 빼고 한 줄로) */
 export function textExcerpt(text: string, max = 80): string {
-  const one = text
+  const one = removeComments(text)
     .split('\n')
-    .filter((l) => !l.trim().startsWith('#'))
     .join(' ')
     .replace(/\s+/g, ' ')
     .trim()
