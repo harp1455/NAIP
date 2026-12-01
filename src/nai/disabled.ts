@@ -51,11 +51,16 @@ function joinAround(left: string, right: string): string {
   const rt = right.replace(/^[ \t]+/, '')
   if (lt === '') return right.replace(/^\s*,?\s*/, '')
   if (rt === '') return left.replace(/[\s,]+$/, '')
+  // 줄 끝의 마지막 태그를 껐을 때: "a, /*b*/\nc" → "a\nc"
+  if (rt.startsWith('\n')) return left.replace(/[ \t,]+$/, '') + rt
   const leftSep = lt.endsWith(',') || lt.endsWith('\n')
   // 묶음 문법 안쪽 끝: "1.2::a, /*b*/::" → "1.2::a::", "{/*a*/, b}" → "{b}"
   if (lt.endsWith(',') && /^(::|[}\]|])/.test(rt)) return lt.slice(0, -1).replace(/[ \t]+$/, '') + rt
   if (rt.startsWith(',') && /(::|[{[|])$/.test(lt)) return lt + rt.slice(1).replace(/^[ \t]+/, '')
   if (rt.startsWith(',')) {
+    // 뒤 쉼표 다음이 끝·줄바꿈이면 쉼표째 뺀다: "a, /*b*/," → "a", "a, /*b*/,\nc" → "a\nc"
+    const rest = rt.slice(1).replace(/^[ \t]+/, '')
+    if (rest === '' || rest.startsWith('\n')) return (lt.endsWith('\n') ? lt : left.replace(/[ \t,]+$/, '')) + rest
     // "a, /*b*/, c" → "a, c" / "a /*b*/, c" → "a, c"
     return leftSep ? (lt.endsWith('\n') ? lt : left) + rt.slice(1).replace(/^[ \t]+/, '') : lt + rt
   }
@@ -75,6 +80,21 @@ export function stripDisabled(text: string): string {
     out = rejoin(out, spans)
   }
   return out
+}
+
+/**
+ * 줄 단위로 읽는 여러 줄 붙여넣기(항목·값)용 — 줄 전체를 끈 것(또는 줄을 넘는 꺼 둔 구간)만 빼고,
+ * 한 줄 안의 꺼 둔 태그는 표시째 남긴다 (보낼 때 removeComments가 뺀다)
+ */
+export function dropDisabledLines(text: string): string {
+  const spans = disabledSpans(text).filter((s) => {
+    if (text.slice(s.start, s.end).includes('\n')) return true
+    const lineStart = text.lastIndexOf('\n', s.start - 1) + 1
+    const nl = text.indexOf('\n', s.end)
+    const after = text.slice(s.end, nl < 0 ? text.length : nl)
+    return !text.slice(lineStart, s.start).trim() && !after.replace(/[\s,]/g, '')
+  })
+  return spans.length ? rejoin(text, spans) : text
 }
 
 /** spans를 빼며 joinAround로 잇는다 */

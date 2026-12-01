@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from 'react'
 import { Dices, FolderPlus, Pencil, Plus, Trash2 } from 'lucide-react'
 import { processWildcards } from '../nai/fragments'
+import { removeComments } from '../nai/presets'
 import { cx } from '../lib/util'
 import { fragmentPath, fragmentSource, useFragments, type Fragment } from '../stores/fragments'
 import { appendTagToField, mergePromptParts, usePrompt } from '../stores/prompt'
@@ -32,7 +33,7 @@ function FragmentEditor(props: { initial: Partial<Fragment>; onClose: () => void
   const [content, setContent] = useState(props.initial.content ?? '')
   const [asking, setAsking] = useState(false)
   const id = props.initial.id
-  const lines = content.split('\n').filter((l) => l.trim() && !l.trim().startsWith('#')).length
+  const lines = removeComments(content).split('\n').filter((l) => l.trim()).length
   const dirty = fragmentDraftDirty(props.initial, { name, folderId, content })
   const save = (): void => {
     saveFragment({ id, name: name.replace(/[<>|/]/g, ' '), folderId, content })

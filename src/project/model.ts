@@ -5,6 +5,7 @@
  * 축이 조합 키에 새로 들어올 때(첫 값·첫 캐릭터 추가)는 carryItemKeys가 지금까지의 그림을 새 키로 옮겨
  * 행렬에 남긴다. 하나뿐인 값·캐릭터를 지우면 그 그림은 "행렬에서 빠진 조합"으로 간다 (옮기지 않는다).
  */
+import { dropDisabledLines } from '../nai/disabled'
 import { emptyItem } from './curation'
 import { comboKey, excludedBy, parseComboKey, projectAxes } from './matrix'
 import {
@@ -426,7 +427,7 @@ export function splitLabelSlug(text: string): { label: string; slug?: string } {
  */
 export function parseValueLines(text: string): { label: string; slug?: string; prompt: string }[] {
   const out: { label: string; slug?: string; prompt: string }[] = []
-  for (const raw of text.split(/\r?\n/)) {
+  for (const raw of dropDisabledLines(text.replace(/\r\n/g, '\n')).split('\n')) {
     const line = raw.trim()
     if (!line || line.startsWith('#')) continue
     // 첫 콜론(전각 포함) 앞이 이름 (쉼표가 든 앞부분은 이름이 아니다).

@@ -122,7 +122,7 @@ export function SendPreviewSheet(props: { onClose: () => void }): ReactNode {
             {preview.inpaint ? ' (인페인트는 인페인트 모델로 요청)' : ''}
           </p>
           <p className="rounded-md bg-raised px-2.5 py-1.5 text-xs">
-            조각·무작위 슬롯은 한 번 뽑은 예시입니다. 실제로는 장마다 새로 뽑습니다. 주석(#) 줄은 빼고 보냅니다.
+            조각·무작위 슬롯은 한 번 뽑은 예시입니다. 실제로는 장마다 새로 뽑습니다. 주석(#) 줄과 꺼 둔 부분은 빼고 보냅니다.
           </p>
           {preview.notes.map((n) => (
             <p key={n} className="text-xs text-danger">

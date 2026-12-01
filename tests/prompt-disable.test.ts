@@ -1,10 +1,13 @@
 import { describe, expect, it } from 'vitest'
-import { disabledSpans, enableAll, stripDisabled, toggleDisabled } from '../src/nai/disabled'
+import { disabledSpans, dropDisabledLines, enableAll, stripDisabled, toggleDisabled } from '../src/nai/disabled'
 import { removeComments } from '../src/nai/presets'
 import { highlightRanges } from '../src/nai/weights'
 import { mergePromptParts } from '../src/stores/prompt'
 import { joinPromptParts } from '../src/nai/cast'
 import { joinPrompt } from '../src/project/matrix'
+import { parseValueLines } from '../src/project/model'
+import { parseItemLines } from '../src/components/CharacterEditor'
+import { textExcerpt } from '../src/lib/castSummary'
 import { processWildcards } from '../src/nai/fragments'
 import { fragmentSourceFrom } from '../src/stores/fragments'
 
@@ -130,5 +133,24 @@ describe('toggleDisabled', () => {
     const t = 'a, /*b*/, c'
     const off = highlightRanges(t).filter((r) => r.kind === 'off')
     expect(off.map((r) => t.slice(r.start, r.end))).toEqual(['/*b*/'])
+  })
+})
+
+describe('disabled lines in bulk paste and line ends', () => {
+  it('drops whole disabled lines but keeps inline markers', () => {
+    expect(dropDisabledLines('/*a: x*/\nb: y, /*z*/')).toBe('b: y, /*z*/')
+    expect(dropDisabledLines('a: x\n/*b: y\nc: z*/\nd: w')).toBe('a: x\n\nd: w')
+    const items = parseItemLines('/*교복: school uniform*/\n수영복: swimsuit, /*hat*/')
+    expect(items.map((i) => [i.label, i.prompt])).toEqual([['수영복', 'swimsuit, /*hat*/']])
+    expect(parseValueLines('/*웃음: smile*/\n울음: crying')).toEqual([{ label: '울음', prompt: 'crying' }])
+  })
+  it('trims the comma left before a line end', () => {
+    expect(removeComments('a, /*b*/\nc')).toBe('a\nc')
+    expect(removeComments('a, /*b*/,')).toBe('a')
+    expect(removeComments('a, /*b*/,\nc')).toBe('a\nc')
+    expect(removeComments('a, /*b*/, c\nd')).toBe('a, c\nd')
+  })
+  it('summary excerpt hides disabled parts', () => {
+    expect(textExcerpt('a, /*b*/, c')).toBe('a, c')
   })
 })
