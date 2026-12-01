@@ -151,7 +151,8 @@ function pickRecords(v: unknown): PickedImage[] {
       pick.exported = {
         path: exp.path as string,
         at: typeof exp.at === 'number' ? exp.at : 0,
-        ...(typeof exp.bytes === 'number' ? { bytes: exp.bytes } : {})
+        ...(typeof exp.bytes === 'number' ? { bytes: exp.bytes } : {}),
+        ...(exp.zip === true ? { zip: true as const } : {})
       }
     }
     out.push(pick)

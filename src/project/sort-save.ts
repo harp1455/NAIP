@@ -130,7 +130,7 @@ export async function runSortExport(
   }
   try {
     await writeZip(entries(), new BufferedSink(file), { signal: o.signal })
-    if (done.length) useProjects.getState().markPicksExported(project.id, done)
+    if (done.length) useProjects.getState().markPicksExported(project.id, done.map((d) => ({ ...d, zip: true })))
   } catch (err) {
     // ZIP은 쓰다 만 파일을 지운다 — 아무것도 내보내지 않은 것으로
     summary.cancelled = (err as Error)?.name === 'AbortError' || o.signal.aborted

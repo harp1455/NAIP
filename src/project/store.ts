@@ -120,7 +120,7 @@ interface ProjectsState {
   patchPick: (projectId: string, imageId: number, patch: sort.PickPatch) => void
   /** 프로젝트에서만 뺀다 (원본은 그대로) */
   removePicks: (projectId: string, imageIds: readonly number[]) => void
-  markPicksExported: (projectId: string, done: readonly { id: number; path: string; bytes?: number }[]) => void
+  markPicksExported: (projectId: string, done: readonly { id: number; path: string; bytes?: number; zip?: boolean }[]) => void
 
   // ── 변환 프리셋 (사용자 정의만)
   savePreset: (p: Omit<PlatformPreset, 'id'> & { id?: string }) => string

@@ -94,7 +94,11 @@ export function removePicks(p: Project, ids: readonly number[], now = Date.now()
   return { ...p, updatedAt: now, picks: picks.filter((x) => !gone.has(x.id)) }
 }
 
-export function markPicksExported(p: Project, done: readonly { id: number; path: string; bytes?: number }[], at = Date.now()): Project {
+export function markPicksExported(
+  p: Project,
+  done: readonly { id: number; path: string; bytes?: number; zip?: boolean }[],
+  at = Date.now()
+): Project {
   if (!done.length) return p
   const byId = new Map(done.map((d) => [d.id, d]))
   return {
@@ -102,7 +106,9 @@ export function markPicksExported(p: Project, done: readonly { id: number; path:
     updatedAt: at,
     picks: projectPicks(p).map((x) => {
       const d = byId.get(x.id)
-      return d ? { ...x, exported: { path: d.path, at, ...(d.bytes !== undefined ? { bytes: d.bytes } : {}) } } : x
+      return d
+        ? { ...x, exported: { path: d.path, at, ...(d.bytes !== undefined ? { bytes: d.bytes } : {}), ...(d.zip ? { zip: true } : {}) } }
+        : x
     })
   }
 }
@@ -204,7 +210,8 @@ export function planSortExport(p: Project, opts: { folder?: string; existing?: r
   for (const pick of projectPicks(p)) {
     if (pick.mark !== 'kept' || missingName(pick)) continue
     const base = `${cleanNamePart(pick.character!) || '이름없음'}_${cleanNamePart(pick.situation!) || '상황없음'}`
-    const own = pick.exported?.path ? pathKey(pick.exported.path) : null
+    // 갤러리에 쓴 자기 파일만 덮어쓴다 — ZIP 안 경로는 기기 파일이 아니라서 같은 이름의 기기 파일(다른 프로젝트 것일 수 있음)을 자기 것으로 보지 않는다
+    const own = pick.exported?.path && !pick.exported.zip ? pathKey(pick.exported.path) : null
     let n = 1
     let name = base
     let path = `${folder}/${name}.png`

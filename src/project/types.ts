@@ -383,7 +383,7 @@ export interface PickedImage {
   character?: string
   situation?: string
   /** 마지막으로 내보낸 경로·시각·크기 */
-  exported?: { path: string; at: number; bytes?: number }
+  exported?: { path: string; at: number; bytes?: number; /** ZIP으로만 내보냄 (기기에 이 경로의 파일이 없음) */ zip?: true }
 }
 
 // ── 프로젝트 ──────────────────────────────────────────────────────────────────

@@ -202,3 +202,15 @@ describe('저장소 · 백업', () => {
     expect(JSON.stringify(plan.output.tables)).not.toContain('유나')
   })
 })
+
+describe('ZIP로 내보낸 경로', () => {
+  it('ZIP 안 경로는 기기의 같은 이름 파일을 자기 것으로 보지 않는다 (덮어쓰지 않고 _2), 갤러리로 쓴 것은 자기 것', async () => {
+    const { markPicksExported } = await import('../src/project/sort')
+    const base = named(sortProject('f'), [{ id: 1, c: '유나', s: '웃음' }])
+    const zipped = normalizeProject(JSON.parse(JSON.stringify(markPicksExported(base, [{ id: 1, path: 'f/유나_웃음.png', zip: true }]))))!
+    expect(zipped.picks![0].exported?.zip).toBe(true)
+    expect(planSortExport(zipped, { folder: 'f', existing: ['f/유나_웃음.png'] }).entries[0].path).toBe('f/유나_웃음_2.png')
+    const gallery = markPicksExported(base, [{ id: 1, path: 'f/유나_웃음.png' }])
+    expect(planSortExport(gallery, { folder: 'f', existing: ['f/유나_웃음.png'] }).entries[0].path).toBe('f/유나_웃음.png')
+  })
+})
