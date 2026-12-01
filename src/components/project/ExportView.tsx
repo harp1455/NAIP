@@ -74,12 +74,15 @@ interface RunningExport {
   progress: { done: number; total: number; label: string }
 }
 
-const useExportRun = create<{ running: RunningExport | null; summaries: Record<string, ExportSummary> }>()(() => ({
+export const useExportRun = create<{ running: RunningExport | null; summaries: Record<string, ExportSummary> }>()(() => ({
   running: null,
   summaries: {}
 }))
 
-async function startExport(project: Project, presets: readonly PlatformPreset[], settings: ExportSettings, total: number): Promise<void> {
+type ExportRunner = (o: { signal: AbortSignal; onProgress: (done: number, total: number, label: string) => void }) => Promise<ExportSummary>
+
+/** 내보내기를 화면 밖에서 돌린다 (진행·취소·결과는 useExportRun) — 생성해서 고르기와 뽑아 둔 그림 정리가 같이 쓴다 */
+export async function startExportRun(project: Project, total: number, runner: ExportRunner): Promise<void> {
   // 한 번에 하나 (빠르게 두 번 눌러도)
   if (useExportRun.getState().running) return
   const controller = new AbortController()
@@ -90,7 +93,7 @@ async function startExport(project: Project, presets: readonly PlatformPreset[],
   })
   let summary: ExportSummary
   try {
-    summary = await runExport(project, presets, settings, {
+    summary = await runner({
       signal: controller.signal,
       onProgress: (done, all, label) =>
         useExportRun.setState((s) => (s.running?.controller === controller ? { running: { ...s.running, progress: { done, total: all, label } } } : {}))
@@ -101,6 +104,10 @@ async function startExport(project: Project, presets: readonly PlatformPreset[],
   useExportRun.setState((s) => ({ running: null, summaries: { ...s.summaries, [project.id]: summary } }))
   // 끝난 것을 알린다 — 결과 카드는 내보내기 화면 맨 위라, 아래 단추를 누른 자리에서는 보이지 않는다 (다른 화면에 가 있어도)
   toast(`"${project.name}" 내보내기: ${describeSummary(summary)}`, summary.failed > 0 || summary.errors.length > 0 || summary.cancelled)
+}
+
+function startExport(project: Project, presets: readonly PlatformPreset[], settings: ExportSettings, total: number): Promise<void> {
+  return startExportRun(project, total, (o) => runExport(project, presets, settings, o))
 }
 
 export function ExportView(props: { project: Project }): ReactNode {
@@ -379,7 +386,7 @@ export function ExportView(props: { project: Project }): ReactNode {
   )
 }
 
-function SummaryCard(props: { summary: ExportSummary; cardRef?: Ref<HTMLElement> }): ReactNode {
+export function SummaryCard(props: { summary: ExportSummary; cardRef?: Ref<HTMLElement> }): ReactNode {
   const s = props.summary
   return (
     <section ref={props.cardRef} aria-label="내보내기 결과" className={cx('rounded-xl border p-3', s.errors.length || s.cancelled ? 'border-danger/50' : 'border-ok/50')}>

@@ -423,10 +423,12 @@ function projectImageIds(plan: RestorePlan): number[] {
   if (!section || !Array.isArray(list)) return []
   const added = new Set(section.changes.filter((c) => c.kind === 'added' && c.collection === 'projects').map((c) => c.id))
   const incoming = section.action === 'overwrite' ? list : list.filter((p: { id?: unknown }) => added.has(p?.id as string))
-  for (const p of incoming as { items?: Record<string, { images?: { id?: unknown }[] }> }[]) {
+  for (const p of incoming as { items?: Record<string, { images?: { id?: unknown }[] }>; picks?: unknown }[]) {
     for (const item of Object.values(p?.items ?? {})) {
       for (const img of item?.images ?? []) if (typeof img?.id === 'number') out.add(img.id)
     }
+    // 뽑아 둔 그림 정리 프로젝트에 넣은 그림
+    for (const x of Array.isArray(p?.picks) ? (p.picks as { id?: unknown }[]) : []) if (typeof x?.id === 'number') out.add(x.id)
   }
   return [...out]
 }
