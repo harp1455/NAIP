@@ -4,6 +4,8 @@
  * - [...]  : 중첩당 ÷1.05
  * - N::...:: : 수치 가중치 (음수 가능). 내부의 괄호는 곱으로 누적
  */
+import { disabledSpans } from './disabled'
+
 export interface WeightSegment {
   start: number
   end: number
@@ -69,7 +71,7 @@ export function parseWeights(text: string): WeightSegment[] {
   return segments
 }
 
-export type MarkKind = 'up' | 'down' | 'negative' | 'fragment' | 'comment'
+export type MarkKind = 'up' | 'down' | 'negative' | 'fragment' | 'comment' | 'off'
 
 export interface HighlightRange {
   start: number
@@ -88,7 +90,7 @@ function weightMark(weight: number): { kind: MarkKind | null; alpha: number } {
   return { kind: weight > 1 ? 'up' : 'down', alpha: Math.min(0.12 + steps * 0.045, 0.5) }
 }
 
-/** 가중치 + 조각(<...>) + 주석(# 줄)을 합친 하이라이트 구간. 주석 > 조각 > 가중치 순으로 우선 */
+/** 가중치 + 조각(<...>) + 주석(# 줄) + 꺼 둔 구간(/* … *\/)을 합친 하이라이트 구간. 주석 > 꺼 둠 > 조각 > 가중치 순으로 우선 */
 export function highlightRanges(text: string): HighlightRange[] {
   const fragments = [...text.matchAll(/<[^<>\n]+>/g)].map((m) => ({
     start: m.index,
@@ -103,9 +105,10 @@ export function highlightRanges(text: string): HighlightRange[] {
   const within = (list: { start: number; end: number }[], pos: number): boolean =>
     list.some((x) => x.start <= pos && pos < x.end)
 
+  const off = disabledSpans(text)
   const weights = parseWeights(text)
   const bounds = new Set<number>([0, text.length])
-  for (const s of [...weights, ...fragments, ...comments]) {
+  for (const s of [...weights, ...fragments, ...comments, ...off]) {
     bounds.add(s.start)
     bounds.add(s.end)
   }
@@ -116,6 +119,8 @@ export function highlightRanges(text: string): HighlightRange[] {
     const end = sorted[i + 1]
     const mark = within(comments, start)
       ? { kind: 'comment' as const, alpha: 0.3 }
+      : within(off, start)
+        ? { kind: 'off' as const, alpha: 0.3 }
       : within(fragments, start)
         ? { kind: 'fragment' as const, alpha: 0.3 }
         : weightMark(weights.find((s) => s.start <= start && start < s.end)?.weight ?? 1)

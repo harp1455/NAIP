@@ -1,4 +1,5 @@
 import type { UcPresetIndex } from './types'
+import { stripDisabled } from './disabled'
 
 /**
  * NAI 웹이 클라이언트에서 병합하는 프리셋 텍스트.
@@ -36,12 +37,17 @@ export const UC_PRESETS_V5: Record<UcPresetIndex, string> = {
 export const QUALITY_PRESET_HINT = { none: 0, standard: 1, light: 3 } as const
 export const UC_PRESET_HINT: Record<UcPresetIndex, number> = { 0: 2, 1: 3, 2: 2, 3: 4, 4: 0 }
 
-/** #로 시작하는 줄만 통째로 주석으로 취급한다. */
+/**
+ * #로 시작하는 줄은 통째로 주석, 그다음 꺼 둔 구간(`/* … *\/`, nai/disabled.ts)을 뺀다.
+ * 보낼 문장을 만드는 모든 곳(칸마다·캐릭터·씬·조각·프로젝트·미리보기·토큰 수)이 이것을 거친다.
+ */
 export function removeComments(prompt: string): string {
-  return prompt
-    .split('\n')
-    .filter((line) => !line.trimStart().startsWith('#'))
-    .join('\n')
+  return stripDisabled(
+    prompt
+      .split('\n')
+      .filter((line) => !line.trimStart().startsWith('#'))
+      .join('\n')
+  )
 }
 
 export function mergeQualityTags(prompt: string, qualityToggle: boolean): string {

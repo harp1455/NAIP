@@ -101,6 +101,7 @@ input[type='range'] {
   --mark-negative: #c24dff;
   --mark-fragment: #3fc47a;
   --mark-comment: #9a9a9a;
+  --mark-off: #9a9a9a;
 }
 
 .no-scrollbar {

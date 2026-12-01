@@ -1,6 +1,7 @@
 import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
 import { normalizeFragmentPath, type FragmentSource } from '../nai/fragments'
+import { removeComments } from '../nai/presets'
 import { uid } from '../lib/util'
 
 export interface FragFolder {
@@ -80,10 +81,11 @@ export function fragmentLibrary(): FragmentLibrary {
 export function fragmentSourceFrom(lib: FragmentLibrary): FragmentSource {
   const map = new Map<string, string[]>()
   for (const f of lib.fragments) {
-    const lines = f.content
+    // 주석 줄과 꺼 둔 구간(/* … */)은 빼고 줄마다 하나
+    const lines = removeComments(f.content)
       .split('\n')
       .map((l) => l.trim())
-      .filter((l) => l && !l.startsWith('#'))
+      .filter(Boolean)
     const full = normalizeFragmentPath(fragmentPath(f, lib.folders))
     map.set(full, lines)
     const bare = normalizeFragmentPath(f.name)
