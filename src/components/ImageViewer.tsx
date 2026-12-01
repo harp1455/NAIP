@@ -5,6 +5,7 @@ import {
   Copy,
   Dices,
   Download,
+  FolderPlus,
   ImageUp,
   ScanFace,
   Info,
@@ -33,6 +34,7 @@ import { regenerateBusyNote, useGeneration } from '../stores/generation'
 import { useImporter } from '../stores/importer'
 import { useRefs, type RefType } from '../stores/refs'
 import { Sheet } from './ui'
+import { AddToProjectSheet } from './project/AddToProjectSheet'
 import { ZoomImage } from './ZoomImage'
 import { usePrompt } from '../stores/prompt'
 import { useSource } from '../stores/source'
@@ -123,6 +125,7 @@ export function ImageViewer(props: { onUseSource: () => void }): ReactNode {
   const [info, setInfo] = useState(false)
   const [note, setNote] = useState<string | null>(null)
   const [refPicker, setRefPicker] = useState(false)
+  const [projectOpen, setProjectOpen] = useState(false)
   useBackClose(() => view(null))
 
   useEffect(() => {
@@ -335,6 +338,9 @@ export function ImageViewer(props: { onUseSource: () => void }): ReactNode {
           <Action label="공유" onClick={() => void shareHistoryImages([meta])}>
             <Share2 size={19} />
           </Action>
+          <Action label="프로젝트에" onClick={() => setProjectOpen(true)}>
+            <FolderPlus size={19} />
+          </Action>
           <Action
             label="i2i·인페인트"
             onClick={() =>
@@ -428,6 +434,7 @@ export function ImageViewer(props: { onUseSource: () => void }): ReactNode {
           </Action>
         </div>
       </footer>
+      {projectOpen && <AddToProjectSheet ids={[meta.id]} metas={[meta]} onClose={() => setProjectOpen(false)} />}
       {refPicker && (
         <Sheet top title="이 이미지를 레퍼런스로" onClose={() => setRefPicker(false)}>
           <p className="mb-2 text-xs text-dim">

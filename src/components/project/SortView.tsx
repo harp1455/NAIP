@@ -3,7 +3,7 @@
  * 원본(히스토리·기기 파일)은 지우거나 바꾸지 않는다. 뺌은 표시만 한다.
  */
 import { useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
-import { AlertTriangle, Check, ChevronLeft, ChevronRight, FileDown, FileImage, History, ImagePlus, Search, Trash2, X } from 'lucide-react'
+import { AlertTriangle, Check, ChevronLeft, ChevronRight, FileDown, FileImage, History, ImagePlus, Search, Star, Trash2, X } from 'lucide-react'
 import * as db from '../../lib/db'
 import { pickImageFiles } from '../../lib/image'
 import { isNative } from '../../lib/native'
@@ -28,7 +28,7 @@ import {
 import { existingPaths, type ExportTarget } from '../../project/save'
 import { describeAdded, importPickFiles, PICK_FILE_ACCEPT, pickFromMeta } from '../../project/sort-import'
 import { runSortExport } from '../../project/sort-save'
-import { imageUrl } from '../../stores/history'
+import { imageUrl, toggleFavNoted, useHistory } from '../../stores/history'
 import { useCharacters } from '../../stores/characters'
 import { toast } from '../../stores/toast'
 import { Button, Empty, IconButton, Section, Sheet, TextInput } from '../ui'
@@ -104,12 +104,35 @@ export function SortSettings(props: { project: Project; onPicks: () => void }): 
 
 // ── 선별 ─────────────────────────────────────────────────────────────────────
 
-type Filter = 'all' | 'unreviewed' | 'kept' | 'missing' | 'dropped'
+type Filter = 'all' | 'fav' | 'unreviewed' | 'kept' | 'missing' | 'dropped'
 
-function matches(x: PickedImage, f: Filter): boolean {
+function matches(x: PickedImage, f: Filter, favs: ReadonlySet<number>): boolean {
   if (f === 'all') return true
+  if (f === 'fav') return favs.has(x.id)
   if (f === 'missing') return missingName(x)
   return x.mark === f
+}
+
+/**
+ * 히스토리 즐겨찾기인 그림 id — 히스토리·결과 탭이나 한 장씩 보기에서 ★를 바꾸면 다시 읽는다.
+ * (넣은 그림은 모두 히스토리 그림이라 즐겨찾기도 히스토리의 것을 그대로 쓴다)
+ */
+function useFavIds(): ReadonlySet<number> {
+  const items = useHistory((h) => h.items)
+  const recent = useHistory((h) => h.recent)
+  const [ids, setIds] = useState<ReadonlySet<number>>(() => new Set())
+  useEffect(() => {
+    let live = true
+    void useHistory
+      .getState()
+      .favoriteIds()
+      .then((list) => live && setIds(new Set(list)))
+      .catch((e) => console.warn('즐겨찾기 목록을 읽지 못했습니다', e))
+    return () => {
+      live = false
+    }
+  }, [items, recent])
+  return ids
 }
 
 const MARK_STYLE: Record<PickMark, string> = {
@@ -128,7 +151,9 @@ export function SortPicksView(props: { project: Project; onExport: () => void })
   /** 한 장씩 보기 — 지금 목록(필터)에서의 그림 id */
   const [open, setOpen] = useState<number | null>(null)
   const scrollRef = useKeptScroll(`project:${p.id}:sort`)
-  const shown = picks.filter((x) => matches(x, filter))
+  const favs = useFavIds()
+  const favCount = picks.filter((x) => favs.has(x.id)).length
+  const shown = picks.filter((x) => matches(x, filter, favs))
   const metas = useMetas(shown.map((x) => x.id))
   // 한 장씩 보는 동안의 순서는 연 때의 목록으로 고정한다 (남김으로 바꿔 "미선별" 목록에서 빠져도 다음으로 넘어갈 수 있게)
   const [order, setOrder] = useState<number[]>([])
@@ -147,6 +172,7 @@ export function SortPicksView(props: { project: Project; onExport: () => void })
 
   const filters: { value: Filter; label: string; n: number }[] = [
     { value: 'all', label: '전체', n: counts.total },
+    { value: 'fav', label: '★ 즐겨찾기', n: favCount },
     { value: 'unreviewed', label: '미선별', n: counts.unreviewed },
     { value: 'kept', label: '남김', n: counts.kept },
     { value: 'missing', label: '이름 빠짐', n: counts.missing },
@@ -194,7 +220,7 @@ export function SortPicksView(props: { project: Project; onExport: () => void })
                   <li key={x.id}>
                     <button
                       type="button"
-                      aria-label={`그림 ${label || x.fileName || x.id} (${PICK_MARK_LABEL[x.mark]}${miss ? ', 이름 빠짐' : ''})`}
+                      aria-label={`그림 ${label || x.fileName || x.id} (${PICK_MARK_LABEL[x.mark]}${favs.has(x.id) ? ', 즐겨찾기' : ''}${miss ? ', 이름 빠짐' : ''})`}
                       onClick={() => {
                         setOrder(shown.map((y) => y.id))
                         setOpen(x.id)
@@ -205,6 +231,9 @@ export function SortPicksView(props: { project: Project; onExport: () => void })
                       <span className={cx('absolute left-1 top-1 rounded px-1.5 py-0.5 text-[10px] font-semibold', MARK_STYLE[x.mark])}>{PICK_MARK_LABEL[x.mark]}</span>
                       {miss && (
                         <span className="absolute right-1 top-1 rounded bg-danger px-1 py-0.5 text-[10px] font-semibold text-white">이름</span>
+                      )}
+                      {favs.has(x.id) && (
+                        <Star size={14} aria-hidden className={cx('absolute right-1 fill-accent text-accent drop-shadow', miss ? 'top-6' : 'top-1')} />
                       )}
                       <span className={cx('block truncate px-1 py-1 text-left text-[11px]', label ? 'text-fg' : 'text-dim')}>{label || '이름 없음'}</span>
                     </button>
@@ -247,6 +276,7 @@ function PickSheet(props: { project: Project; order: number[]; id: number; onMov
   const [src, setSrc] = useState<string | null>(null)
   const charRef = useRef<DraftHandle | null>(null)
   const sitRef = useRef<DraftHandle | null>(null)
+  const favs = useFavIds()
 
   useEffect(() => {
     let live = true
@@ -275,6 +305,14 @@ function PickSheet(props: { project: Project; order: number[]; id: number; onMov
       title={`${at + 1} / ${ids.length}`}
       onClose={props.onClose}
       actions={
+        <>
+        <IconButton
+          label={favs.has(props.id) ? '즐겨찾기에서 빼기' : '즐겨찾기에 넣기'}
+          active={favs.has(props.id)}
+          onClick={() => void toggleFavNoted(props.id, (text, error) => toast(text, error))}
+        >
+          <Star size={18} className={favs.has(props.id) ? 'fill-accent text-accent' : ''} />
+        </IconButton>
         <IconButton
           label="프로젝트에서 빼기"
           onClick={() => {
@@ -287,6 +325,7 @@ function PickSheet(props: { project: Project; order: number[]; id: number; onMov
         >
           <Trash2 size={18} />
         </IconButton>
+        </>
       }
       footer={
         <>

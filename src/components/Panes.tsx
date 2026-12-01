@@ -1,5 +1,5 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { Check, CheckSquare, Copy, Download, Search, Share2, Star, Trash2, X } from 'lucide-react'
+import { Check, CheckSquare, Copy, Download, FolderPlus, Search, Share2, Star, Trash2, X } from 'lucide-react'
 import * as db from '../lib/db'
 import type { HistoryMeta } from '../lib/db'
 import { checkerStyle, hasAlphaBackground } from '../lib/alpha'
@@ -16,6 +16,7 @@ import { allFavorite, imageUrl, shouldAskUnfav, toggleFavNoted, unfavQuestion, u
 import { useSettings } from '../stores/settings'
 import { toast } from '../stores/toast'
 import { Button, Empty, IconButton } from './ui'
+import { AddToProjectSheet } from './project/AddToProjectSheet'
 
 /** 한 번에 공유하는 장수 한도 — 공유 창으로 너무 많이 넘기면 받는 앱이 멈춘다 */
 const SHARE_MAX = 100
@@ -37,6 +38,7 @@ export function PreviewPane(): ReactNode {
   /** 원본 주소는 있는데 그림을 읽지 못했다 (휴대폰에서 원본 파일이 없는 기록) */
   const [broken, setBroken] = useState(false)
   const [saving, setSaving] = useState(false)
+  const [projectOpen, setProjectOpen] = useState(false)
   const quickReady = useQuickSaveReady()
   // 좌우로 밀어 이전·다음 결과 (왼쪽으로 밀면 더 이전에 만든 그림)
   const press = useLongPress(
@@ -187,6 +189,15 @@ export function PreviewPane(): ReactNode {
           >
             <Share2 size={18} />
           </button>
+          <button
+            type="button"
+            aria-label="프로젝트에 넣기"
+            title="프로젝트에 넣기"
+            onClick={() => setProjectOpen(true)}
+            className={OVERLAY_BUTTON}
+          >
+            <FolderPlus size={18} />
+          </button>
         </div>
         )}
       </div>
@@ -197,6 +208,7 @@ export function PreviewPane(): ReactNode {
           </li>
         ))}
       </ul>
+      {projectOpen && meta && <AddToProjectSheet ids={[meta.id]} metas={[meta]} onClose={() => setProjectOpen(false)} />}
     </div>
   )
 }
@@ -320,6 +332,7 @@ export function HistoryPane(): ReactNode {
       ? (scenes.find((x) => x.id === filter.sceneId)?.name ?? items[0]?.sceneName ?? '삭제된 씬')
       : null
   const [selected, setSelected] = useState<Set<number> | null>(null)
+  const [projectOpen, setProjectOpen] = useState(false)
   const [busy, setBusy] = useState(false)
   /** 선택 중 마지막으로 누른 칸 — 꾹 누르면 여기서부터 그 칸까지 고른다 */
   const anchor = useRef<number | null>(null)
@@ -500,6 +513,9 @@ export function HistoryPane(): ReactNode {
             <IconButton label="선택한 이미지 저장" disabled={!selected.size} onClick={saveSelected}>
               <Download size={18} />
             </IconButton>
+            <IconButton label="선택한 이미지 프로젝트에 넣기" disabled={!selected.size} onClick={() => setProjectOpen(true)}>
+              <FolderPlus size={18} />
+            </IconButton>
             <IconButton
               label="선택한 이미지 삭제"
               disabled={!selected.size || busy}
@@ -659,6 +675,14 @@ export function HistoryPane(): ReactNode {
         )}
         {hasMore && <div className="h-4" />}
       </div>
+      {projectOpen && selected && selected.size > 0 && (
+        <AddToProjectSheet
+          ids={oldestFirst(selected)}
+          metas={loadedOf(oldestFirst(selected))}
+          onClose={() => setProjectOpen(false)}
+          onDone={() => setSelected(null)}
+        />
+      )}
     </div>
   )
 }
