@@ -444,13 +444,27 @@ function HistoryPickSheet(props: { project: Project; onClose: () => void }): Rea
   const [searched, setSearched] = useState<string | null>(null)
   const [picked, setPicked] = useState<Set<number>>(new Set())
   const searchIds = useRef<number[]>([])
+  /** 히스토리 즐겨찾기만 보기 */
+  const [favOnly, setFavOnly] = useState(false)
+  /** 고른 그림의 meta — 거르기를 바꿔 목록에서 사라져도 넣을 수 있게 */
+  const pickedMetas = useRef(new Map<number, db.HistoryMeta>())
 
-  const load = async (reset: boolean, q = searched): Promise<void> => {
+  const load = async (reset: boolean, q = searched, fav = favOnly): Promise<void> => {
     setLoading(true)
     try {
       let list: db.HistoryMeta[]
-      if (q) {
-        if (reset) searchIds.current = await db.searchIds(q)
+      if (q || fav) {
+        if (reset) {
+          let ids = q ? await db.searchIds(q) : null
+          if (fav) {
+            const favs = await useHistory.getState().favoriteIds()
+            if (ids) {
+              const set = new Set(favs)
+              ids = ids.filter((id) => set.has(id))
+            } else ids = [...favs].sort((a, b) => b - a)
+          }
+          searchIds.current = ids ?? []
+        }
         const from = reset ? 0 : items.length
         list = await db.getMetas(searchIds.current.slice(from, from + PAGE))
         setMore(from + PAGE < searchIds.current.length)
@@ -469,16 +483,22 @@ function HistoryPickSheet(props: { project: Project; onClose: () => void }): Rea
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  const toggle = (id: number): void =>
+  const toggle = (id: number): void => {
+    const m = items.find((x) => x.id === id)
+    if (m) pickedMetas.current.set(id, m)
     setPicked((s) => {
       const n = new Set(s)
       if (n.has(id)) n.delete(id)
       else n.add(id)
       return n
     })
+  }
 
   const add = (): void => {
-    const chosen = items.filter((m) => picked.has(m.id))
+    const chosen = [...picked].sort((a, b) => b - a).flatMap((id) => {
+      const m = pickedMetas.current.get(id)
+      return m ? [m] : []
+    })
     const r = useProjects.getState().addPicks(p.id, chosen.map(pickFromMeta))
     toast(`히스토리: ${describeAdded(r)}`)
     props.onClose()
@@ -516,9 +536,22 @@ function HistoryPickSheet(props: { project: Project; onClose: () => void }): Rea
             <Search size={18} />
           </button>
         </form>
+        <div className="flex">
+          <Chip
+            on={favOnly}
+            onClick={() => {
+              setFavOnly(!favOnly)
+              void load(true, searched, !favOnly)
+            }}
+            label="즐겨찾기만 보기"
+            className="h-10"
+          >
+            ★ 즐겨찾기만
+          </Chip>
+        </div>
         <p className="text-[11px] text-dim">눌러서 고르세요. 이미 넣은 그림은 표시되고 다시 넣지 않습니다. 원본은 복사하지 않고 가리키기만 합니다.</p>
         {items.length === 0 && !loading ? (
-          <Empty>{searched ? '찾는 그림이 없습니다' : '히스토리가 비어 있습니다'}</Empty>
+          <Empty>{searched ? '찾는 그림이 없습니다' : favOnly ? '즐겨찾기한 그림이 없습니다' : '히스토리가 비어 있습니다'}</Empty>
         ) : (
           <ul className="grid grid-cols-3 gap-2 sm:grid-cols-4" aria-label="히스토리 그림">
             {items.map((m) => {
