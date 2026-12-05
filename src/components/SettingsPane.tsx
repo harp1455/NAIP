@@ -367,6 +367,16 @@ export function SettingsPane(): ReactNode {
           <Row label="갤러리에 자동 저장" hint="생성될 때마다 Pictures/NAIP 폴더에 저장">
             <Toggle label="갤러리에 자동 저장" checked={s.autoSave} onChange={(autoSave) => s.patch({ autoSave })} />
           </Row>
+          <Row
+            label="갤러리에 저장할 때 메타데이터 지우기"
+            hint="자동 저장·바로 저장에서 프롬프트·시드 등 생성 정보를 지운 PNG로 저장합니다. 저장 시트에서 고른 값도 여기 남습니다 (앱 안의 기록은 그대로)"
+          >
+            <Toggle
+              label="갤러리에 저장할 때 메타데이터 지우기"
+              checked={s.stripMeta}
+              onChange={(stripMeta) => s.patch({ stripMeta })}
+            />
+          </Row>
           <Row label="씬별 폴더로 나눠 저장" hint="씬으로 만든 이미지는 Pictures/NAIP/씬 이름 에 저장">
             <Toggle label="씬별 폴더로 나눠 저장" checked={s.sceneFolders} onChange={(sceneFolders) => s.patch({ sceneFolders })} />
           </Row>

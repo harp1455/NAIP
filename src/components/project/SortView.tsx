@@ -31,7 +31,7 @@ import { runSortExport } from '../../project/sort-save'
 import { imageUrl, toggleFavNoted, useHistory } from '../../stores/history'
 import { useCharacters } from '../../stores/characters'
 import { toast } from '../../stores/toast'
-import { Button, Empty, IconButton, Section, Sheet, TextInput } from '../ui'
+import { Button, Empty, IconButton, Row, Section, Sheet, TextInput, Toggle } from '../ui'
 import { Chip, DraftInput, Field, Segmented, Thumb, useKept, useKeptScroll, useMetas, type DraftHandle } from './common'
 import { startExportRun, SummaryCard, useExportRun } from './ExportView'
 
@@ -635,8 +635,18 @@ export function SortExportView(props: { project: Project }): ReactNode {
                 options={isNative ? [{ value: 'gallery', label: '갤러리 (사진/NAIP)' }, { value: 'zip', label: 'ZIP 파일 하나로' }] : [{ value: 'zip', label: 'ZIP 파일 (내려받기)' }]}
               />
               <p className="break-all text-[11px] text-dim">
-                {target === 'gallery' ? `사진/NAIP/${folder}/ 에 저장합니다.` : `${folder}.zip 안의 ${folder}/ 폴더에 담습니다.`} PNG는 원본 그대로(메타데이터 유지), JPG·WebP는 PNG로 바꿉니다.
+                {target === 'gallery' ? `사진/NAIP/${folder}/ 에 저장합니다.` : `${folder}.zip 안의 ${folder}/ 폴더에 담습니다.`}{' '}
+                {p.exportStripMeta
+                  ? '모두 메타데이터를 지운 PNG로 다시 만듭니다.'
+                  : 'PNG는 원본 그대로(메타데이터 유지), JPG·WebP는 PNG로 바꿉니다.'}
               </p>
+              <Row label="NAI 메타데이터 지우기" hint="PNG의 프롬프트 기록과 알파 채널 숨은 정보를 지운 PNG로 (원본은 그대로)">
+                <Toggle
+                  label="NAI 메타데이터 지우기"
+                  checked={!!p.exportStripMeta}
+                  onChange={(on) => useProjects.getState().patch(p.id, { exportStripMeta: on })}
+                />
+              </Row>
             </div>
           </Section>
           <Section title={`미리보기 ${plan.entries.length}장`}>

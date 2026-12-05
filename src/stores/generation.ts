@@ -1159,8 +1159,10 @@ export const useGeneration = create<GenerationState>()((set, get) => {
             clearPreview(resultSeq)
             if (settings.autoSave) {
               const folder = settings.sceneFolders ? item.scene?.name || undefined : undefined
-              const fileName = fileNameFor(id, seed, image.type)
-              void saveHistoryImageToGallery(id, image, fileName, folder)
+              const strip = !!useSettings.getState().stripMeta
+              // 메타데이터를 지우면 PNG로 다시 만든다 (WebP 원본이어도)
+              const fileName = fileNameFor(id, seed, strip ? 'image/png' : image.type)
+              void saveHistoryImageToGallery(id, image, fileName, folder, { strip })
                 .then(() => useHistory.getState().markSaved(id, `${folder ? `${cleanFileName(folder)}/` : ''}${fileName}`))
                 .catch((e: Error) => set({ error: `갤러리 저장 실패: ${e.message}` }))
             }

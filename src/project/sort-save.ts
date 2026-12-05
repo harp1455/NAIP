@@ -1,13 +1,15 @@
 /**
  * "뽑아 둔 그림 정리" 내보내기 실행 — sort.ts의 계획대로 원본을 읽어 "캐릭터이름_상황.png"로 저장한다.
  * 저장할 곳과 방식은 save.ts(생성해서 고르기의 내보내기)와 같다: 휴대폰 갤러리 Pictures/NAIP/폴더, 또는 ZIP 하나.
- * PNG는 원본 바이트 그대로(메타데이터 유지), 다른 형식은 PNG로 바꾼다. 원본(히스토리)은 읽기만 한다.
+ * PNG는 원본 바이트 그대로(메타데이터 유지), 다른 형식은 PNG로 바꾼다. "NAI 메타데이터 지우기"(exportStripMeta)를 켜면
+ * 모두 메타데이터를 지운 PNG로 다시 만든다. 원본(히스토리)은 읽기만 한다.
  */
 import * as db from '../lib/db'
 import { OverwriteDeniedError, saveImageAt } from '../lib/native'
 import { createFile } from '../backup/files'
 import { BufferedSink } from '../backup/io'
 import { writeZip, type ZipEntryInput } from '../backup/zip/writer'
+import { stripMetadata } from '../lib/strip'
 import { convertInWorker } from './convert'
 import { existingPaths, type ExportSummary, type ExportTarget } from './save'
 import { planSortExport, type SortExportEntry, type SortExportPlan } from './sort'
@@ -53,6 +55,7 @@ export async function runSortExport(
   if (renamed) summary.warnings.push(`같은 이름이 있어 ${renamed}장에 _2, _3 …을 붙였습니다`)
   const total = todo.length
   const done: { id: number; path: string; bytes?: number }[] = []
+  const strip = !!project.exportStripMeta
 
   /** 원본 → PNG (PNG는 그대로). 원본이 없으면 null */
   const prepare = async (e: SortExportEntry): Promise<Blob | null> => {
@@ -62,6 +65,8 @@ export async function runSortExport(
       summary.errors.push(`${e.fileName}: 원본을 찾을 수 없습니다 (히스토리에서 지워짐)`)
       return null
     }
+    // 메타데이터 지우기: 글 청크와 알파 채널의 숨은 정보를 지운 PNG로 다시 만든다 (형식이 무엇이든)
+    if (strip) return stripMetadata(original)
     // PNG는 바이트 그대로 (프롬프트 등 메타데이터 유지)
     if (!e.convert) return original.type === 'image/png' ? original : new Blob([original], { type: 'image/png' })
     return (await convertInWorker(original, { format: 'png' })).blob

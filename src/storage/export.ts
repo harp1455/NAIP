@@ -1,3 +1,4 @@
+import { stripMetadata } from '../lib/strip'
 import { cleanFileName, isNative, saveToGallery } from '../lib/native'
 import { getStorage } from './index'
 import { originalPath } from './history-repo'
@@ -9,7 +10,15 @@ import { NaipStorage } from './native'
  */
 
 /** 갤러리(Pictures/NAIP[/폴더])에 저장. image는 웹에서의 대체 경로와 MIME에 쓴다 */
-export async function saveHistoryImageToGallery(id: number, image: Blob, fileName: string, folder?: string): Promise<void> {
+export async function saveHistoryImageToGallery(
+  id: number,
+  image: Blob,
+  fileName: string,
+  folder?: string,
+  opts: { strip?: boolean } = {}
+): Promise<void> {
+  // 메타데이터를 지울 때는 그림을 다시 만들어 저장한다 (원본 파일을 그대로 복사하면 프롬프트 등이 남는다)
+  if (opts.strip) return saveToGallery(await stripMetadata(image), fileName.replace(/\.[^.]+$/, '.png'), folder)
   if (!isNative) return saveToGallery(image, fileName, folder)
   await saveStoredToGallery(id, image.type || 'image/png', fileName, folder)
 }
