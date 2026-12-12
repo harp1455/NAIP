@@ -19,6 +19,8 @@ import { CURRENT_BUILD, useUpdate } from './stores/update'
 import { SaveSheet } from './components/SaveSheet'
 import { ImportSheet } from './components/ImportSheet'
 import { CastDrawer } from './components/CastDrawer'
+import { ResultPull } from './components/ResultPull'
+import { useMarkSeenWhile, useUnseenCount } from './stores/resultSeen'
 import { CharacterSheet } from './components/CharacterSheet'
 import { DirectorSheet } from './components/DirectorSheet'
 import { FragmentSheet } from './components/FragmentSheet'
@@ -136,6 +138,9 @@ export default function App(): ReactNode {
   const importing = useImporter((s) => s.data !== null)
   const saving = useSaver((s) => s.items !== null)
   const shown: Tab = wide && tab === 'prompt' ? 'result' : tab
+  // 결과가 보이는 동안(결과 탭, 넓은 화면의 옆 결과) 나온 그림은 본 것으로 — 아래 결과 탭의 숫자는 그 뒤의 것만 센다
+  useMarkSeenWhile(shown === 'result')
+  const unseen = useUnseenCount()
 
   useEffect(() => {
     // 저장소 열기 → (처음 한 번) 예전 히스토리 옮기기 → 히스토리 불러오기 → 끝나지 않은 생성 묻기
@@ -224,11 +229,14 @@ export default function App(): ReactNode {
               wide ? 'w-[400px] shrink-0 border-r border-line' : 'flex-1'
             )}
           >
-            <div className="scroll-thin min-h-0 flex-1 overflow-y-auto">
-              <PromptPanel open={setSheet} />
-            </div>
-            {/* 끌어올리는 캐릭터 패널 — 프롬프트 칸과 화면을 위아래로 나눠 쓴다 */}
-            <CastDrawer openAdvanced={() => setSheet('characters')} />
+            {/* 좁은 화면: 위에서 끌어내리는 결과 — 생성해도 이 화면에 머물고, 결과는 끌어내려 본다 */}
+            <ResultPull enabled={!wide}>
+              <div className="scroll-thin min-h-0 flex-1 overflow-y-auto">
+                <PromptPanel open={setSheet} />
+              </div>
+              {/* 끌어올리는 캐릭터 패널 — 프롬프트 칸과 화면을 위아래로 나눠 쓴다 */}
+              <CastDrawer openAdvanced={() => setSheet('characters')} />
+            </ResultPull>
             {bar}
           </aside>
         )}
@@ -266,7 +274,17 @@ export default function App(): ReactNode {
                   shown === t.id ? 'text-accent' : 'text-dim'
                 )}
               >
-                <t.icon size={20} />
+                <span className="relative">
+                  <t.icon size={20} />
+                  {t.id === 'result' && unseen > 0 && shown !== 'result' && (
+                    <span
+                      aria-label={`안 본 그림 ${unseen}장`}
+                      className="absolute -right-2.5 -top-1.5 flex h-[16px] min-w-[16px] items-center justify-center rounded-full bg-danger px-1 text-[10px] font-semibold leading-none text-white"
+                    >
+                      {unseen > 99 ? '99+' : unseen}
+                    </span>
+                  )}
+                </span>
                 {t.label}
               </button>
             ))}
