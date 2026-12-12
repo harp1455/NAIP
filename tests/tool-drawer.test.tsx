@@ -51,7 +51,8 @@ import {
 } from '../src/lib/drawer'
 import { Sheet, SHEET_PULL_CLOSE_PX, sheetPullCloses } from '../src/components/ui'
 import { ToolDrawer } from '../src/components/ToolDrawer'
-import { isCast, pickedCharacter } from '../src/components/CastPanel'
+import { fieldSummary, isCast, pickedCharacter } from '../src/components/CastPanel'
+import { setSectionsOpen } from '../src/lib/sections'
 import { CharacterSheet } from '../src/components/CharacterSheet'
 import { useCharacters } from '../src/stores/characters'
 
@@ -154,10 +155,11 @@ function withCast<T>(run: () => T): T {
     Object.assign(init, kept)
   }
 }
-const render = (): string => withCast(() => renderToString(createElement(ToolDrawer, { openCharacters: () => {} })))
+const render = (views = false): string =>
+  withCast(() => renderToString(createElement(ToolDrawer, { openCharacters: () => {}, views })))
 
 describe('도구 패널: 화면', () => {
-  it('닫혀 있으면 손잡이 줄의 도구 여섯 개만 보인다', () => {
+  it('닫혀 있으면 손잡이 줄의 도구만 보인다', () => {
     const s = useCharacters.getState()
     const a = s.saveCharacter({ name: '서연', folderId: null, base: 'long hair', additional: '', detail: '', negative: '' })
     s.saveCharacter({ name: '민지', folderId: null, base: 'short hair', additional: '', detail: '', negative: '' })
@@ -167,6 +169,34 @@ describe('도구 패널: 화면', () => {
     expect(html).toContain('aria-label="캐릭터 1"')
     expect(html).not.toContain('aria-pressed="true"')
     expect(html).not.toContain('서연 고정 프롬프트')
+    // 넓은 화면에는 결과·히스토리 도구가 없다 (옆에 늘 보인다)
+    expect(html).not.toContain('data-tool="result"')
+  })
+  it('좁은 화면에서는 결과·히스토리도 손잡이 줄에 있고, 패널에서 그 화면을 그대로 본다', () => {
+    const closed = render(true)
+    expect(closed).toContain('data-tool="result"')
+    expect(closed).toContain('data-tool="history"')
+    setDrawer(st({ open: true, height: 300, tool: 'result' }))
+    const html = render(true)
+    expect(html).toMatch(/data-tool="result" aria-pressed="true"/)
+    expect(html).toContain('아직 결과가 없어요')
+    // 넓은 화면으로 바뀌면 기억한 도구가 결과여도 캐릭터를 보인다
+    const wide = render(false)
+    expect(wide).toMatch(/data-tool="characters" aria-pressed="true"/)
+    expect(wide).not.toContain('아직 결과가 없어요')
+  })
+  it('캐릭터 프롬프트 칸은 제목을 눌러 접고 편다 — 접으면 칸 대신 내용 앞부분만 보인다', () => {
+    setDrawer(st({ open: true, height: 300 }))
+    setSectionsOpen(['panel.char.base'], false)
+    try {
+      const html = render()
+      expect(html).not.toContain('서연 고정 프롬프트')
+      expect(html).toContain('long hair')
+      expect(html).toContain('서연 가변 프롬프트')
+      expect(html.match(/aria-expanded="false"/g)).toHaveLength(1)
+    } finally {
+      setSectionsOpen(['panel.char.base'], true)
+    }
   })
   it('캐릭터: 출연하지 않은 캐릭터까지 모두 칩으로 고르고, 고른 캐릭터의 프롬프트 칸을 바로 보인다', () => {
     setDrawer(st({ open: true, height: 300 }))
@@ -196,6 +226,15 @@ describe('도구 패널: 화면', () => {
       expect(html).not.toContain('role="dialog"')
       expect(html).not.toContain('aria-label="닫기"')
     }
+  })
+})
+
+describe('접은 칸의 한 줄 요약', () => {
+  it('내용의 앞부분을 한 줄로, 비었으면 "비어 있음"', () => {
+    expect(fieldSummary('')).toBe('비어 있음')
+    expect(fieldSummary('  \n ')).toBe('비어 있음')
+    expect(fieldSummary('long hair,\n  smile')).toBe('long hair, smile')
+    expect(fieldSummary('a'.repeat(80))).toBe(`${'a'.repeat(60)}…`)
   })
 })
 

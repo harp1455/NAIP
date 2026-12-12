@@ -1,12 +1,17 @@
 /**
  * 프롬프트 화면 아래의 끌어올리는 도구 패널 — 높이 계산, 고른 도구, 기억.
- * 손잡이를 위로 끌면 열리고 아래로 끌면 닫힌다. 손잡이 줄의 도구(캐릭터·이미지·바이브·레퍼런스·조각·설정)를 누르면
+ * 손잡이를 위로 끌면 열리고 아래로 끌면 닫힌다. 손잡이 줄의 도구(캐릭터·이미지·바이브·레퍼런스·조각·설정·결과·히스토리)를 누르면
  * 패널을 닫지 않고 그 도구로 바뀐다. 연 높이·도구는 이 기기에 기억한다 (화면 설정이라 백업에 넣지 않는다).
  */
 import { useSyncExternalStore } from 'react'
 
-/** 패널에서 쓰는 도구 (예전에는 하나씩 화면을 덮는 창이었다) */
-export const DRAWER_TOOLS = ['characters', 'source', 'vibes', 'refs', 'fragments', 'params'] as const
+/**
+ * 패널에서 쓰는 도구 (예전에는 하나씩 화면을 덮는 창이었다).
+ * result·history 는 결과·히스토리 화면 — 탭을 옮기지 않고 프롬프트 아래에서 본다 (좁은 화면에서만. 넓은 화면은 옆에 늘 보인다)
+ */
+export const DRAWER_TOOLS = ['characters', 'source', 'vibes', 'refs', 'fragments', 'params', 'result', 'history'] as const
+/** 화면(탭)을 패널에서 보는 도구 */
+export const DRAWER_VIEWS: readonly DrawerTool[] = ['result', 'history']
 export type DrawerTool = (typeof DRAWER_TOOLS)[number]
 
 export function isDrawerTool(v: unknown): v is DrawerTool {

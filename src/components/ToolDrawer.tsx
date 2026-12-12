@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { Image as ImageIcon, Layers, Puzzle, ScanFace, SlidersHorizontal, Users, type LucideIcon } from 'lucide-react'
+import { History, Image as ImageIcon, Images, Layers, Puzzle, ScanFace, SlidersHorizontal, Users, type LucideIcon } from 'lucide-react'
 import { useBackClose } from '../lib/back'
 import {
   DRAWER_DRAG_SLOP_PX,
   DRAWER_HANDLE_PX,
+  DRAWER_VIEWS,
   clampDrawer,
   dragDrawer,
   drawerDefault,
@@ -21,11 +22,13 @@ import { modelCapabilities } from '../nai/models'
 import { referencesForModel } from '../nai/reference'
 import { useCharacters } from '../stores/characters'
 import { useFragments } from '../stores/fragments'
+import { useGeneration } from '../stores/generation'
 import { usePrompt } from '../stores/prompt'
 import { useRefs } from '../stores/refs'
 import { useSource } from '../stores/source'
 import { CastPanel } from './CastPanel'
 import { FragmentSheet } from './FragmentSheet'
+import { HistoryPane, PreviewPane } from './Panes'
 import { ParamsSheet } from './ParamsSheet'
 import { CharRefSheet, VibeSheet } from './RefSheets'
 import { SourceSheet } from './SourceSheet'
@@ -45,8 +48,12 @@ interface ToolChip {
   off?: boolean
 }
 
-/** 손잡이 줄의 도구들 — 켜 둔 수를 배지로 보인다 (예전 프롬프트 화면의 캐릭터·이미지·바이브·레퍼런스·조각 단추) */
-function useToolChips(): ToolChip[] {
+/**
+ * 손잡이 줄의 도구들 — 켜 둔 수를 배지로 보인다 (예전 프롬프트 화면의 캐릭터·이미지·바이브·레퍼런스·조각 단추).
+ * views: 결과·히스토리도 넣는다 (좁은 화면 — 탭을 옮기지 않고 프롬프트 아래에서 본다)
+ */
+function useToolChips(views: boolean): ToolChip[] {
+  const running = useGeneration((g) => g.running)
   const model = usePrompt((p) => p.params.model)
   const slots = useCharacters((s) => s.slots)
   const refs = useRefs()
@@ -76,7 +83,13 @@ function useToolChips(): ToolChip[] {
       off: !caps.characterReferences
     },
     { id: 'fragments', label: '조각', icon: Puzzle, badge: fragments },
-    { id: 'params', label: '설정', icon: SlidersHorizontal, badge: 0 }
+    { id: 'params', label: '설정', icon: SlidersHorizontal, badge: 0 },
+    ...(views
+      ? ([
+          { id: 'result', label: running ? '생성 중' : '결과', icon: Images, badge: 0 },
+          { id: 'history', label: '히스토리', icon: History, badge: 0 }
+        ] satisfies ToolChip[])
+      : [])
   ]
 }
 
@@ -84,10 +97,14 @@ function useToolChips(): ToolChip[] {
  * 프롬프트 화면 아래에 걸려 있는 도구 패널. 손잡이 줄을 위로 끌거나 도구를 누르면 열리고, 아래로 끌면 닫힌다.
  * 화면을 덮지 않고 프롬프트 칸과 위아래로 나눠 쓰며, 열린 채로 도구를 눌러 다른 도구로 바로 넘어간다 —
  * 창을 닫고 다시 여는 일 없이 프롬프트·캐릭터·이미지·바이브·레퍼런스·조각·생성 설정을 오간다.
+ * views 를 주면(좁은 화면) 결과·히스토리도 여기서 본다 — 프롬프트를 고치고 생성하고 결과를 보는 동안 탭을 옮기지 않는다.
  */
-export function ToolDrawer(props: { openCharacters: () => void }): ReactNode {
-  const state = useDrawer()
-  const chips = useToolChips()
+export function ToolDrawer(props: { openCharacters: () => void; views?: boolean }): ReactNode {
+  const stored = useDrawer()
+  const views = !!props.views
+  // 넓은 화면에는 결과·히스토리 도구가 없다 (옆에 늘 보인다) — 기억한 도구가 그것이면 캐릭터로
+  const state = !views && DRAWER_VIEWS.includes(stored.tool) ? { ...stored, tool: 'characters' as const } : stored
+  const chips = useToolChips(views)
   const root = useRef<HTMLDivElement>(null)
   /** 끄는 동안의 내용 높이 (끄지 않을 때 null) */
   const [dragging, setDragging] = useState<number | null>(null)
@@ -185,7 +202,8 @@ export function ToolDrawer(props: { openCharacters: () => void }): ReactNode {
                 if (e.detail === 0) setDrawer(pickDrawerTool(drawerState(), t.id, container()))
               }}
               className={cx(
-                'relative flex min-w-0 flex-1 flex-col items-center justify-end gap-0.5 pb-1.5 text-[11px]',
+                'relative flex min-w-0 flex-1 flex-col items-center justify-end gap-0.5 pb-1.5',
+                chips.length > 6 ? 'text-[10px] tracking-tight' : 'text-[11px]',
                 active ? 'text-accent' : t.off ? 'text-dim/50' : 'text-dim'
               )}
             >
@@ -198,7 +216,7 @@ export function ToolDrawer(props: { openCharacters: () => void }): ReactNode {
                 )}
               </span>
               <span className="max-w-full truncate">{t.label}</span>
-              {active && <span className="absolute inset-x-3 bottom-0 h-0.5 rounded-full bg-accent" />}
+              {active && <span className="absolute inset-x-2 bottom-0 h-0.5 rounded-full bg-accent" />}
             </button>
           )
         })}
@@ -213,6 +231,8 @@ export function ToolDrawer(props: { openCharacters: () => void }): ReactNode {
           {state.tool === 'refs' && <CharRefSheet inline onClose={close} />}
           {state.tool === 'fragments' && <FragmentSheet inline onClose={close} />}
           {state.tool === 'params' && <ParamsSheet inline onClose={close} />}
+          {state.tool === 'result' && <PreviewPane />}
+          {state.tool === 'history' && <HistoryPane />}
         </div>
       )}
     </div>

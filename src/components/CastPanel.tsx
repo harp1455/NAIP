@@ -6,14 +6,21 @@ import { useCharacters, type Character } from '../stores/characters'
 import { toast } from '../stores/toast'
 import { CharacterEditor } from './CharacterEditor'
 import { toastRemovedSlots } from './SlotEditor'
-import { TextArea, Toggle } from './ui'
+import { Section, TextArea, Toggle } from './ui'
 
+/** 칸마다 제목을 눌러 접고 편다 — 접은 상태는 칸별로 이 기기에 기억한다 (캐릭터를 바꿔도 그대로, 'naip-sections') */
 const FIELDS = [
-  { key: 'base', title: '고정', rows: 3, placeholder: '얼굴·체형·머리 등 늘 유지할 프롬프트' },
-  { key: 'additional', title: '가변', rows: 2, placeholder: '복장·표정·자세 등 바꿔 쓸 프롬프트' },
-  { key: 'detail', title: '디테일', rows: 2, placeholder: '뒤에 붙일 세부 묘사' },
-  { key: 'negative', title: '네거티브', rows: 2, placeholder: '이 캐릭터에서 제외할 요소' }
-] as const satisfies readonly { key: keyof Character; title: string; rows: number; placeholder: string }[]
+  { key: 'base', title: '고정', rows: 3, placeholder: '얼굴·체형·머리 등 늘 유지할 프롬프트', fold: 'panel.char.base' },
+  { key: 'additional', title: '가변', rows: 2, placeholder: '복장·표정·자세 등 바꿔 쓸 프롬프트', fold: 'panel.char.additional' },
+  { key: 'detail', title: '디테일', rows: 2, placeholder: '뒤에 붙일 세부 묘사', fold: 'panel.char.detail' },
+  { key: 'negative', title: '네거티브', rows: 2, placeholder: '이 캐릭터에서 제외할 요소', fold: 'panel.char.negative' }
+] as const satisfies readonly { key: keyof Character; title: string; rows: number; placeholder: string; fold: string }[]
+
+/** 접은 칸 제목 옆에 보일 한 줄 — 내용의 앞부분 (비었으면 "비어 있음") */
+export function fieldSummary(value: string): string {
+  const line = value.replace(/\s+/g, ' ').trim()
+  return line ? (line.length > 60 ? `${line.slice(0, 60)}…` : line) : '비어 있음'
+}
 
 /** 치는 대로 라이브러리의 그 캐릭터에 저장한다 — 그 사이 바뀐 것(변형 그룹 등)을 덮지 않게 지금 저장된 것에 덧쓴다 */
 function saveCharacterPatch(id: number, patch: Partial<Character>): void {
@@ -135,10 +142,9 @@ export function CastPanel(props: { openAdvanced: () => void }): ReactNode {
                 <Settings2 size={17} />
               </button>
             </div>
-            <div className="flex flex-col gap-1.5 px-3 pb-3">
+            <div className="flex flex-col gap-0.5 px-3 pb-3">
               {FIELDS.map((f) => (
-                <div key={f.key}>
-                  <div className="pb-0.5 text-xs text-dim">{f.title}</div>
+                <Section key={f.key} title={f.title} persistKey={f.fold} summary={fieldSummary(c[f.key])}>
                   <TextArea
                     label={`${c.name} ${f.title} 프롬프트`}
                     rows={f.rows}
@@ -146,7 +152,7 @@ export function CastPanel(props: { openAdvanced: () => void }): ReactNode {
                     onChange={(v) => saveCharacterPatch(c.id, { [f.key]: v })}
                     placeholder={f.placeholder}
                   />
-                </div>
+                </Section>
               ))}
               {c.variations.length > 0 && (
                 <button type="button" className="text-left text-xs text-dim" onClick={() => setEditing(c)}>

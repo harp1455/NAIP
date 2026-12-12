@@ -157,10 +157,13 @@ export default function App(): ReactNode {
     return onStopRequested(() => useGeneration.getState().stop())
   }, [])
 
-  // 생성을 시작하면 좁은 화면에서는 결과 탭으로 넘어가 진행을 보여 준다
+  // 생성을 시작하면 좁은 화면에서는 진행을 보여 준다 — 프롬프트 화면에서는 탭을 옮기지 않고 아래 패널에 결과를 열고
+  // (프롬프트를 바로 고쳐 다시 생성할 수 있게), 씬 화면에서는 결과 탭으로 넘어간다
   useEffect(() => {
-    if (running) setTab((t) => (t === 'prompt' || t === 'scenes' ? 'result' : t))
-  }, [running])
+    if (!running) return
+    if (!wide && tab === 'prompt') openDrawerTool('result')
+    else setTab((t) => (t === 'scenes' ? 'result' : t))
+  }, [running]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // 다른 화면에서 탭 전환을 요청할 때 (예: 씬 카드의 "이미지 보기")
   useEffect(() => {
@@ -231,7 +234,7 @@ export default function App(): ReactNode {
               <PromptPanel open={open} />
             </div>
             {/* 끌어올리는 도구 패널 — 프롬프트 칸과 화면을 위아래로 나눠 쓰고, 도구끼리는 닫지 않고 오간다 */}
-            <ToolDrawer openCharacters={() => setSheet('characters')} />
+            <ToolDrawer openCharacters={() => setSheet('characters')} views={!wide} />
             {bar}
           </aside>
         )}
