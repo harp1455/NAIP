@@ -2,6 +2,7 @@ import { useEffect, useState, type ReactNode } from 'react'
 import { ArrowDownToLine, Clapperboard, Coins, History, Image as ImageIcon, PenLine, Settings, X } from 'lucide-react'
 import { App as CapApp } from '@capacitor/app'
 import { closeTop } from './lib/back'
+import { isDrawerTool, openDrawerTool } from './lib/drawer'
 import { noteFirstUse } from './lib/lastBackup'
 import { isNative, onStopRequested } from './lib/native'
 import { watchTyping } from './lib/typing'
@@ -18,7 +19,7 @@ import { useSaver } from './stores/saver'
 import { CURRENT_BUILD, useUpdate } from './stores/update'
 import { SaveSheet } from './components/SaveSheet'
 import { ImportSheet } from './components/ImportSheet'
-import { CastDrawer } from './components/CastDrawer'
+import { ToolDrawer } from './components/ToolDrawer'
 import { CharacterSheet } from './components/CharacterSheet'
 import { DirectorSheet } from './components/DirectorSheet'
 import { FragmentSheet } from './components/FragmentSheet'
@@ -136,6 +137,9 @@ export default function App(): ReactNode {
   const importing = useImporter((s) => s.data !== null)
   const saving = useSaver((s) => s.items !== null)
   const shown: Tab = wide && tab === 'prompt' ? 'result' : tab
+  /** 프롬프트 화면(도구 패널)이 보이는가 — 보이면 이미지·바이브·레퍼런스·조각·생성 설정은 창 대신 패널에서 연다 */
+  const drawerShown = wide || shown === 'prompt'
+  const open = (s: SheetName): void => (drawerShown && isDrawerTool(s) ? openDrawerTool(s) : setSheet(s))
 
   useEffect(() => {
     // 저장소 열기 → (처음 한 번) 예전 히스토리 옮기기 → 히스토리 불러오기 → 끝나지 않은 생성 묻기
@@ -183,7 +187,7 @@ export default function App(): ReactNode {
   // .typing-hide: 글을 치는 동안 숨긴다. contents 라 감싸도 배치는 그대로다
   const bar = (
     <div className="typing-hide contents">
-      <GenerateBar openParams={() => setSheet('params')} />
+      <GenerateBar openParams={() => open('params')} />
     </div>
   )
 
@@ -224,10 +228,10 @@ export default function App(): ReactNode {
             )}
           >
             <div className="scroll-thin min-h-0 flex-1 overflow-y-auto">
-              <PromptPanel open={setSheet} />
+              <PromptPanel open={open} />
             </div>
-            {/* 끌어올리는 캐릭터 패널 — 프롬프트 칸과 화면을 위아래로 나눠 쓴다 */}
-            <CastDrawer openCharacters={() => setSheet('characters')} />
+            {/* 끌어올리는 도구 패널 — 프롬프트 칸과 화면을 위아래로 나눠 쓰고, 도구끼리는 닫지 않고 오간다 */}
+            <ToolDrawer openCharacters={() => setSheet('characters')} />
             {bar}
           </aside>
         )}
@@ -274,6 +278,7 @@ export default function App(): ReactNode {
       )}
 
       {sheet === 'characters' && <CharacterSheet onClose={() => setSheet(null)} />}
+      {sheet === 'castOptions' && <CharacterSheet initialTab="advanced" onClose={() => setSheet(null)} />}
       {sheet === 'source' && <SourceSheet onClose={() => setSheet(null)} />}
       {sheet === 'vibes' && <VibeSheet onClose={() => setSheet(null)} />}
       {sheet === 'refs' && <CharRefSheet onClose={() => setSheet(null)} />}
@@ -286,7 +291,7 @@ export default function App(): ReactNode {
         <ImageViewer
           onUseSource={() => {
             setTab('prompt')
-            setSheet('source')
+            openDrawerTool('source')
           }}
         />
       )}

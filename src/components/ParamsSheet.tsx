@@ -16,7 +16,7 @@ import { ResolutionListSheet } from './ResolutionListSheet'
 import { ResolutionSelect, resolutionPrefs } from './ResolutionSelect'
 import { IconButton, Row, Select, Sheet, SliderRow, TextInput, Toggle } from './ui'
 
-export function ParamsSheet(props: { onClose: () => void }): ReactNode {
+export function ParamsSheet(props: { onClose: () => void; inline?: boolean }): ReactNode {
   const p = usePrompt()
   const { params } = p
   const caps = modelCapabilities(params.model)
@@ -49,7 +49,7 @@ export function ParamsSheet(props: { onClose: () => void }): ReactNode {
   }
 
   return (
-    <Sheet title="생성 설정" onClose={props.onClose}>
+    <Sheet title="생성 설정" onClose={props.onClose} inline={props.inline}>
       <div className="flex flex-col divide-y divide-line">
         <Row label="모델">
           <Select label="모델" className="w-48" value={params.model} options={MODELS} onChange={p.setModel} />

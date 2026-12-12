@@ -23,7 +23,7 @@ export function listedOrigin(
   return lists.items.find((m) => m.id === originId) ?? lists.recent.find((m) => m.id === originId)
 }
 
-export function SourceSheet(props: { onClose: () => void }): ReactNode {
+export function SourceSheet(props: { onClose: () => void; inline?: boolean }): ReactNode {
   const s = useSource()
   const { width, height } = usePrompt((p) => p.params)
   const [editing, setEditing] = useState(false)
@@ -67,6 +67,7 @@ export function SourceSheet(props: { onClose: () => void }): ReactNode {
       <Sheet
         title={s.image ? (s.mask ? '인페인트' : '이미지 → 이미지') : '이미지 (i2i · 인페인트)'}
         onClose={props.onClose}
+        inline={props.inline}
         footer={
           s.image ? (
             <>

@@ -109,7 +109,7 @@ function FragmentEditor(props: { initial: Partial<Fragment>; onClose: () => void
   )
 }
 
-export function FragmentSheet(props: { onClose: () => void }): ReactNode {
+export function FragmentSheet(props: { onClose: () => void; inline?: boolean }): ReactNode {
   const s = useFragments()
   const p = usePrompt()
   const [filter, setFilter] = useState<'all' | null | number>('all')
@@ -136,6 +136,7 @@ export function FragmentSheet(props: { onClose: () => void }): ReactNode {
       <Sheet
         title="조각 (와일드카드)"
         onClose={props.onClose}
+        inline={props.inline}
         footer={
           <Button
             variant="primary"

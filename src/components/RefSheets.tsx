@@ -33,7 +33,7 @@ function useAdder(
   return [busy, error, run]
 }
 
-export function VibeSheet(props: { onClose: () => void }): ReactNode {
+export function VibeSheet(props: { onClose: () => void; inline?: boolean }): ReactNode {
   const { vibes, addVibes, patchVibe, removeVibe } = useRefs()
   const model = usePrompt((p) => p.params.model)
   const [busy, error, add] = useAdder(addVibes, 'image/*,.naiv4vibe,application/json')
@@ -41,6 +41,7 @@ export function VibeSheet(props: { onClose: () => void }): ReactNode {
     <Sheet
       title="바이브 트랜스퍼"
       onClose={props.onClose}
+      inline={props.inline}
       footer={
         <Button variant="primary" className="flex-1" disabled={busy} onClick={add}>
           <Plus size={16} />
@@ -150,7 +151,7 @@ function StrengthSlider(props: { value: number; max: number; onChange: (v: numbe
   )
 }
 
-export function CharRefSheet(props: { onClose: () => void }): ReactNode {
+export function CharRefSheet(props: { onClose: () => void; inline?: boolean }): ReactNode {
   const { charRefs, addCharRefs, patchCharRef, removeCharRef, duplicateCharRef, setAllCharRefs } = useRefs()
   const model = usePrompt((p) => p.params.model)
   const inpaint = useSource((x) => !!(x.image && x.mask))
@@ -166,6 +167,7 @@ export function CharRefSheet(props: { onClose: () => void }): ReactNode {
     <Sheet
       title="정밀 레퍼런스"
       onClose={props.onClose}
+      inline={props.inline}
       actions={
         charRefs.length > 0 && (
           <button type="button" className="h-10 px-2 text-xs text-dim" onClick={() => setAllCharRefs(!anyOn)}>
