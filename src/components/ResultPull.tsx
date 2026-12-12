@@ -47,7 +47,7 @@ export function ResultPull(props: { enabled: boolean; children: ReactNode }): Re
   const unseen = useUnseenCount()
   const thumb = useHistory((h) => h.recent[0]?.thumb)
   const root = useRef<HTMLDivElement>(null)
-  /** 끄는 동안 덮개의 높이(px) — 끄지 않을 때 null */
+  /** 끄는 동안 덮개가 내려온 길이(px) — 끄지 않을 때 null */
   const [drag, setDrag] = useState<number | null>(null)
   const pointer = useRef<{ id: number; y: number; moved: boolean } | null>(null)
   const shown = props.enabled && open
@@ -86,7 +86,7 @@ export function ResultPull(props: { enabled: boolean; children: ReactNode }): Re
   const progress = g.running && g.total > 0 ? Math.round(((g.done + g.failed) / g.total) * 100) : 0
 
   return (
-    <div ref={root} className="relative flex min-h-0 flex-1 flex-col">
+    <div ref={root} className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
       {text && (
         <div
           role="button"
@@ -114,9 +114,10 @@ export function ResultPull(props: { enabled: boolean; children: ReactNode }): Re
           data-testid="result-pull"
           className={cx(
             'absolute inset-x-0 top-0 z-20 flex flex-col overflow-hidden bg-bg shadow-[0_8px_24px_rgba(0,0,0,0.5)]',
-            drag === null && 'transition-[height] duration-200 ease-out motion-reduce:transition-none'
+            drag === null && 'transition-transform duration-200 ease-out motion-reduce:transition-none'
           )}
-          style={{ height: drag ?? '100%' }}
+          // 끄는 동안에는 결과 화면이 통째로 손가락을 따라 내려오고 올라간다 (찌그러지지 않게 높이는 늘 영역 전체)
+          style={{ height: '100%', transform: drag === null ? undefined : `translateY(calc(${drag}px - 100%))` }}
         >
           {shown && drag === null && <BackCloses onClose={() => setOpen(false)} />}
           <PreviewPane />
