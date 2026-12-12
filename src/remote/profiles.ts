@@ -102,13 +102,23 @@ function newId(): string {
   return `p${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`
 }
 
+/** 마지막 연결 테스트 — ok: 네 단계 모두 됨 · partial: 올리기는 되지만 공개 주소가 없거나 안 열림 · fail: 키·버킷 문제 */
+export type TestVerdict = 'ok' | 'partial' | 'fail'
+
+export interface R2TestNote {
+  verdict: TestVerdict
+  at: number
+}
+
 interface R2State {
   profiles: R2Profile[]
   defaultId: string | null
+  tests: Record<string, R2TestNote>
   add: (p: Omit<R2Profile, 'id'>) => string
   patch: (id: string, p: Partial<Omit<R2Profile, 'id'>>) => void
   remove: (id: string) => void
   setDefault: (id: string) => void
+  noteTest: (id: string, verdict: TestVerdict, at?: number) => void
 }
 
 export const useR2 = create<R2State>()(
@@ -116,6 +126,7 @@ export const useR2 = create<R2State>()(
     (set, get) => ({
       profiles: [],
       defaultId: null,
+      tests: {},
       add: (p) => {
         const id = newId()
         set((s) => ({ profiles: [...s.profiles, { ...cleanProfile(p), id }], defaultId: s.defaultId ?? id }))
@@ -128,12 +139,16 @@ export const useR2 = create<R2State>()(
       remove: (id) => {
         set((s) => {
           const profiles = s.profiles.filter((x) => x.id !== id)
-          return { profiles, defaultId: s.defaultId === id ? (profiles[0]?.id ?? null) : s.defaultId }
+          const { [id]: _gone, ...tests } = s.tests
+          return { profiles, tests, defaultId: s.defaultId === id ? (profiles[0]?.id ?? null) : s.defaultId }
         })
         void writeR2Keys(id, null).catch(() => {})
       },
       setDefault: (id) => {
         if (get().profiles.some((x) => x.id === id)) set({ defaultId: id })
+      },
+      noteTest: (id, verdict, at = Date.now()) => {
+        if (get().profiles.some((x) => x.id === id)) set((s) => ({ tests: { ...s.tests, [id]: { verdict, at } } }))
       }
     }),
     {
@@ -145,9 +160,13 @@ export const useR2 = create<R2State>()(
           ? p.profiles.filter((x): x is R2Profile => !!x && typeof x.id === 'string').map((x) => ({ ...BLANK_PROFILE, ...x }))
           : []
         const defaultId = profiles.some((x) => x.id === p.defaultId) ? (p.defaultId as string) : (profiles[0]?.id ?? null)
-        return { ...current, profiles, defaultId }
+        const tests: Record<string, R2TestNote> = {}
+        for (const [id, t] of Object.entries(p.tests ?? {})) {
+          if (profiles.some((x) => x.id === id) && t && ['ok', 'partial', 'fail'].includes(t.verdict)) tests[id] = { verdict: t.verdict, at: Number(t.at) || 0 }
+        }
+        return { ...current, profiles, defaultId, tests }
       },
-      partialize: (s) => ({ profiles: s.profiles, defaultId: s.defaultId })
+      partialize: (s) => ({ profiles: s.profiles, defaultId: s.defaultId, tests: s.tests })
     }
   )
 )
@@ -196,4 +215,45 @@ export async function s3For(profile: R2Profile, transport: Transport = defaultTr
     { endpoint: r2Endpoint(profile.accountId, profile.jurisdiction), region: 'auto', bucket: profile.bucket, ...k },
     transport
   )
+}
+
+/** 연결 테스트 결과 → 한 줄 판정 */
+export function testVerdict(results: readonly { ok: boolean; skipped?: boolean }[]): TestVerdict {
+  if (!results[0]?.ok || !results[1]?.ok) return 'fail'
+  return results[2]?.ok ? 'ok' : 'partial'
+}
+
+/** 키 앞뒤만 보인다 ('6b1d…09fa') — 화면용, 로그에도 쓰지 않는다 */
+export function maskKey(s: string): string {
+  const t = s.trim()
+  return t.length > 10 ? `${t.slice(0, 4)}…${t.slice(-4)}` : t ? '••••' : ''
+}
+
+/**
+ * 연결 저장 — 새 연결이면 키가 꼭 있어야 하고, 고칠 때는 키를 새로 적었을 때만 바꾼다.
+ * 키는 기기 키 저장소(secrets)에만, 나머지는 naip-r2(백업에 안 들어감)에. 저장한 연결 id를 돌려준다.
+ */
+export async function saveProfile(id: string | null, fields: Omit<R2Profile, 'id'>, keys: R2Keys | null): Promise<string> {
+  const clean = cleanProfile(fields)
+  const problem = profileProblem(clean)
+  if (problem) throw new Error(problem)
+  const typed = keys && (keys.accessKeyId.trim() || keys.secretAccessKey.trim()) ? keys : null
+  if (typed && (!typed.accessKeyId.trim() || !typed.secretAccessKey.trim())) throw new Error('Access Key ID와 Secret Access Key를 둘 다 적어 주세요')
+  if (/\s/.test(typed?.accessKeyId.trim() ?? '') || /\s/.test(typed?.secretAccessKey.trim() ?? '')) throw new Error('키 가운데에 빈칸이 있습니다 — 복사한 값을 다시 붙여 넣어 주세요')
+  const store = useR2.getState()
+  if (id) {
+    if (!store.profiles.some((x) => x.id === id)) throw new Error('이 연결은 이미 지워졌습니다')
+    if (typed) await writeR2Keys(id, typed)
+    store.patch(id, clean)
+    return id
+  }
+  if (!typed) throw new Error('Access Key ID와 Secret Access Key를 적어 주세요')
+  const newId = store.add(clean)
+  try {
+    await writeR2Keys(newId, typed)
+  } catch (e) {
+    useR2.getState().remove(newId)
+    throw new Error(`키를 기기에 저장하지 못했습니다: ${(e as Error).message}`)
+  }
+  return newId
 }
