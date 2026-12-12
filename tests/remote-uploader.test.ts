@@ -273,6 +273,19 @@ describe('useUploads', () => {
     expect(f.puts.map((p) => p.key)).toEqual(['cast/GM/01.webp', 'cast/GM/02.webp', 'cast/GM/02.webp'])
   })
 
+  it('refuses to start without keys and leaves no job behind', async () => {
+    setUploadEnvForTests({
+      repo: async () => repo,
+      profile: () => profile,
+      deps: async () => {
+        throw new S3Error(0, 'NoKeys')
+      }
+    })
+    await expect(useUploads.getState().start(profile, 'x', null, [entry(1)], 'skip')).rejects.toThrow(/키가 저장돼 있지 않습니다/)
+    expect(await repo.openJobs()).toEqual([])
+    expect(useUploads.getState().job).toBeNull()
+  })
+
   it('cancels the rest when paused', async () => {
     await repo.createJob({ id: 9, profileId: 'r', label: 'x', projectId: null, policy: 'skip', created: 9 }, [entry(1), entry(2)].map((e) => ({ key: e.key, entry: JSON.stringify(e) })))
     await useUploads.getState().resumeOpen()

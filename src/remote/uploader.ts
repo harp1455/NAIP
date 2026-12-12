@@ -337,7 +337,13 @@ export const useUploads = create<UploadState>()((set, get) => {
     if (!j0 || j0.running || j0.finished) return
     control = 'run'
     patchJob(() => ({ running: true, paused: false, error: null, runningSince: Date.now() }))
-    const repo = await env.repo()
+    let repo: RemoteRepo
+    try {
+      repo = await env.repo()
+    } catch (e) {
+      patchJob((j) => ({ ...stopClock(j), paused: true, error: `저장소를 열지 못했습니다: ${(e as Error).message}` }))
+      return
+    }
     let outcome: RunOutcome
     try {
       const profile = env.profile(j0.profileId)
@@ -407,6 +413,12 @@ export const useUploads = create<UploadState>()((set, get) => {
       if (cur && !cur.finished) throw new Error('끝나지 않은 올리기가 있습니다 — 이어 올리거나 취소해 주세요')
       if (!entries.length) throw new Error('올릴 그림이 없습니다')
       const repo = await env.repo()
+      // 키가 없으면 작업을 만들기 전에 알린다 (빈 작업이 대기열에 남지 않게)
+      try {
+        await env.deps(profile, repo)
+      } catch (e) {
+        throw new Error(describeS3Error(e))
+      }
       let id = Date.now()
       while (await repo.job(id)) id++
       await repo.createJob(

@@ -204,12 +204,16 @@ export function describeS3Error(e: unknown): string {
         return '권한이 없습니다 — 키에 이 버킷의 읽기·쓰기 권한이 있는지 확인해 주세요'
       case 'NoSuchBucket':
         return '버킷이 없습니다 — 버킷 이름과 Account ID(관할 포함)를 확인해 주세요'
+      case 'RequestTimeTooSkewed':
+        return '기기 시계가 15분 넘게 틀려 저장소가 요청을 거절했습니다 — 휴대폰의 날짜·시간을 자동으로 맞춰 주세요'
       case 'PreconditionFailed':
         return '그 사이 원격 파일이 바뀌어 멈췄습니다'
       case 'NoSuchKey':
       case 'NotFound':
         return '파일이 없습니다'
       default:
+        // HEAD는 본문이 없어 오류 종류를 모른다 — 상태 코드로만 말한다
+        if (e.status === 401 || e.status === 403) return `권한이 없거나 키가 맞지 않습니다 (${e.status}) — 키와 버킷 권한을 확인해 주세요`
         return e.status >= 500 ? `저장소 서버 오류 (${e.status}) — 잠시 뒤 다시 해 보세요` : `${e.code} (${e.status})`
     }
   }
