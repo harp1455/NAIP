@@ -132,12 +132,12 @@ body.typing .typing-hide {
   display: none;
 }
 
-/* 끌어올리는 도구 패널(ToolDrawer) — 글을 치는 동안: 패널 안에서 치면 패널이 화면을 다 쓰고, 위 프롬프트 칸에서 치면 패널은 손잡이만 남긴다 */
-body.typing .tool-drawer:focus-within {
+/* 끌어올리는 캐릭터 패널(CastDrawer) — 글을 치는 동안: 패널 안에서 치면 패널이 화면을 다 쓰고, 위 프롬프트 칸에서 치면 패널은 손잡이만 남긴다 */
+body.typing .cast-drawer:focus-within {
   height: 100% !important;
 }
 
-body.typing .tool-drawer:not(:focus-within) {
+body.typing .cast-drawer:not(:focus-within) {
   height: 52px !important;
 }
 

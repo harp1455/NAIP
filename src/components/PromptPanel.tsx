@@ -1,10 +1,12 @@
 import { useMemo, useState, type ReactNode } from 'react'
-import { ChevronDown, FileSearch, ScanText, Wand2 } from 'lucide-react'
+import { ChevronDown, FileSearch, Image as ImageIcon, Layers, Puzzle, ScanFace, ScanText, Users, Wand2 } from 'lucide-react'
+import { openCastDrawer } from '../lib/drawer'
 import { modelCapabilities, promptTokenLimit, isMediumEffortModel, MEDIUM_EFFORT_FIXED, sentModelFor } from '../nai/models'
 import { fromMetadata } from '../lib/apply'
 import { pickImageFiles } from '../lib/image'
 import { readImageSettings } from '../lib/metadata'
 import { useDeferredTokenCounts } from '../lib/tokens'
+import { referencesForModel } from '../nai/reference'
 import { cx } from '../lib/util'
 import { checkPeopleCount, createDrawState, resolveCast } from '../nai/cast'
 import { useCharacters } from '../stores/characters'
@@ -13,6 +15,7 @@ import { useFragments } from '../stores/fragments'
 import { promptTokenTexts } from '../stores/generation'
 import { useImporter } from '../stores/importer'
 import { hasUnsavedPrompt, mergePromptParts, usePrompt } from '../stores/prompt'
+import { useRefs } from '../stores/refs'
 import { useSource } from '../stores/source'
 import { RecentAdditionalButton } from './RecentPromptSheet'
 import { ResolutionSelect } from './ResolutionSelect'
@@ -66,9 +69,11 @@ function ToolButton(props: {
 export function PromptPanel(props: { open: (s: SheetName) => void }): ReactNode {
   const p = usePrompt()
   const { slots, characters, options, cursors } = useCharacters()
+  const refs = useRefs()
   const source = useSource()
   const fragments = useFragments((f) => f.fragments)
   const fragmentFolders = useFragments((f) => f.folders)
+  const fragmentCount = fragments.length
   const importSettings = (): void => {
     void pickImageFiles().then(async ([file]) => {
       if (!file) return
@@ -90,6 +95,7 @@ export function PromptPanel(props: { open: (s: SheetName) => void }): ReactNode 
     [slots, options, characters, cursors, caps.maxCharacters]
   )
   const activeChars = castPreview.chars
+  const activeSlots = slots.filter((x) => x.enabled).length
   const countCheck = checkPeopleCount(mergePromptParts(p), activeChars.length)
   // 토큰 수는 생성 전 토큰 경고·"보낼 문장 보기"와 같은 문장으로 센다 — 배경 투명 태그·V5 자동 문구·퀄리티 태그·UC 프리셋까지
   // (예전에는 배경 투명 태그를 빼고 세어, 표시는 한도 아래인데 생성을 누르면 한도를 넘었다고 물었다).
@@ -184,7 +190,34 @@ export function PromptPanel(props: { open: (s: SheetName) => void }): ReactNode 
         />
       </Section>
 
-      {/* 캐릭터·이미지·바이브·레퍼런스·조각·생성 설정은 화면 아래의 끌어올리는 도구 패널에 있다 (ToolDrawer) */}
+      <div className="mt-1 flex gap-1">
+        <ToolButton
+          icon={<Users size={16} />}
+          label="캐릭터"
+          badge={activeSlots}
+          onClick={openCastDrawer}
+        />
+        <ToolButton
+          icon={<ImageIcon size={16} />}
+          label={source.image ? (source.mask ? '인페인트' : 'i2i') : '이미지'}
+          badge={source.image ? 1 : 0}
+          onClick={() => props.open('source')}
+        />
+        <ToolButton
+          icon={<Layers size={16} />}
+          label="바이브"
+          badge={caps.vibes ? refs.vibes.filter((v) => v.enabled).length : 0}
+          disabled={!caps.vibes}
+          onClick={() => props.open('vibes')}
+        />
+        <ToolButton
+          icon={<ScanFace size={16} />}
+          label="레퍼런스"
+          badge={referencesForModel(refs.charRefs, p.params.model, !!(source.image && source.mask)).length}
+          disabled={!caps.characterReferences}
+          onClick={() => props.open('refs')}
+        />
+      </div>
       {countCheck?.conflict && (
         <button
           type="button"
@@ -199,7 +232,12 @@ export function PromptPanel(props: { open: (s: SheetName) => void }): ReactNode 
         </button>
       )}
 
-      <div className="mt-1 flex gap-1">
+      <div className="flex gap-1">
+        <ToolButton
+          icon={<Puzzle size={16} />}
+          label={fragmentCount ? `조각 ${fragmentCount}` : '조각'}
+          onClick={() => props.open('fragments')}
+        />
         <ToolButton icon={<Wand2 size={16} />} label="디렉터 툴" onClick={() => useDirector.getState().show()} />
         <ToolButton icon={<FileSearch size={16} />} label="설정 불러오기" onClick={importSettings} />
       </div>

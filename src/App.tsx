@@ -2,7 +2,6 @@ import { useEffect, useState, type ReactNode } from 'react'
 import { ArrowDownToLine, Clapperboard, Coins, History, Image as ImageIcon, PenLine, Settings, X } from 'lucide-react'
 import { App as CapApp } from '@capacitor/app'
 import { closeTop } from './lib/back'
-import { isDrawerTool, openDrawerTool } from './lib/drawer'
 import { noteFirstUse } from './lib/lastBackup'
 import { isNative, onStopRequested } from './lib/native'
 import { watchTyping } from './lib/typing'
@@ -19,7 +18,7 @@ import { useSaver } from './stores/saver'
 import { CURRENT_BUILD, useUpdate } from './stores/update'
 import { SaveSheet } from './components/SaveSheet'
 import { ImportSheet } from './components/ImportSheet'
-import { ToolDrawer } from './components/ToolDrawer'
+import { CastDrawer } from './components/CastDrawer'
 import { CharacterSheet } from './components/CharacterSheet'
 import { DirectorSheet } from './components/DirectorSheet'
 import { FragmentSheet } from './components/FragmentSheet'
@@ -137,9 +136,6 @@ export default function App(): ReactNode {
   const importing = useImporter((s) => s.data !== null)
   const saving = useSaver((s) => s.items !== null)
   const shown: Tab = wide && tab === 'prompt' ? 'result' : tab
-  /** 프롬프트 화면(도구 패널)이 보이는가 — 보이면 이미지·바이브·레퍼런스·조각·생성 설정은 창 대신 패널에서 연다 */
-  const drawerShown = wide || shown === 'prompt'
-  const open = (s: SheetName): void => (drawerShown && isDrawerTool(s) ? openDrawerTool(s) : setSheet(s))
 
   useEffect(() => {
     // 저장소 열기 → (처음 한 번) 예전 히스토리 옮기기 → 히스토리 불러오기 → 끝나지 않은 생성 묻기
@@ -157,13 +153,11 @@ export default function App(): ReactNode {
     return onStopRequested(() => useGeneration.getState().stop())
   }, [])
 
-  // 생성을 시작하면 좁은 화면에서는 진행을 보여 준다 — 프롬프트 화면에서는 탭을 옮기지 않고 아래 패널에 결과를 열고
-  // (프롬프트를 바로 고쳐 다시 생성할 수 있게), 씬 화면에서는 결과 탭으로 넘어간다
+  // 생성을 시작하면 씬 화면에서만 결과 탭으로 넘어간다. 프롬프트 화면에서는 그대로 머물고, 위의 결과 줄에서
+  // 진행을 보고 끌어내려 결과를 본다 (ResultPull) — 프롬프트를 바로 고쳐 다시 생성할 수 있게
   useEffect(() => {
-    if (!running) return
-    if (!wide && tab === 'prompt') openDrawerTool('result')
-    else setTab((t) => (t === 'scenes' ? 'result' : t))
-  }, [running]) // eslint-disable-line react-hooks/exhaustive-deps
+    if (running) setTab((t) => (t === 'scenes' ? 'result' : t))
+  }, [running])
 
   // 다른 화면에서 탭 전환을 요청할 때 (예: 씬 카드의 "이미지 보기")
   useEffect(() => {
@@ -190,7 +184,7 @@ export default function App(): ReactNode {
   // .typing-hide: 글을 치는 동안 숨긴다. contents 라 감싸도 배치는 그대로다
   const bar = (
     <div className="typing-hide contents">
-      <GenerateBar openParams={() => open('params')} />
+      <GenerateBar openParams={() => setSheet('params')} />
     </div>
   )
 
@@ -231,10 +225,10 @@ export default function App(): ReactNode {
             )}
           >
             <div className="scroll-thin min-h-0 flex-1 overflow-y-auto">
-              <PromptPanel open={open} />
+              <PromptPanel open={setSheet} />
             </div>
-            {/* 끌어올리는 도구 패널 — 프롬프트 칸과 화면을 위아래로 나눠 쓰고, 도구끼리는 닫지 않고 오간다 */}
-            <ToolDrawer openCharacters={() => setSheet('characters')} views={!wide} />
+            {/* 끌어올리는 캐릭터 패널 — 프롬프트 칸과 화면을 위아래로 나눠 쓴다 */}
+            <CastDrawer openAdvanced={() => setSheet('characters')} />
             {bar}
           </aside>
         )}
@@ -294,7 +288,7 @@ export default function App(): ReactNode {
         <ImageViewer
           onUseSource={() => {
             setTab('prompt')
-            openDrawerTool('source')
+            setSheet('source')
           }}
         />
       )}

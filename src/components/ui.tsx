@@ -33,37 +33,9 @@ interface SheetProps {
   flush?: boolean
   /** 이미지 뷰어 위에 띄운다 */
   top?: boolean
-  /**
-   * 화면을 덮지 않고 놓인 자리(끌어올리는 도구 패널)에 그대로 그린다 — 닫기 단추·뒤로가기는 패널이 맡는다.
-   * 제목은 작은 한 줄로, 아래 단추 줄은 패널 아래에 붙는다
-   */
-  inline?: boolean
 }
 
 export function Sheet(props: SheetProps): ReactNode {
-  return props.inline ? <InlineSheet {...props} /> : <OverlaySheet {...props} />
-}
-
-function InlineSheet(props: SheetProps): ReactNode {
-  return (
-    <div className="flex min-h-0 flex-1 flex-col">
-      <div className={cx('scroll-thin min-h-0 flex-1 overflow-y-auto overscroll-contain', !props.flush && 'px-3 pb-3 pt-1')}>
-        <div className="flex min-h-8 items-center gap-2">
-          <h2 className="min-w-0 flex-1 truncate text-xs text-dim">{props.title}</h2>
-          {props.actions}
-        </div>
-        {props.children}
-      </div>
-      {props.footer && (
-        <footer className="shrink-0 border-t border-line">
-          <div className="flex gap-2 px-3 py-2">{props.footer}</div>
-        </footer>
-      )}
-    </div>
-  )
-}
-
-function OverlaySheet(props: SheetProps): ReactNode {
   useBackClose(props.onClose)
   useLayoutEffect(() => void settleSuggestOffset(), [])
   // 머리 줄을 아래로 끌어내려 닫는다 (단추를 누른 것은 끌기로 보지 않는다)
