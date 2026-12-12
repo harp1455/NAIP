@@ -41,6 +41,7 @@ import { FolderKanban } from 'lucide-react' // ── Phase 5
 import { ProjectPane } from './components/project/ProjectPane' // ── Phase 5
 import { StorageScreens } from './components/StorageScreens'
 import { useStorageBoot } from './stores/storage'
+import { resumeOpenUploads } from './remote/uploader'
 
 type Tab = 'prompt' | 'scenes' | 'result' | 'history' | 'project' | 'settings' // ── Phase 5: project
 
@@ -144,7 +145,12 @@ export default function App(): ReactNode {
 
   useEffect(() => {
     // 저장소 열기 → (처음 한 번) 예전 히스토리 옮기기 → 히스토리 불러오기 → 끝나지 않은 생성 묻기
-    void useStorageBoot.getState().boot()
+    void useStorageBoot
+      .getState()
+      .boot()
+      // 앱이 꺼져 멈춘 R2 올리기 — 멈춘 상태로 불러온다 (이어 올리기는 내보내기 화면에서)
+      .then(() => resumeOpenUploads())
+      .catch(() => {})
     // 토큰을 암호화 저장소에서 읽은 뒤에 계정 정보와 새 빌드를 확인한다 (비공개 저장소면 GitHub 토큰이 필요)
     void useSettings
       .getState()

@@ -7,6 +7,7 @@
  */
 import type { Params } from '../stores/prompt'
 import type { ReferenceType } from '../nai/reference'
+import type { ProtocolSettings } from './protocol'
 
 export type { Params as ProjectParams }
 
@@ -384,6 +385,42 @@ export interface PickedImage {
   situation?: string
   /** 마지막으로 내보낸 경로·시각·크기 */
   exported?: { path: string; at: number; bytes?: number; /** ZIP으로만 내보냄 (기기에 이 경로의 파일이 없음) */ zip?: true }
+  /**
+   * 이미지 코드 (예: 01) — 남김이고 이름이 있는 그림에 캐릭터마다 넣은 순서대로 매긴다(sort.assignPickCodes).
+   * 한 번 받은 코드는 그림을 더하거나 빼도 바뀌지 않는다 (채팅 프롬프트의 코드가 깨지지 않게)
+   */
+  code?: string
+}
+
+/** "뽑아 둔 그림 정리" 코드 규칙 — {n} 캐릭터 안 번호(형식 {n:02} → 01), {character}, {situation} */
+export interface SortCodeSettings {
+  pattern: string
+  start: number
+}
+
+export const DEFAULT_SORT_CODES: SortCodeSettings = { pattern: '{n:02}', start: 1 }
+
+/** 외부 저장소(R2)에 올릴 때의 경로 */
+export interface SortRemoteSettings {
+  /**
+   * 확장자를 뺀 경로 템플릿. 변수: {project} {character} {situation} {code} {index} {filename}.
+   * 예: {character}/{code} → GM/01.webp
+   */
+  pathTemplate: string
+  /** 캐릭터 이름 → 주소에 쓸 폴더 이름 (예: 도윤 → GM). 없으면 이름 그대로 */
+  folders: Record<string, string>
+}
+
+export const DEFAULT_SORT_REMOTE: SortRemoteSettings = { pathTemplate: '{character}/{code}', folders: {} }
+
+/** 프로젝트가 기억하는 외부 저장소 선택 */
+export interface ProjectRemoteSettings {
+  /** 연결 프로필 id (없으면 기본 연결) */
+  profileId: string | null
+  /** 올릴 폴더 (접두어). undefined면 프로필의 기본 경로 */
+  prefix?: string
+  /** 원격에 내 기록과 다른 파일이 있을 때 */
+  policy: 'overwrite' | 'skip'
 }
 
 // ── 프로젝트 ──────────────────────────────────────────────────────────────────
@@ -432,6 +469,14 @@ export interface Project {
   picks?: PickedImage[]
   /** sort 방식에서 내보낼 폴더 이름 (비우면 프로젝트 이름) */
   sortFolder?: string
+  /** sort 방식 이미지 코드 규칙 (없으면 DEFAULT_SORT_CODES) */
+  sortCodes?: SortCodeSettings
+  /** sort 방식 외부 저장소 경로 (없으면 DEFAULT_SORT_REMOTE) */
+  sortRemote?: SortRemoteSettings
+  /** 외부 저장소(R2) 선택 — 두 방식 공통 */
+  remote?: ProjectRemoteSettings
+  /** 채팅용 이미지 프로토콜 설정 (없으면 DEFAULT_PROTOCOL) */
+  protocol?: ProtocolSettings
 }
 
 /** 히스토리 이미지에 붙일 분류 표시 — 리드가 HistoryMeta에 `project` 같은 필드로 저장한다 */

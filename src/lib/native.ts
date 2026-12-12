@@ -6,6 +6,14 @@ import { sleep } from './util'
 /** android/app/src/main/java/.../NaipNativePlugin.java 와 짝 */
 interface NaipNativePlugin extends Plugin {
   httpGet(opts: { url: string; token?: string }): Promise<{ status: number; body: string }>
+  /** 외부 저장소(R2) 요청 — 헤더는 받은 그대로 보내고(서명은 JS에서), 응답 본문은 글자(최대 2MB) */
+  httpRequest(opts: {
+    method: string
+    url: string
+    headers: Record<string, string>
+    bodyBase64?: string
+    timeoutMs?: number
+  }): Promise<{ status: number; headers: Record<string, string>; body: string }>
   installUpdate(opts: { url: string; token?: string }): Promise<void>
   saveToGallery(opts: {
     base64: string
@@ -152,6 +160,17 @@ export async function githubGet(url: string, token?: string): Promise<{ status: 
     }
   })
   return { status: res.status, body: await res.text() }
+}
+
+/** 외부 저장소(R2) 요청 — 네이티브에서만 (웹뷰 CORS와 무관). 연결이 안 되면 reject(code: 예외 종류) */
+export function nativeHttpRequest(opts: {
+  method: string
+  url: string
+  headers: Record<string, string>
+  bodyBase64?: string
+  timeoutMs?: number
+}): Promise<{ status: number; headers: Record<string, string>; body: string }> {
+  return NaipNative.httpRequest(opts)
 }
 
 /** APK를 내려받아 설치 화면을 띄운다. 웹에서는 다운로드 주소를 연다 */

@@ -11,6 +11,7 @@ import { BUILTIN_RESOLUTIONS } from '../nai/resolutionList'
 import { ResolutionListSheet } from './ResolutionListSheet'
 import { V5Gauge } from './V5Gauge'
 import { StorageGroup } from './StorageSettings'
+import { R2Settings } from './remote/R2Settings'
 import { Button, IconButton, Row, Select, SliderRow, TextInput, Toggle } from './ui'
 
 // ── Phase 4: 백업·복원 화면은 열 때만 불러온다 (src/backup 이 첫 화면 번들에 들어가지 않게)
@@ -403,6 +404,10 @@ export function SettingsPane(): ReactNode {
 
         <Group title="저장 공간">
           <StorageGroup />
+        </Group>
+
+        <Group title="외부 저장소 (R2)">
+          <R2Settings />
         </Group>
 
         <UpdateGroup />

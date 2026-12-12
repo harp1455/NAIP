@@ -67,6 +67,47 @@ export const MIGRATIONS: string[][] = [
       updated INTEGER NOT NULL,
       PRIMARY KEY (batch_id, idx)
     )`
+  ],
+  // v2: 외부 저장소(Cloudflare R2 등)에 올린 기록과 올리기 대기열 (src/storage/remote-repo.ts)
+  [
+    `CREATE TABLE remote_objects (
+      profile_id TEXT NOT NULL,        -- 연결 프로필 id (src/remote/profiles.ts)
+      key TEXT NOT NULL,               -- 객체 키 (cast/GM/01.webp)
+      image_id INTEGER,                -- 올린 히스토리 그림 (NAIP 밖에서 넣은 파일·표시 파일이면 NULL)
+      project_id TEXT,
+      ref TEXT,                        -- pick:<id> | slot:<조합 키>#<칸> | file:<id>
+      source_sig TEXT,                 -- 그림 id + 변환 설정 — 같으면 같은 결과로 본다
+      sha256 TEXT,                     -- 올린 바이트의 SHA-256 (x-amz-meta-sha256과 같다)
+      bytes INTEGER NOT NULL DEFAULT 0,
+      mime TEXT,
+      etag TEXT,
+      uploaded_at INTEGER NOT NULL,
+      check_status TEXT,               -- 공개 주소 검사 결과 (ok | forbidden | not-found …)
+      checked_at INTEGER,
+      PRIMARY KEY (profile_id, key)
+    )`,
+    'CREATE INDEX idx_remote_image ON remote_objects(image_id)',
+    `CREATE TABLE upload_jobs (
+      id INTEGER PRIMARY KEY,
+      profile_id TEXT NOT NULL,
+      label TEXT NOT NULL,
+      project_id TEXT,
+      policy TEXT NOT NULL,            -- 원격에 기록과 다른 파일이 있을 때: overwrite | skip
+      created INTEGER NOT NULL,
+      state TEXT NOT NULL              -- open | done | cancelled
+    )`,
+    `CREATE TABLE upload_items (
+      job_id INTEGER NOT NULL,
+      idx INTEGER NOT NULL,
+      key TEXT NOT NULL,
+      entry TEXT NOT NULL,             -- UploadEntry JSON (그림 id·변환 설정 — 바이트는 담지 않는다)
+      state TEXT NOT NULL,             -- pending | uploading | done | skipped | failed | cancelled
+      attempts INTEGER NOT NULL DEFAULT 0,
+      error TEXT,
+      bytes INTEGER NOT NULL DEFAULT 0,
+      updated INTEGER NOT NULL,
+      PRIMARY KEY (job_id, idx)
+    )`
   ]
 ]
 

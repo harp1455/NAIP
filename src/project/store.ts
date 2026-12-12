@@ -35,6 +35,7 @@ import type {
   ProjectMode,
   ProjectParams
 } from './types'
+import { normalizeProtocolPresets, type ProtocolPreset, type ProtocolPresetBody } from './protocol'
 
 type ProjectPatch = Partial<Omit<Project, 'id' | 'createdAt' | 'items'>>
 
@@ -42,6 +43,8 @@ interface ProjectsState {
   projects: Project[]
   activeId: string | null
   presets: PlatformPreset[]
+  /** 채팅용 이미지 프로토콜 프리셋 (내가 저장한 것 — 기본 프리셋은 protocol.ts) */
+  protocolPresets: ProtocolPreset[]
 
   create: (name: string, params?: Partial<ProjectParams>, mode?: ProjectMode) => string
   patch: (id: string, p: ProjectPatch) => void
@@ -121,10 +124,17 @@ interface ProjectsState {
   /** 프로젝트에서만 뺀다 (원본은 그대로) */
   removePicks: (projectId: string, imageIds: readonly number[]) => void
   markPicksExported: (projectId: string, done: readonly { id: number; path: string; bytes?: number; zip?: boolean }[]) => void
+  /** 정리 방식 이미지 코드 — 코드 없는 그림에 매기기 / 모두 다시 매기기 / 하나 고치기 */
+  assignPickCodes: (projectId: string) => void
+  renumberPickCodes: (projectId: string) => void
+  setPickCode: (projectId: string, imageId: number, code: string) => void
 
   // ── 변환 프리셋 (사용자 정의만)
   savePreset: (p: Omit<PlatformPreset, 'id'> & { id?: string }) => string
   removePreset: (id: string) => void
+  /** 같은 이름이 있으면 덮어쓴다. id를 돌려준다 */
+  saveProtocolPreset: (name: string, settings: ProtocolPresetBody) => string
+  removeProtocolPreset: (id: string) => void
 }
 
 let lastSaveWarning = 0
@@ -168,7 +178,7 @@ function storage(): StateStorage {
   }
 }
 
-type Persisted = Pick<ProjectsState, 'projects' | 'activeId' | 'presets'>
+type Persisted = Pick<ProjectsState, 'projects' | 'activeId' | 'presets' | 'protocolPresets'>
 
 /**
  * 이 실행(앱 프로세스)에서 조합에 넣은 그림 id — 디스크의 프로젝트 기록에 닿았는지 알 수 없다.
@@ -213,6 +223,7 @@ export const useProjects = create<ProjectsState>()(
         projects: [],
         activeId: null,
         presets: [],
+        protocolPresets: [],
 
         create: (name, params, mode) => {
           const p = model.createProject(name, params, Date.now(), mode)
@@ -449,6 +460,9 @@ export const useProjects = create<ProjectsState>()(
         patchPick: (projectId, imageId, patch) => update(projectId, (p) => sort.patchPick(p, imageId, patch)),
         removePicks: (projectId, imageIds) => update(projectId, (p) => sort.removePicks(p, imageIds)),
         markPicksExported: (projectId, done) => update(projectId, (p) => sort.markPicksExported(p, done)),
+        assignPickCodes: (projectId) => update(projectId, (p) => sort.assignPickCodes(p)),
+        renumberPickCodes: (projectId) => update(projectId, (p) => sort.renumberPickCodes(p)),
+        setPickCode: (projectId, imageId, code) => update(projectId, (p) => sort.setPickCode(p, imageId, code)),
 
         savePreset: (preset) => {
           const id = preset.id ?? model.newId()
@@ -464,14 +478,23 @@ export const useProjects = create<ProjectsState>()(
           set((s) => ({
             presets: s.presets.filter((p) => p.id !== id),
             projects: s.projects.map((p) => (p.convertPresetId === id ? { ...p, convertPresetId: null } : p))
-          }))
+          })),
+        saveProtocolPreset: (name, settings) => {
+          const clean = name.trim() || '이름 없는 프로토콜'
+          const list = normalizeProtocolPresets(get().protocolPresets)
+          const id = list.find((x) => x.name === clean)?.id ?? model.newId()
+          const next: ProtocolPreset = { id, name: clean, settings: { ...settings } }
+          set({ protocolPresets: list.some((x) => x.id === id) ? list.map((x) => (x.id === id ? next : x)) : [...list, next] })
+          return id
+        },
+        removeProtocolPreset: (id) => set((s) => ({ protocolPresets: normalizeProtocolPresets(s.protocolPresets).filter((x) => x.id !== id) }))
       }
     },
     {
       name: 'naip-projects',
       version: 1,
       storage: createJSONStorage(storage),
-      partialize: (s): Persisted => ({ projects: s.projects, activeId: s.activeId, presets: s.presets }),
+      partialize: (s): Persisted => ({ projects: s.projects, activeId: s.activeId, presets: s.presets, protocolPresets: s.protocolPresets }),
       // 빠진 칸 채우기 + 대기·생성 중 장수 초기화 (저장된 대기열의 장은 loadResume이 다시 센다)
       merge: (persisted, current) => {
         const p = (persisted ?? {}) as Partial<Persisted>
@@ -479,6 +502,7 @@ export const useProjects = create<ProjectsState>()(
           ...current,
           activeId: p.activeId ?? null,
           presets: p.presets ?? [],
+          protocolPresets: normalizeProtocolPresets(p.protocolPresets),
           projects: (p.projects ?? []).map((x) => model.resetRuntime(model.normalizeProject(x)))
         }
       }

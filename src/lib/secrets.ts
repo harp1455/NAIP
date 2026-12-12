@@ -14,7 +14,7 @@ interface NaipSecurePlugin {
 const Secure = registerPlugin<NaipSecurePlugin>('NaipSecure')
 const DEV_PREFIX = 'naip-dev-secret:'
 
-export type SecretName = 'naiToken' | 'githubToken'
+export type SecretName = 'naiToken' | 'githubToken' | `r2.${string}`
 
 /**
  * lost: 암호화 키가 바뀌어 다시는 풀 수 없는 값이라 지웠다.

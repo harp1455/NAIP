@@ -4,6 +4,7 @@ import { idbFileStore, type FileStore } from './files'
 import { createHistoryRepo, type HistoryRepo } from './history-repo'
 import { NaipStorage, nativeDriver, nativeFileStore, openNative, type StorageInfo } from './native'
 import { createQueueRepo, type QueueRepo } from './queue-repo'
+import { createRemoteRepo, type RemoteRepo } from './remote-repo'
 import { migrate } from './schema'
 
 /**
@@ -15,6 +16,8 @@ export interface Storage {
   files: FileStore
   history: HistoryRepo
   queue: QueueRepo
+  /** 외부 저장소(R2)에 올린 기록·올리기 대기열 */
+  remote: RemoteRepo
 }
 
 const native = Capacitor.isNativePlatform()
@@ -36,7 +39,7 @@ async function open(): Promise<Storage> {
     files = idbFileStore()
   }
   await migrate(driver)
-  const storage = { driver, files, history: createHistoryRepo(driver, files), queue: createQueueRepo(driver, files) }
+  const storage = { driver, files, history: createHistoryRepo(driver, files), queue: createQueueRepo(driver, files), remote: createRemoteRepo(driver) }
   // 브라우저 개발용 측정 도구 (주소에 ?naipdev) — 휴대폰 빌드에서는 불리지 않는다
   if (!native && typeof location !== 'undefined' && /[?&]naipdev\b/.test(location.search)) {
     void import('./dev').then((m) => m.installDevHooks(storage))
@@ -56,7 +59,7 @@ export function getStorage(): Promise<Storage> {
 /** 테스트: 미리 만든 저장소를 쓴다 */
 export async function setStorageForTests(driver: SqlDriver, files: FileStore): Promise<Storage> {
   await migrate(driver)
-  const s = { driver, files, history: createHistoryRepo(driver, files), queue: createQueueRepo(driver, files) }
+  const s = { driver, files, history: createHistoryRepo(driver, files), queue: createQueueRepo(driver, files), remote: createRemoteRepo(driver) }
   current = Promise.resolve(s)
   return s
 }

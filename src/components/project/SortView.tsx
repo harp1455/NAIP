@@ -26,6 +26,7 @@ import {
   type ProjectMode
 } from '../../project'
 import { existingPaths, type ExportTarget } from '../../project/save'
+import { R2ExportPane } from '../remote/R2Target'
 import { describeAdded, importPickFiles, PICK_FILE_ACCEPT, pickFromMeta } from '../../project/sort-import'
 import { runSortExport } from '../../project/sort-save'
 import { imageUrl, toggleFavNoted, useHistory } from '../../stores/history'
@@ -33,7 +34,7 @@ import { useCharacters } from '../../stores/characters'
 import { toast } from '../../stores/toast'
 import { Button, Empty, IconButton, Row, Section, Sheet, TextInput, Toggle } from '../ui'
 import { Chip, DraftInput, Field, Segmented, Thumb, useKept, useKeptScroll, useMetas, type DraftHandle } from './common'
-import { startExportRun, SummaryCard, useExportRun } from './ExportView'
+import { exportTargets, startExportRun, SummaryCard, useExportRun } from './ExportView'
 
 const MODE_HINT: Record<ProjectMode, string> = {
   generate: '캐릭터 × 표정 × 의상 같은 조합마다 그림을 생성해서 고르고, 정해 둔 이름 규칙으로 내보냅니다.',
@@ -618,6 +619,9 @@ export function SortExportView(props: { project: Project }): ReactNode {
     void startExportRun(p, plan.entries.length, (o) => runSortExport(p, { target, folder }, o))
   }
 
+  const targetSwitch = <Segmented<ExportTarget> label="저장할 곳" value={target} onChange={setTarget} options={exportTargets()} />
+  if (target === 'r2') return <R2ExportPane project={p} header={targetSwitch} />
+
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <div ref={scrollRef} className="scroll-thin min-h-0 flex-1 overflow-y-auto">
@@ -628,12 +632,7 @@ export function SortExportView(props: { project: Project }): ReactNode {
               <Field label="폴더 이름" hint="비우면 프로젝트 이름. 파일 이름에 쓸 수 없는 글자는 _로 바꿉니다">
                 <DraftInput label="폴더 이름" value={p.sortFolder ?? ''} placeholder={p.name} onCommit={(v) => useProjects.getState().patch(p.id, { sortFolder: v.trim() || undefined })} />
               </Field>
-              <Segmented<ExportTarget>
-                label="저장할 곳"
-                value={target}
-                onChange={setTarget}
-                options={isNative ? [{ value: 'gallery', label: '갤러리 (사진/NAIP)' }, { value: 'zip', label: 'ZIP 파일 하나로' }] : [{ value: 'zip', label: 'ZIP 파일 (내려받기)' }]}
-              />
+              {targetSwitch}
               <p className="break-all text-[11px] text-dim">
                 {target === 'gallery' ? `사진/NAIP/${folder}/ 에 저장합니다.` : `${folder}.zip 안의 ${folder}/ 폴더에 담습니다.`}{' '}
                 {p.exportStripMeta

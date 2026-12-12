@@ -18,6 +18,7 @@
  */
 import * as projectModel from '../project/model'
 import { useProjects } from '../project/store'
+import { normalizeProtocolPresets } from '../project/protocol'
 import type { Project } from '../project/types'
 import { CURSOR_DEVICE_KEYS, migrateCharacters, replaceCharacters, useCharacters } from '../stores/characters'
 import { useFragments } from '../stores/fragments'
@@ -307,7 +308,9 @@ function applyProjects(r: Obj): void {
     .map((p) => projectModel.resetRuntime(projectModel.normalizeProject({ ...(p as unknown as Project), name: typeof p.name === 'string' ? p.name : '프로젝트' })))
   const activeId = typeof r.activeId === 'string' && projects.some((p) => p.id === r.activeId) ? r.activeId : null
   const state = useProjects.getState()
-  useProjects.setState(safePatch(state, { ...r, projects, activeId }) as never)
+  // 프로토콜 프리셋도 모양이 맞는 것만 (예전 백업에는 없어 지금 것을 그대로 둔다)
+  const extra = 'protocolPresets' in r ? { protocolPresets: normalizeProtocolPresets(r.protocolPresets) } : {}
+  useProjects.setState(safePatch(state, { ...r, projects, activeId, ...extra }) as never)
 }
 
 export interface ApplyRestoreResult {
