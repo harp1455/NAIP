@@ -36,6 +36,10 @@ import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.util.Iterator;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 
 /**
  * 웹뷰에서 할 수 없는 일을 맡는다 (src/lib/native.ts 와 짝):
@@ -46,6 +50,8 @@ import java.nio.charset.StandardCharsets;
  * - listSaved (Phase 5): 이 앱이 Pictures/NAIP 아래에 저장한 파일 경로 (내보내기 충돌 미리보기용)
  * - setKeepAwake: 대량 생성 중 화면 꺼짐 방지
  * - httpGet / installUpdate: GitHub 릴리스에서 새 APK를 확인·다운로드하고 설치 화면을 띄운다
+ * - httpRequest: 외부 저장소(Cloudflare R2·S3) 요청. 서명은 JS(src/remote/sigv4.ts)가 하고 여기서는 받은 헤더를 그대로 보낸다.
+ *   헤더·본문은 로그에 남기지 않고, 실패 문구에는 예외 종류만 넣는다 (Authorization 헤더가 새지 않게)
  * - delay: 백그라운드에서도 늦어지지 않는 타이머 (장 사이 간격)
  * - copyImage: 이미지를 캐시에 쓰고 그 content:// 주소를 클립보드에 올린다 (메신저에 바로 붙여 넣기)
  * - haptic: 꾹 눌렀을 때의 짧은 진동
@@ -567,6 +573,86 @@ public class NaipNativePlugin extends Plugin {
                 call.resolve(result);
             } catch (Exception e) {
                 call.reject("request failed: " + e.getMessage(), e);
+            } finally {
+                if (c != null) c.disconnect();
+            }
+        })
+            .start();
+    }
+
+    /** 응답 본문은 이만큼만 읽는다 (목록 XML 한 쪽은 수백 KB) */
+    private static final int MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
+
+    /** 외부 저장소 요청 — method·url·headers·bodyBase64(선택)를 받아 status·headers(소문자)·body(글자)를 돌려준다 */
+    @PluginMethod
+    public void httpRequest(PluginCall call) {
+        String method = call.getString("method", "GET");
+        String url = call.getString("url", "");
+        JSObject headers = call.getObject("headers", new JSObject());
+        String bodyBase64 = call.getString("bodyBase64");
+        int timeout = call.getInt("timeoutMs", 60000);
+        if (!url.startsWith("https://") && !url.startsWith("http://")) {
+            call.reject("invalid url", "InvalidUrl");
+            return;
+        }
+        new Thread(() -> {
+            HttpURLConnection c = null;
+            try {
+                c = (HttpURLConnection) new URL(url).openConnection();
+                c.setRequestMethod(method);
+                c.setInstanceFollowRedirects(false);
+                c.setUseCaches(false);
+                c.setConnectTimeout(Math.min(timeout, 20000));
+                c.setReadTimeout(timeout);
+                // 압축하지 않은 응답 — Content-Length가 실제 파일 크기여야 공개 주소 검사가 맞는다 (서명하지 않는 헤더)
+                c.setRequestProperty("Accept-Encoding", "identity");
+                Iterator<String> names = headers.keys();
+                while (names.hasNext()) {
+                    String name = names.next();
+                    c.setRequestProperty(name, headers.getString(name));
+                }
+                byte[] body = bodyBase64 != null ? Base64.decode(bodyBase64, Base64.DEFAULT) : null;
+                if (body != null || "PUT".equals(method) || "POST".equals(method)) {
+                    byte[] data = body != null ? body : new byte[0];
+                    c.setDoOutput(true);
+                    c.setFixedLengthStreamingMode(data.length);
+                    try (OutputStream out = c.getOutputStream()) {
+                        out.write(data);
+                    }
+                }
+                int status = c.getResponseCode();
+                JSObject outHeaders = new JSObject();
+                for (Map.Entry<String, List<String>> e : c.getHeaderFields().entrySet()) {
+                    if (e.getKey() == null || e.getValue() == null) continue;
+                    outHeaders.put(e.getKey().toLowerCase(Locale.ROOT), String.join(",", e.getValue()));
+                }
+                String text = "";
+                if (!"HEAD".equals(method)) {
+                    InputStream in = status >= 400 ? c.getErrorStream() : c.getInputStream();
+                    if (in != null) {
+                        try (InputStream src = in) {
+                            ByteArrayOutputStream buf = new ByteArrayOutputStream();
+                            byte[] chunk = new byte[8192];
+                            for (int n; (n = src.read(chunk)) > 0;) {
+                                if (buf.size() + n > MAX_RESPONSE_BYTES) break;
+                                buf.write(chunk, 0, n);
+                            }
+                            text = new String(buf.toByteArray(), StandardCharsets.UTF_8);
+                        }
+                    }
+                }
+                JSObject result = new JSObject();
+                result.put("status", status);
+                result.put("headers", outHeaders);
+                result.put("body", text);
+                call.resolve(result);
+            } catch (java.net.SocketTimeoutException e) {
+                call.reject("request timed out", "Timeout");
+            } catch (java.net.UnknownHostException e) {
+                call.reject("unknown host", "UnknownHostException");
+            } catch (Exception e) {
+                // 메시지에 주소·헤더를 넣지 않는다 — 예외 종류만
+                call.reject("request failed: " + e.getClass().getSimpleName(), "NETWORK");
             } finally {
                 if (c != null) c.disconnect();
             }
