@@ -57,7 +57,7 @@ function setCast(c: Character, on: boolean): void {
 }
 
 /**
- * 도구 패널의 캐릭터 — 라이브러리의 모든 캐릭터를 칩으로 고르고, 고른 캐릭터의 출연·이름·프롬프트를 그 자리에서 고친다.
+ * 끌어올리는 캐릭터 패널의 내용 — 라이브러리의 모든 캐릭터를 칩으로 고르고, 고른 캐릭터의 출연·이름·프롬프트를 그 자리에서 고친다.
  * 무작위·순차·확률 슬롯, 뽑기 설정, 위치, 출연 세트, 폴더 정리 같은 것은 "출연 슬롯 · 고급"(캐릭터 창)에서 한다.
  */
 export function CastPanel(props: { openAdvanced: () => void }): ReactNode {
