@@ -18,6 +18,7 @@ import { useSaver } from './stores/saver'
 import { CURRENT_BUILD, useUpdate } from './stores/update'
 import { SaveSheet } from './components/SaveSheet'
 import { ImportSheet } from './components/ImportSheet'
+import { CastDrawer } from './components/CastDrawer'
 import { CharacterSheet } from './components/CharacterSheet'
 import { DirectorSheet } from './components/DirectorSheet'
 import { FragmentSheet } from './components/FragmentSheet'
@@ -225,6 +226,8 @@ export default function App(): ReactNode {
             <div className="scroll-thin min-h-0 flex-1 overflow-y-auto">
               <PromptPanel open={setSheet} />
             </div>
+            {/* 끌어올리는 캐릭터 패널 — 프롬프트 칸과 화면을 위아래로 나눠 쓴다 */}
+            <CastDrawer openCharacters={() => setSheet('characters')} />
             {bar}
           </aside>
         )}
