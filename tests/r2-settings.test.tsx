@@ -36,6 +36,7 @@ vi.mock('zustand', async () => {
 import { renderToString } from 'react-dom/server'
 import { ProfileSheet, TestSteps } from '../src/components/remote/ProfileSheet'
 import { R2Settings } from '../src/components/remote/R2Settings'
+import R2Browser, { matchName, sortObjects } from '../src/components/remote/R2Browser'
 import { BLANK_PROFILE, forgetKeyCache, maskKey, readR2Keys, saveProfile, testVerdict, useR2 } from '../src/remote/profiles'
 
 const ACCOUNT = '0123456789abcdef0123456789abcdef'
@@ -129,5 +130,32 @@ describe('R2 settings screens', () => {
     expect(testVerdict([{ ok: true }, { ok: true }, { ok: false, skipped: true }, { ok: true }])).toBe('partial')
     expect(testVerdict([{ ok: false }, { ok: false, skipped: true }])).toBe('fail')
     expect(maskKey('6b1d84aa0000ffff09fa')).toBe('6b1d…09fa')
+  })
+})
+
+describe('R2 browser', () => {
+  it('opens at the connection path with folder and upload actions', async () => {
+    const id = await saveProfile(null, fields, { accessKeyId: 'A1', secretAccessKey: 'B1' })
+    const html = renderToString(<R2Browser profileId={id} onClose={() => {}} />)
+    expect(html).toContain('naip-assets')
+    expect(html).toContain('>cast<')
+    expect(html).toContain('새 폴더')
+    expect(html).toContain('기기에서 올리기')
+    expect(renderToString(<R2Browser profileId={id} initialPrefix="" onClose={() => {}} />)).not.toContain('>cast<')
+  })
+
+  it('says so when there is no connection', () => {
+    expect(renderToString(<R2Browser profileId="none" onClose={() => {}} />)).toContain('R2 연결이 없습니다')
+  })
+
+  it('sorts and searches names', () => {
+    const o = (key: string, size: number, lastModified: number) => ({ key, size, etag: '', lastModified })
+    const list = [o('cast/GM/10.webp', 5, 1), o('cast/GM/2.webp', 9, 3), o('cast/GM/평상시.webp', 1, 2)]
+    expect(sortObjects(list, 'name').map((x) => x.key)).toEqual(['cast/GM/2.webp', 'cast/GM/10.webp', 'cast/GM/평상시.webp'])
+    expect(sortObjects(list, 'date')[0].key).toBe('cast/GM/2.webp')
+    expect(sortObjects(list, 'size')[0].key).toBe('cast/GM/2.webp')
+    expect(list.filter((x) => matchName(x.key, '평상')).length).toBe(1)
+    // 폴더 이름이 아니라 파일 이름만 본다
+    expect(matchName('cast/GM/01.webp', 'cast')).toBe(false)
   })
 })

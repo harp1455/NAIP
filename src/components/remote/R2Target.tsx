@@ -3,7 +3,7 @@
  * 원격과 비교한 미리보기(새로·같음·바뀜·원격에 다른 파일), 아래 줄의 올리기(UploadBar).
  * 정리 방식은 남긴 그림에 캐릭터별 코드를 자동으로 매긴다 (한 번 매긴 코드는 바뀌지 않는다).
  */
-import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { lazy, Suspense, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { AlertTriangle, Copy, RefreshCw, UploadCloud } from 'lucide-react'
 import { useProjects } from '../../project/store'
 import { describePreset } from '../../project/presets'
@@ -32,6 +32,8 @@ import { Button, Empty, Row, Section, Select, Toggle } from '../ui'
 import { DraftInput, Field, NumberInput, Segmented, useKeptScroll } from '../project/common'
 import { ProfileSheet } from './ProfileSheet'
 import { UploadBar } from './UploadBar'
+
+const R2Browser = lazy(() => import('./R2Browser'))
 
 const STATUS_STYLE: Record<RemoteStatus, string> = {
   new: 'text-ok',
@@ -223,6 +225,7 @@ export function R2ExportPane(props: { project: Project; header: ReactNode }): Re
   const presets = useProjects((s) => s.presets)
   const job = useUploads((s) => s.job)
   const [adding, setAdding] = useState<'new' | string | null>(null)
+  const [browsing, setBrowsing] = useState(false)
   const [refresh, setRefresh] = useState(0)
   const [showAll, setShowAll] = useState(false)
   const scrollRef = useKeptScroll(`project:${p.id}:r2`)
@@ -348,6 +351,9 @@ export function R2ExportPane(props: { project: Project; header: ReactNode }): Re
                       )}
                     </>
                   )}
+                  <Button variant="ghost" className="self-start" onClick={() => setBrowsing(true)}>
+                    올릴 폴더 둘러보기
+                  </Button>
                   {!profile.publicBase && (
                     <p className="flex gap-1.5 text-xs text-danger">
                       <AlertTriangle size={14} className="shrink-0" />
@@ -450,6 +456,11 @@ export function R2ExportPane(props: { project: Project; header: ReactNode }): Re
         }
       />
       {adding && <ProfileSheet id={adding === 'new' ? null : adding} onClose={() => setAdding(null)} />}
+      {browsing && profile && (
+        <Suspense fallback={null}>
+          <R2Browser profileId={profile.id} initialPrefix={prefix} onClose={() => setBrowsing(false)} />
+        </Suspense>
+      )}
     </div>
   )
 }

@@ -1,13 +1,16 @@
 /**
- * 설정 탭 "외부 저장소 (R2)" — 연결 목록, 연결 추가·편집(ProfileSheet).
+ * 설정 탭 "외부 저장소 (R2)" — 연결 목록, 연결 추가·편집(ProfileSheet), 둘러보기(R2Browser, 따로 여는 창).
  * 올리기 자체는 프로젝트 내보내기의 "저장할 곳 R2"에서 한다.
  */
-import { useState, type ReactNode } from 'react'
+import { lazy, Suspense, useState, type ReactNode } from 'react'
 import { ChevronRight } from 'lucide-react'
 import { isDevPublicUrl, profileLabel, useR2, type R2TestNote } from '../../remote/profiles'
 import { cx } from '../../lib/util'
 import { Button } from '../ui'
 import { ProfileSheet } from './ProfileSheet'
+
+// 둘러보기는 열 때만 불러온다
+const R2Browser = lazy(() => import('./R2Browser'))
 
 const VERDICT: Record<R2TestNote['verdict'], { text: string; cls: string }> = {
   ok: { text: '● 연결됨', cls: 'text-ok' },
@@ -24,6 +27,7 @@ export function R2Settings(): ReactNode {
   const defaultId = useR2((s) => s.defaultId)
   const tests = useR2((s) => s.tests)
   const [editing, setEditing] = useState<string | 'new' | null>(null)
+  const [browsing, setBrowsing] = useState<string | null>(null)
 
   return (
     <>
@@ -62,8 +66,18 @@ export function R2Settings(): ReactNode {
       )}
       <div className="flex gap-2 pb-2 pt-1">
         <Button onClick={() => setEditing('new')}>연결 추가</Button>
+        {profiles.length > 0 && (
+          <Button variant="ghost" onClick={() => setBrowsing(defaultId ?? profiles[0].id)}>
+            R2 둘러보기
+          </Button>
+        )}
       </div>
       {editing && <ProfileSheet id={editing === 'new' ? null : editing} onClose={() => setEditing(null)} />}
+      {browsing && (
+        <Suspense fallback={null}>
+          <R2Browser profileId={browsing} onClose={() => setBrowsing(null)} />
+        </Suspense>
+      )}
     </>
   )
 }
