@@ -1,5 +1,6 @@
 import { useMemo, useState, type ReactNode } from 'react'
 import { ChevronDown, FileSearch, Image as ImageIcon, Layers, Puzzle, ScanFace, ScanText, Users, Wand2 } from 'lucide-react'
+import { openCastDrawer } from '../lib/drawer'
 import { modelCapabilities, promptTokenLimit, isMediumEffortModel, MEDIUM_EFFORT_FIXED, sentModelFor } from '../nai/models'
 import { fromMetadata } from '../lib/apply'
 import { pickImageFiles } from '../lib/image'
@@ -21,7 +22,7 @@ import { ResolutionSelect } from './ResolutionSelect'
 import { SendPreviewSheet } from './SendPreviewSheet'
 import { Section, Stepper, TextArea } from './ui'
 
-export type SheetName = 'characters' | 'source' | 'vibes' | 'refs' | 'params' | 'presets' | 'fragments'
+export type SheetName = 'characters' | 'castOptions' | 'source' | 'vibes' | 'refs' | 'params' | 'presets' | 'fragments'
 
 /** 쓴 토큰 수 / 모델의 토큰 한도 (V4·V4.5는 T5 512, V5 Full은 Qwen 1471, V5 Curated는 703) */
 function TokenBadge(props: { count: number | null; limit: number }): ReactNode {
@@ -194,7 +195,7 @@ export function PromptPanel(props: { open: (s: SheetName) => void }): ReactNode 
           icon={<Users size={16} />}
           label="캐릭터"
           badge={activeSlots}
-          onClick={() => props.open('characters')}
+          onClick={openCastDrawer}
         />
         <ToolButton
           icon={<ImageIcon size={16} />}
@@ -220,7 +221,7 @@ export function PromptPanel(props: { open: (s: SheetName) => void }): ReactNode 
       {countCheck?.conflict && (
         <button
           type="button"
-          onClick={() => props.open('characters')}
+          onClick={() => props.open('castOptions')}
           className={cx(
             'rounded-lg border px-3 py-1.5 text-left text-xs',
             options.autoCountTags ? 'border-line text-dim' : 'border-danger/50 text-danger'

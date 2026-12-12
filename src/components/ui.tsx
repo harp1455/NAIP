@@ -1,4 +1,4 @@
-import { isValidElement, useLayoutEffect, type ReactNode } from 'react'
+import { isValidElement, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { ChevronDown, ChevronsDownUp, ChevronsUpDown, ChevronUp, Minus, Plus, TriangleAlert, X } from 'lucide-react'
 import { useBackClose } from '../lib/back'
 import { setSectionsOpen, useAnySectionOpen, useSectionOpen, type SectionEntry } from '../lib/sections'
@@ -16,7 +16,14 @@ export function settleSuggestOffset(doc: Pick<Document, 'body' | 'querySelector'
   return true
 }
 
-export function Sheet(props: {
+/** 창 머리를 이만큼 넘게 끌어내리면 닫는다 */
+export const SHEET_PULL_CLOSE_PX = 96
+
+export function sheetPullCloses(moved: number): boolean {
+  return moved > SHEET_PULL_CLOSE_PX
+}
+
+interface SheetProps {
   title: ReactNode
   onClose: () => void
   actions?: ReactNode
@@ -26,9 +33,22 @@ export function Sheet(props: {
   flush?: boolean
   /** 이미지 뷰어 위에 띄운다 */
   top?: boolean
-}): ReactNode {
+}
+
+export function Sheet(props: SheetProps): ReactNode {
   useBackClose(props.onClose)
   useLayoutEffect(() => void settleSuggestOffset(), [])
+  // 머리 줄을 아래로 끌어내려 닫는다 (단추를 누른 것은 끌기로 보지 않는다)
+  const [pull, setPull] = useState<number | null>(null)
+  const pulling = useRef<{ id: number; y: number } | null>(null)
+  const endPull = (e: React.PointerEvent<HTMLElement>, cancel = false): void => {
+    const d = pulling.current
+    if (!d || d.id !== e.pointerId) return
+    pulling.current = null
+    const moved = e.clientY - d.y
+    setPull(null)
+    if (!cancel && sheetPullCloses(moved)) props.onClose()
+  }
   return (
     <div
       className={cx(
@@ -42,9 +62,27 @@ export function Sheet(props: {
         aria-modal="true"
         // 알림은 확인 카드처럼 이 창 위로 비키지 않고 창 안 아래(아래 단추 줄 위)에 뜬다 (lib/toastFloor.ts)
         data-toast-sheet=""
-        className="sheet-in safe-top flex h-full w-full flex-col bg-panel sm:h-[min(90vh,820px)] sm:max-w-xl sm:rounded-2xl sm:border sm:border-line"
+        className={cx(
+          'sheet-in safe-top flex h-full w-full flex-col bg-panel sm:h-[min(90vh,820px)] sm:max-w-xl sm:rounded-2xl sm:border sm:border-line',
+          pull === null && 'transition-transform duration-150 motion-reduce:transition-none'
+        )}
+        style={pull ? { transform: `translateY(${pull}px)` } : undefined}
       >
-        <header className="flex h-12 shrink-0 items-center gap-2 border-b border-line px-3">
+        <header
+          className="relative flex h-12 shrink-0 touch-none items-center gap-2 border-b border-line px-3"
+          onPointerDown={(e) => {
+            if (e.button !== 0 || (e.target as Element).closest?.('button, a, input, select, textarea')) return
+            pulling.current = { id: e.pointerId, y: e.clientY }
+            e.currentTarget.setPointerCapture?.(e.pointerId)
+          }}
+          onPointerMove={(e) => {
+            const d = pulling.current
+            if (d && d.id === e.pointerId) setPull(Math.max(0, e.clientY - d.y))
+          }}
+          onPointerUp={(e) => endPull(e)}
+          onPointerCancel={(e) => endPull(e, true)}
+        >
+          <span className="pointer-events-none absolute left-1/2 top-1 h-1 w-10 -translate-x-1/2 rounded-full bg-line" />
           <h2 className="min-w-0 flex-1 truncate text-base font-semibold">{props.title}</h2>
           {props.actions}
           <IconButton label="닫기" onClick={props.onClose}>

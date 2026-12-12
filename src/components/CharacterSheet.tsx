@@ -245,7 +245,11 @@ function CastOptionsPanel(): ReactNode {
   )
 }
 
-export function CharacterSheet(props: { onClose: () => void }): ReactNode {
+/** 캐릭터 창의 두 화면 — 기본(출연·라이브러리)과 고급(뽑기 슬롯·뽑기 설정·예시·위치) */
+export type CharacterTab = 'basic' | 'advanced'
+
+export function CharacterSheet(props: { onClose: () => void; initialTab?: CharacterTab }): ReactNode {
+  const [tab, setTab] = useState<CharacterTab>(props.initialTab ?? 'basic')
   const s = useCharacters()
   const model = usePrompt((p) => p.params.model)
   const max = modelCapabilities(model).maxCharacters
@@ -270,12 +274,11 @@ export function CharacterSheet(props: { onClose: () => void }): ReactNode {
   const enabled = s.slots.filter((x) => x.enabled)
   const placed = enabled.filter((x) => x.center).length
   // "모두 접기"는 지금 보이는 구역만 (예시·위치는 켜진 슬롯이 있을 때만 보인다)
-  const visibleSections: SectionEntry[] = [
-    SHEET_SECTIONS.slots,
-    SHEET_SECTIONS.options,
-    ...(enabled.length ? [SHEET_SECTIONS.preview, SHEET_SECTIONS.position] : []),
-    SHEET_SECTIONS.library
-  ]
+  const visibleSections: SectionEntry[] =
+    tab === 'basic'
+      ? [SHEET_SECTIONS.slots, SHEET_SECTIONS.library]
+      : [SHEET_SECTIONS.options, ...(enabled.length ? [SHEET_SECTIONS.preview, SHEET_SECTIONS.position] : [])]
+  const drawn = s.slots.filter((x) => x.mode !== 'fixed').length
 
   return (
     <>
@@ -294,6 +297,18 @@ export function CharacterSheet(props: { onClose: () => void }): ReactNode {
           </Button>
         }
       >
+        <div className="mb-2">
+          <Segmented
+            label="캐릭터 화면"
+            value={tab}
+            options={[
+              { value: 'basic', label: '출연 · 라이브러리' },
+              { value: 'advanced', label: drawn ? `뽑기 · 위치 (슬롯 ${drawn})` : '뽑기 · 위치 (고급)' }
+            ]}
+            onChange={setTab}
+          />
+        </div>
+        {tab === 'basic' && (
         <Section
           persistKey={SHEET_SECTIONS.slots.key}
           defaultOpen={SHEET_SECTIONS.slots.defaultOpen}
@@ -336,7 +351,7 @@ export function CharacterSheet(props: { onClose: () => void }): ReactNode {
           )}
           {s.slots.length === 0 ? (
             <p className="rounded-lg border border-dashed border-line px-3 py-4 text-center text-xs text-dim">
-              아래 라이브러리에서 캐릭터를 누르면 고정 슬롯으로 출연합니다. 무작위·순차·확률 슬롯은 "슬롯 추가"로 만드세요
+              아래 라이브러리에서 캐릭터를 누르면 출연합니다. 무작위·순차·확률 슬롯은 위의 "뽑기 · 위치"에서 만듭니다
             </p>
           ) : (
             <ul className="flex flex-col gap-1.5">
@@ -387,13 +402,22 @@ export function CharacterSheet(props: { onClose: () => void }): ReactNode {
               })}
             </ul>
           )}
-          <Button className="mt-1.5 w-full" onClick={() => setSlotOpen({ id: s.addSlot({ mode: 'random' }), fresh: true })}>
-            <Plus size={16} />
-            슬롯 추가 (무작위·순차·확률)
-          </Button>
         </Section>
+        )}
 
-        <div className="mt-3 flex flex-col gap-3">
+        {tab === 'advanced' && (
+        <div className="flex flex-col gap-3">
+          <div>
+            <Button className="w-full" onClick={() => setSlotOpen({ id: s.addSlot({ mode: 'random' }), fresh: true })}>
+              <Plus size={16} />
+              슬롯 추가 (무작위·순차·확률)
+            </Button>
+            <p className="mt-1 text-xs text-dim">
+              {drawn
+                ? `뽑기 슬롯 ${drawn}개 — 순서 바꾸기·편집·내리기는 "출연 · 라이브러리"의 출연 슬롯에서 합니다`
+                : '장마다 후보 중에서 캐릭터를 뽑는 슬롯입니다. 만든 슬롯은 "출연 · 라이브러리"의 출연 슬롯에 함께 보입니다'}
+            </p>
+          </div>
           <CastOptionsPanel />
           <CastPreview max={max} />
           {enabled.length > 0 && (
@@ -423,7 +447,9 @@ export function CharacterSheet(props: { onClose: () => void }): ReactNode {
             </Section>
           )}
         </div>
+        )}
 
+        {tab === 'basic' && (
         <div className="mt-4">
           <Section
             persistKey={SHEET_SECTIONS.library.key}
@@ -479,6 +505,7 @@ export function CharacterSheet(props: { onClose: () => void }): ReactNode {
             />
           </Section>
         </div>
+        )}
       </Sheet>
       {slotOpen !== null && (
         <SlotEditor key={slotOpen.id} slotId={slotOpen.id} fresh={slotOpen.fresh} onClose={() => setSlotOpen(null)} />
