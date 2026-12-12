@@ -35,6 +35,7 @@ import { useImporter } from '../stores/importer'
 import { useRefs, type RefType } from '../stores/refs'
 import { Sheet } from './ui'
 import { AddToProjectSheet } from './project/AddToProjectSheet'
+import { RemoteLinks } from './remote/RemoteLinks'
 import { ZoomImage } from './ZoomImage'
 import { usePrompt } from '../stores/prompt'
 import { useSource } from '../stores/source'
@@ -305,6 +306,7 @@ export function ImageViewer(props: { onUseSource: () => void }): ReactNode {
               인원 태그 자동 고침: {meta.sent.cast.countFix.from} → {meta.sent.cast.countFix.to}
             </p>
           )}
+          <RemoteLinks imageId={meta.id} />
           <div className="mt-3 flex flex-wrap gap-1.5">
             <CopyChip onClick={() => void copyTextWithToast(String(meta.seed), '시드를')}>시드 복사</CopyChip>
             <CopyChip onClick={() => void copyTextWithToast(describeImage(meta), '생성 정보를')}>

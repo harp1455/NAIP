@@ -10,6 +10,7 @@ import { joinKey, normalizeKey, validateKey } from '../remote/keys'
 import type { RemoteObject } from '../remote/s3'
 import type { RemoteRecord } from '../storage/remote-repo'
 import { FORMAT_EXT, FORMAT_MIME } from './convert'
+import { assetVars } from './export'
 import { buildExportPlan, exportPreset } from './save'
 import { codeEligible, projectPicks, sortCodeSettings } from './sort'
 import { renderTemplate } from './template'
@@ -32,6 +33,16 @@ export interface UploadEntry {
   projectId: string | null
   /** pick:<id> | slot:<조합 키>#<칸> | file:<id> */
   ref: string
+  /** 채팅용 프로토콜에 쓸 이름들 (캐릭터·주소의 캐릭터 폴더·코드·상황) — 없으면 프로토콜에서 뺀다 */
+  info?: EntryInfo
+}
+
+export interface EntryInfo {
+  character: string
+  /** 주소에 들어간 캐릭터 이름 (정리 방식은 폴더 이름 표를 거친 것) */
+  folder: string
+  code: string
+  situation: string
 }
 
 export interface RemotePlan {
@@ -116,6 +127,7 @@ export function sortRemoteEntries(p: Project, presets: readonly PlatformPreset[]
       { project: projectName, character: characterFolder(settings, character), situation, code: x.code.trim(), index: n, filename: fileBase },
       { collapse: true, separators: '_- .' }
     ).text
+    const folder = characterFolder(settings, character)
     entries.push({
       key: normalizeKey(joinKey(prefix, `${path}.${out.ext}`)),
       imageId: x.id,
@@ -125,7 +137,8 @@ export function sortRemoteEntries(p: Project, presets: readonly PlatformPreset[]
       strip,
       label,
       projectId: p.id,
-      ref: `pick:${x.id}`
+      ref: `pick:${x.id}`,
+      info: { character, folder, code: x.code.trim(), situation }
     })
   }
   return finish(entries, errors)
@@ -146,6 +159,11 @@ export function generateRemoteEntries(p: Project, presets: readonly PlatformPres
     if (e.path.status === 'skip') continue
     const sourceMime = e.candidate.image.mime ?? 'image/png'
     const out = outputOf(preset, strip, sourceMime)
+    // 코드 목록(projectCodeList)과 같은 설명 — 그림 설명이 있으면 그것, 없으면 목록 파일의 설명 템플릿
+    const labels = assetVars(p, e.candidate, e.code, 'label')
+    const situation =
+      e.candidate.image.description?.trim() || renderTemplate(p.manifest.descriptionTemplate, labels, { collapse: true, separators: ' ' }).text
+    const character = e.candidate.character?.name?.trim() ?? ''
     entries.push({
       key: normalizeKey(joinKey(prefix, e.path.path)),
       imageId: e.candidate.image.id,
@@ -155,7 +173,8 @@ export function generateRemoteEntries(p: Project, presets: readonly PlatformPres
       strip,
       label: [e.code, e.path.fileName].filter(Boolean).join(' '),
       projectId: p.id,
-      ref: `slot:${e.candidate.key}#${e.candidate.slot}`
+      ref: `slot:${e.candidate.key}#${e.candidate.slot}`,
+      ...(e.code ? { info: { character, folder: String(e.vars.character ?? character), code: e.code, situation } } : {})
     })
   }
   return { ...finish(entries, errors), newCodes: plan.newCodes }
@@ -172,29 +191,57 @@ export function sourceSig(e: Pick<UploadEntry, 'imageId' | 'convert' | 'strip'>)
   return `${e.imageId}|${conv}`
 }
 
-export type RemoteStatus = 'new' | 'same' | 'changed' | 'conflict'
+/** 동기화 상태 — failed는 비교가 아니라 마지막 올리기 결과로 붙인다 (withFailures) */
+export type RemoteStatus = 'new' | 'same' | 'local-changed' | 'remote-changed' | 'conflict' | 'remote-deleted' | 'failed'
+
+export const REMOTE_STATUSES: readonly RemoteStatus[] = ['new', 'local-changed', 'remote-deleted', 'remote-changed', 'conflict', 'failed', 'same']
 
 export const REMOTE_STATUS_LABEL: Record<RemoteStatus, string> = {
-  new: '새로',
-  same: '같음 · 건너뜀',
-  changed: '바뀜 · 교체',
-  conflict: '원격에 다른 파일'
+  new: '미업로드',
+  same: '동기화 완료',
+  'local-changed': '로컬 변경',
+  'remote-changed': '원격 변경',
+  conflict: '충돌',
+  'remote-deleted': '원격 삭제',
+  failed: '업로드 실패'
+}
+
+/** 상태 설명 (미리보기에서 누르면 보이는 말) */
+export const REMOTE_STATUS_HINT: Record<RemoteStatus, string> = {
+  new: '아직 올리지 않았습니다',
+  same: '올린 그대로입니다 — 다시 올리지 않습니다',
+  'local-changed': '원본이나 변환 설정이 바뀌었습니다 — 새로 올립니다',
+  'remote-changed': '이 앱이 올린 뒤 다른 곳에서 원격 파일이 바뀌었습니다 — "건너뛰기"면 그대로 둡니다',
+  conflict: '이 기기 기록에 없는 파일이 원격에 있거나, 양쪽이 다 바뀌었습니다 — "건너뛰기"면 그대로 둡니다',
+  'remote-deleted': '올렸던 파일이 원격에서 지워졌습니다 — 다시 올립니다',
+  failed: '지난 올리기에서 실패했습니다'
 }
 
 /**
  * - same: 이 앱이 같은 원본·설정으로 올린 기록이 있고 원격에도 그대로 있다 (원격 목록을 모르면 기록만 본다)
- * - changed: 이 앱이 올린 자리인데 원본이나 변환 설정이 바뀌었거나, 기록은 있는데 원격에서 지워졌다
- * - conflict: 기록이 없는데(또는 원격 ETag가 기록과 다른데) 원격에 파일이 있다 — 다른 도구로 올렸거나 다른 기기에서 바꿈
+ * - local-changed: 이 앱이 올린 자리인데 원본이나 변환 설정이 바뀌었다
+ * - remote-changed: 기록의 ETag와 원격 ETag가 다르다 (다른 도구·기기에서 바꿈)
+ * - conflict: 로컬·원격이 다 바뀌었거나, 기록 없이 원격에 파일이 있다
+ * - remote-deleted: 기록은 있는데 원격 목록에 없다
  * - new: 기록도 원격 파일도 없다
  */
 export function classifyEntry(e: UploadEntry, record: RemoteRecord | undefined, remote: RemoteObject | undefined, listed: boolean): RemoteStatus {
   if (record) {
-    if (listed && !remote) return 'changed'
-    if (remote && record.etag && remote.etag && remote.etag !== record.etag) return 'conflict'
-    return record.sourceSig === sourceSig(e) ? 'same' : 'changed'
+    if (listed && !remote) return 'remote-deleted'
+    const localChanged = record.sourceSig !== sourceSig(e)
+    const remoteChanged = !!(remote && record.etag && remote.etag && remote.etag !== record.etag)
+    if (localChanged && remoteChanged) return 'conflict'
+    if (remoteChanged) return 'remote-changed'
+    return localChanged ? 'local-changed' : 'same'
   }
-  if (remote) return 'conflict'
-  return 'new'
+  return remote ? 'conflict' : 'new'
+}
+
+/** 마지막 올리기에서 실패한 키는 "업로드 실패"로 (비교 결과 위에 덮는다) */
+export function withFailures(status: ReadonlyMap<string, RemoteStatus>, failedKeys: Iterable<string>): Map<string, RemoteStatus> {
+  const out = new Map(status)
+  for (const k of failedKeys) if (out.has(k)) out.set(k, 'failed')
+  return out
 }
 
 export function classifyEntries(

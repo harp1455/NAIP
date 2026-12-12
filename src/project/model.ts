@@ -7,6 +7,7 @@
  */
 import { dropDisabledLines } from '../nai/disabled'
 import { emptyItem } from './curation'
+import { normalizeProtocol } from './protocol'
 import { comboKey, excludedBy, parseComboKey, projectAxes } from './matrix'
 import {
   CHARACTER_AXIS,
@@ -128,8 +129,13 @@ export function normalizeProject(p: Partial<Project> & Pick<Project, 'id' | 'nam
 }
 
 /** 외부 저장소 설정 — 모양이 맞는 것만 (손상·조작된 백업이 화면을 깨지 않게) */
-function remoteRecords(p: Partial<Project>): Partial<Pick<Project, 'sortCodes' | 'sortRemote' | 'remote'>> {
-  const out: Partial<Pick<Project, 'sortCodes' | 'sortRemote' | 'remote'>> = { sortCodes: undefined, sortRemote: undefined, remote: undefined }
+function remoteRecords(p: Partial<Project>): Partial<Pick<Project, 'sortCodes' | 'sortRemote' | 'remote' | 'protocol'>> {
+  const out: Partial<Pick<Project, 'sortCodes' | 'sortRemote' | 'remote' | 'protocol'>> = {
+    sortCodes: undefined,
+    sortRemote: undefined,
+    remote: undefined,
+    protocol: normalizeProtocol(p.protocol)
+  }
   const c = p.sortCodes as unknown
   if (isRecord(c) && typeof c.pattern === 'string') out.sortCodes = { pattern: c.pattern, start: typeof c.start === 'number' && Number.isFinite(c.start) ? c.start : 1 }
   const r = p.sortRemote as unknown

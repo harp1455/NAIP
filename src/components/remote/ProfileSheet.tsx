@@ -27,6 +27,7 @@ import { defaultTransport } from '../../remote/transport'
 import { toast } from '../../stores/toast'
 import { cx } from '../../lib/util'
 import { Button, IconButton, Row, Select, Sheet, Stepper, TextInput, Toggle } from '../ui'
+import { UsageSection } from './UsageSection'
 
 const JURISDICTIONS: { value: Jurisdiction; label: string }[] = [
   { value: 'default', label: '기본' },
@@ -323,6 +324,8 @@ export function ProfileSheet(props: { id: string | null; onClose: () => void }):
           기본 연결로 쓰기
         </Button>
       )}
+
+      {existing && <UsageSection profile={existing} />}
 
       <details className="mt-3 pb-2 text-xs leading-relaxed text-dim">
         <summary className="cursor-pointer py-1.5">키 만드는 법</summary>

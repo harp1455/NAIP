@@ -93,7 +93,7 @@ const record = (e: UploadEntry, extra: Partial<RemoteRecord> = {}): RemoteRecord
 })
 
 describe('classify against records and the remote listing', () => {
-  it('tells new, same, changed and conflict apart', () => {
+  it('tells the seven sync states apart', () => {
     const a = entry('a.webp')
     const b = entry('b.webp')
     const c = entry('c.webp')
@@ -112,7 +112,10 @@ describe('classify against records and the remote listing', () => {
       ['d.webp', { key: 'd.webp', size: 1, etag: 'new', lastModified: 0 }]
     ])
     const r = classifyEntries([a, b, c, d, gone, entry('f.webp')], records, listing)
-    expect(r.map((x) => x.status)).toEqual(['same', 'changed', 'conflict', 'conflict', 'changed', 'new'])
+    expect(r.map((x) => x.status)).toEqual(['same', 'local-changed', 'conflict', 'remote-changed', 'remote-deleted', 'new'])
+    // 원본도 바뀌고 원격도 바뀌었으면 충돌
+    const both = classifyEntries([d], new Map([[d.key, record(d, { etag: 'old', sourceSig: '999|raw' })]]), listing)
+    expect(both[0].status).toBe('conflict')
     // 원격 목록을 모르면 기록만 본다
     expect(classifyEntries([a, gone], records, null).map((x) => x.status)).toEqual(['same', 'same'])
   })

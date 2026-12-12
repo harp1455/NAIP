@@ -10,6 +10,7 @@ import { persist } from 'zustand/middleware'
 import { readSecret, writeSecret } from '../lib/secrets'
 import { createS3, r2Endpoint, S3Error, type S3Client } from './s3'
 import { defaultTransport, type Transport } from './transport'
+import { countingTransport, useR2Usage } from './usage'
 
 export type Jurisdiction = 'default' | 'eu' | 'fedramp'
 
@@ -143,6 +144,7 @@ export const useR2 = create<R2State>()(
           return { profiles, tests, defaultId: s.defaultId === id ? (profiles[0]?.id ?? null) : s.defaultId }
         })
         void writeR2Keys(id, null).catch(() => {})
+        useR2Usage.getState().reset(id)
       },
       setDefault: (id) => {
         if (get().profiles.some((x) => x.id === id)) set({ defaultId: id })
@@ -211,9 +213,10 @@ export function forgetKeyCache(): void {
 export async function s3For(profile: R2Profile, transport: Transport = defaultTransport(), keys?: R2Keys | null): Promise<S3Client> {
   const k = keys ?? (await readR2Keys(profile.id))
   if (!k) throw new S3Error(0, 'NoKeys')
+  // 이 앱이 보낸 요청을 이번 달 사용량으로 센다 (설정 → 연결 → 사용량)
   return createS3(
     { endpoint: r2Endpoint(profile.accountId, profile.jurisdiction), region: 'auto', bucket: profile.bucket, ...k },
-    transport
+    countingTransport(profile.id, transport)
   )
 }
 

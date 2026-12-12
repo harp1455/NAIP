@@ -134,3 +134,34 @@ export async function makeFolder(deps: Pick<OpsDeps, 's3'>, prefix: string): Pro
   }
   return key
 }
+
+/**
+ * 프로젝트에서 빠진 옛 파일 지우기 — 지우기 직전에 HEAD로 ETag를 다시 보고, 비교한 뒤 바뀌었거나(다른 곳에서 새로 올림)
+ * 이미 없는 파일은 건너뛴다 (failed에 이유와 함께).
+ */
+export async function deleteUnchanged(
+  deps: OpsDeps,
+  objects: readonly { key: string; etag: string }[],
+  onProgress?: (done: number) => void
+): Promise<BatchResult> {
+  const r: BatchResult = { ok: [], failed: [] }
+  for (const o of objects) {
+    try {
+      const head = await deps.s3.head(o.key)
+      if (!head) {
+        await deps.repo.deleteObject(deps.profileId, o.key)
+        r.failed.push({ key: o.key, error: '이미 없습니다' })
+      } else if (o.etag && head.etag !== o.etag) {
+        r.failed.push({ key: o.key, error: '그 사이 원격 파일이 바뀌어 지우지 않았습니다' })
+      } else {
+        await deps.s3.remove(o.key)
+        await deps.repo.deleteObject(deps.profileId, o.key)
+        r.ok.push(o.key)
+      }
+    } catch (e) {
+      r.failed.push({ key: o.key, error: describeS3Error(e) })
+    }
+    onProgress?.(r.ok.length + r.failed.length)
+  }
+  return r
+}

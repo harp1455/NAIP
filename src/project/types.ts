@@ -7,6 +7,7 @@
  */
 import type { Params } from '../stores/prompt'
 import type { ReferenceType } from '../nai/reference'
+import type { ProtocolSettings } from './protocol'
 
 export type { Params as ProjectParams }
 
@@ -474,6 +475,8 @@ export interface Project {
   sortRemote?: SortRemoteSettings
   /** 외부 저장소(R2) 선택 — 두 방식 공통 */
   remote?: ProjectRemoteSettings
+  /** 채팅용 이미지 프로토콜 설정 (없으면 DEFAULT_PROTOCOL) */
+  protocol?: ProtocolSettings
 }
 
 /** 히스토리 이미지에 붙일 분류 표시 — 리드가 HistoryMeta에 `project` 같은 필드로 저장한다 */

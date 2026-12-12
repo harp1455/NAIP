@@ -102,6 +102,18 @@ describe('R2 settings screens', () => {
     expect(sheet).toContain('naip-assets')
     expect(sheet).not.toContain(SECRET)
     expect(sheet).not.toContain('AKIDEXAMPLE0000')
+    // 사용량: 이번 달 이 앱이 보낸 요청, 무료 한도 안
+    expect(sheet).toContain('사용량·비용')
+    expect(sheet).toContain('무료 한도 안')
+  })
+
+  it('shows this month requests counted for the connection', async () => {
+    const { useR2Usage } = await import('../src/remote/usage')
+    const id = await saveProfile(null, fields, { accessKeyId: 'A1', secretAccessKey: 'B1' })
+    useR2Usage.getState().note(id, 'A')
+    useR2Usage.getState().note(id, 'B')
+    useR2Usage.getState().note(id, 'B')
+    expect(renderToString(<ProfileSheet id={id} onClose={() => {}} />).replace(/<!-- -->/g, '')).toContain('A 1 · B 2')
   })
 
   it('warns about r2.dev addresses', async () => {

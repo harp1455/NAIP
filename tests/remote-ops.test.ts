@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { copyObject, deleteObjects, makeFolder, moveFolder, moveObject, moveObjects, OpError, type OpsDeps } from '../src/remote/ops'
+import { copyObject, deleteObjects, deleteUnchanged, makeFolder, moveFolder, moveObject, moveObjects, OpError, type OpsDeps } from '../src/remote/ops'
 import { S3Error, type RemoteHead } from '../src/remote/s3'
 
 /** 메모리 버킷 — copyBreaks면 복사본 크기를 틀리게 만든다 */
@@ -101,5 +101,20 @@ describe('R2 file operations', () => {
     expect(await makeFolder(b.deps, '/new folder')).toBe('new folder/')
     expect(await makeFolder(b.deps, 'new folder/')).toBe('new folder/')
     expect(b.objects.get('new folder/')?.size).toBe(0)
+  })
+
+  it('deletes old project files only when they are still what this app uploaded', async () => {
+    const b = bucket({ 'cast/GM/03.webp': 10, 'cast/GM/04.webp': 10, 'cast/GM/05.webp': 10 })
+    // 03은 그대로(e0), 04는 다른 곳에서 바뀜(비교 때 etag와 다름), 06은 이미 없음
+    const r = await deleteUnchanged(b.deps, [
+      { key: 'cast/GM/03.webp', etag: 'e0' },
+      { key: 'cast/GM/04.webp', etag: 'old' },
+      { key: 'cast/GM/06.webp', etag: 'e9' }
+    ])
+    expect(r.ok).toEqual(['cast/GM/03.webp'])
+    expect(r.failed.map((f) => f.key)).toEqual(['cast/GM/04.webp', 'cast/GM/06.webp'])
+    expect(r.failed[0].error).toMatch(/바뀌어/)
+    expect([...b.objects.keys()].sort()).toEqual(['cast/GM/04.webp', 'cast/GM/05.webp'])
+    expect(b.forgotten).toEqual(['cast/GM/03.webp', 'cast/GM/06.webp'])
   })
 })
