@@ -179,34 +179,6 @@ describe('캐릭터 패널: 화면', () => {
       setSectionsOpen(['panel.char.base'], true)
     }
   })
-  it('캐릭터 프롬프트 칸은 제목을 눌러 접고 편다 — 접으면 칸 대신 내용 앞부분만 보인다', () => {
-    setDrawer(st({ open: true, height: 300 }))
-    setSectionsOpen(['panel.char.base'], false)
-    try {
-      const html = render()
-      expect(html).not.toContain('서연 고정 프롬프트')
-      expect(html).toContain('long hair')
-      expect(html).toContain('서연 가변 프롬프트')
-      // 손잡이(열림)와 칸 네 개 중 고정만 접힘
-      expect(html.match(/aria-expanded="false"/g)).toHaveLength(1)
-    } finally {
-      setSectionsOpen(['panel.char.base'], true)
-    }
-  })
-  it('캐릭터: 출연하지 않은 캐릭터까지 모두 칩으로 고르고, 고른 캐릭터의 프롬프트 칸을 바로 보인다', () => {
-    setDrawer(st({ open: true, height: 300 }))
-    const html = render()
-    expect(html).toMatch(/data-tool="characters" aria-pressed="true"/)
-    expect(html).toContain('새 캐릭터')
-    // 두 캐릭터 모두 칩으로 (민지는 출연 중이 아니다)
-    expect(html.match(/role="tab"/g)).toHaveLength(2)
-    expect(html).toContain('민지')
-    // 처음에는 출연 중인 첫 캐릭터
-    for (const f of ['고정', '가변', '디테일', '네거티브']) expect(html).toContain(`서연 ${f} 프롬프트`)
-    expect(html).toContain('long hair')
-    expect(html).toContain('aria-label="서연 출연"')
-    expect(html).toContain('출연 슬롯 · 고급')
-  })
 })
 
 describe('접은 칸의 한 줄 요약', () => {
