@@ -35,7 +35,8 @@ import { useProjects } from './store'
 import { pathKey, sanitizeName } from './template'
 import type { PlatformPreset, Project } from './types'
 
-export type ExportTarget = 'gallery' | 'zip'
+/** r2: 외부 저장소 — 실제 올리기는 src/remote/uploader.ts (이 파일의 runExport는 gallery·zip만) */
+export type ExportTarget = 'gallery' | 'zip' | 'r2'
 
 export interface ExportSettings {
   target: ExportTarget

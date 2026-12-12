@@ -5,8 +5,8 @@
  * "캐릭터이름_상황.png"로 새 폴더에 내보낸다. 뺌은 표시만 하고 원본은 지우지 않는다.
  * 같은 이름이 겹치면 _2, _3 …을 붙인다 (내보내기 전에 알린다).
  */
-import { pathKey, sanitizeName } from './template'
-import type { PickedImage, PickMark, Project, ProjectMode } from './types'
+import { pathKey, renderTemplate, sanitizeName } from './template'
+import { DEFAULT_SORT_CODES, type PickedImage, type PickMark, type Project, type ProjectMode, type SortCodeSettings } from './types'
 
 export function projectMode(p: Pick<Project, 'mode'>): ProjectMode {
   return p.mode === 'sort' ? 'sort' : 'generate'
@@ -262,3 +262,120 @@ export function clashNotice(plan: SortExportPlan): string | null {
 }
 
 export const PICK_MARKS: readonly PickMark[] = ['unreviewed', 'kept', 'dropped']
+
+// ── 이미지 코드 (외부 저장소·채팅 프롬프트용) ───────────────────────────────
+
+export function sortCodeSettings(p: Pick<Project, 'sortCodes'>): SortCodeSettings {
+  const c = p.sortCodes
+  return {
+    pattern: c?.pattern?.trim() || DEFAULT_SORT_CODES.pattern,
+    start: Number.isFinite(c?.start) ? Math.max(0, Math.floor(c!.start)) : DEFAULT_SORT_CODES.start
+  }
+}
+
+/** 코드를 받을 그림 — 남김이고 캐릭터 이름·상황이 모두 있는 것 */
+export function codeEligible(x: PickedImage): boolean {
+  return x.mark === 'kept' && !missingName(x)
+}
+
+const groupOf = (x: PickedImage): string => (x.character ?? '').trim().toLowerCase()
+
+/**
+ * 코드가 없는 그림에 캐릭터마다 넣은 순서대로 코드를 준다. 이미 받은 코드는 그대로 두고, 그 캐릭터에서 쓰인 코드는 건너뛴다.
+ * 같은 캐릭터 안에서 코드가 겹치면(뺐다가 다시 남긴 그림 등) 넣은 순서가 앞선 그림이 갖고, 뒤의 그림은 새 코드를 받는다.
+ * 바뀐 것이 없으면 같은 객체를 돌려준다
+ */
+export function assignPickCodes(p: Project, now = Date.now()): Project {
+  const { pattern, start } = sortCodeSettings(p)
+  const safe = /\{\s*n\s*(:[^{}]*)?\}/i.test(pattern) ? pattern : `${pattern}{n}`
+  const picks = projectPicks(p)
+  const used = new Map<string, Set<string>>()
+  const usedOf = (g: string): Set<string> => {
+    let set = used.get(g)
+    if (!set) used.set(g, (set = new Set()))
+    return set
+  }
+  const needs = new Set<number>()
+  for (const x of picks) {
+    if (!codeEligible(x)) continue
+    const code = x.code?.trim()
+    const set = usedOf(groupOf(x))
+    if (code && !set.has(code.toLowerCase())) set.add(code.toLowerCase())
+    else needs.add(x.id)
+  }
+  const next = new Map<string, number>()
+  let changed = false
+  const assigned = picks.map((x) => {
+    if (!needs.has(x.id)) return x
+    changed = true
+    const g = groupOf(x)
+    const set = usedOf(g)
+    let n = next.get(g) ?? start
+    let code = ''
+    for (let tries = 0; ; tries++, n++) {
+      code = renderTemplate(safe, { n, character: x.character ?? '', situation: x.situation ?? '' }).text.trim()
+      if (tries > set.size + 1) code = `${code}${n}`
+      if (code && !set.has(code.toLowerCase())) break
+    }
+    next.set(g, n + 1)
+    set.add(code.toLowerCase())
+    return { ...x, code }
+  })
+  // 뺀 그림이 들고 있던 코드를 남긴 그림이 쓰면, 뺀 그림의 코드를 지운다
+  // (다시 남기면 새 번호를 받는다 — 먼저 올린 그림의 주소를 빼앗지 않게)
+  const out = assigned.map((x) => {
+    if (codeEligible(x) || !x.code?.trim() || !x.character?.trim()) return x
+    if (!used.get(groupOf(x))?.has(x.code.trim().toLowerCase())) return x
+    changed = true
+    const { code: _c, ...rest } = x
+    return rest
+  })
+  return changed ? { ...p, updatedAt: now, picks: out } : p
+}
+
+/** 코드를 모두 지우고 지금 순서대로 다시 매긴다 (채팅 프롬프트의 코드가 바뀌므로 화면에서 확인을 받는다) */
+export function renumberPickCodes(p: Project, now = Date.now()): Project {
+  const cleared = { ...p, picks: projectPicks(p).map((x) => (codeEligible(x) && x.code !== undefined ? (({ code: _c, ...rest }) => rest)(x) : x)) }
+  return assignPickCodes(cleared, now)
+}
+
+/** 코드를 직접 고친다 (비우면 지워서 다음에 새로 받는다) */
+export function setPickCode(p: Project, id: number, code: string, now = Date.now()): Project {
+  const v = code.trim()
+  let changed = false
+  const picks = projectPicks(p).map((x) => {
+    if (x.id !== id || (x.code ?? '') === v) return x
+    changed = true
+    if (v) return { ...x, code: v }
+    const { code: _c, ...rest } = x
+    return rest
+  })
+  return changed ? { ...p, updatedAt: now, picks } : p
+}
+
+/** 같은 캐릭터 안에서 겹친 코드 ("도윤 03" 꼴) */
+export function pickCodeClashes(p: Pick<Project, 'picks'>): string[] {
+  const seen = new Map<string, string>()
+  const out = new Set<string>()
+  for (const x of projectPicks(p)) {
+    if (!codeEligible(x) || !x.code?.trim()) continue
+    const k = `${groupOf(x)}\u0000${x.code.trim().toLowerCase()}`
+    if (seen.has(k)) out.add(`${x.character!.trim()} ${x.code.trim()}`)
+    else seen.set(k, x.code)
+  }
+  return [...out]
+}
+
+/** 코드를 받은 그림을 캐릭터별로 (화면·채팅 목록용) — 캐릭터는 처음 나온 순서, 그 안은 코드 순 */
+export function codedPicksByCharacter(p: Pick<Project, 'picks'>): { character: string; picks: PickedImage[] }[] {
+  const groups = new Map<string, { character: string; picks: PickedImage[] }>()
+  for (const x of projectPicks(p)) {
+    if (!codeEligible(x) || !x.code) continue
+    const g = groupOf(x)
+    if (!groups.has(g)) groups.set(g, { character: x.character!.trim(), picks: [] })
+    groups.get(g)!.picks.push(x)
+  }
+  const cmp = new Intl.Collator('ko', { numeric: true })
+  for (const g of groups.values()) g.picks.sort((a, b) => cmp.compare(a.code!, b.code!))
+  return [...groups.values()]
+}

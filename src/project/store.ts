@@ -121,6 +121,10 @@ interface ProjectsState {
   /** 프로젝트에서만 뺀다 (원본은 그대로) */
   removePicks: (projectId: string, imageIds: readonly number[]) => void
   markPicksExported: (projectId: string, done: readonly { id: number; path: string; bytes?: number; zip?: boolean }[]) => void
+  /** 정리 방식 이미지 코드 — 코드 없는 그림에 매기기 / 모두 다시 매기기 / 하나 고치기 */
+  assignPickCodes: (projectId: string) => void
+  renumberPickCodes: (projectId: string) => void
+  setPickCode: (projectId: string, imageId: number, code: string) => void
 
   // ── 변환 프리셋 (사용자 정의만)
   savePreset: (p: Omit<PlatformPreset, 'id'> & { id?: string }) => string
@@ -449,6 +453,9 @@ export const useProjects = create<ProjectsState>()(
         patchPick: (projectId, imageId, patch) => update(projectId, (p) => sort.patchPick(p, imageId, patch)),
         removePicks: (projectId, imageIds) => update(projectId, (p) => sort.removePicks(p, imageIds)),
         markPicksExported: (projectId, done) => update(projectId, (p) => sort.markPicksExported(p, done)),
+        assignPickCodes: (projectId) => update(projectId, (p) => sort.assignPickCodes(p)),
+        renumberPickCodes: (projectId) => update(projectId, (p) => sort.renumberPickCodes(p)),
+        setPickCode: (projectId, imageId, code) => update(projectId, (p) => sort.setPickCode(p, imageId, code)),
 
         savePreset: (preset) => {
           const id = preset.id ?? model.newId()

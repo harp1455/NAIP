@@ -122,8 +122,32 @@ export function normalizeProject(p: Partial<Project> & Pick<Project, 'id' | 'nam
     exportCounters: { ...(p.exportCounters ?? {}) },
     items: itemRecords(p.items),
     ...(p.mode === 'sort' || p.mode === 'generate' ? { mode: p.mode } : {}),
-    ...(p.picks !== undefined ? { picks: pickRecords(p.picks) } : {})
+    ...(p.picks !== undefined ? { picks: pickRecords(p.picks) } : {}),
+    ...remoteRecords(p)
   } as Project
+}
+
+/** 외부 저장소 설정 — 모양이 맞는 것만 (손상·조작된 백업이 화면을 깨지 않게) */
+function remoteRecords(p: Partial<Project>): Partial<Pick<Project, 'sortCodes' | 'sortRemote' | 'remote'>> {
+  const out: Partial<Pick<Project, 'sortCodes' | 'sortRemote' | 'remote'>> = { sortCodes: undefined, sortRemote: undefined, remote: undefined }
+  const c = p.sortCodes as unknown
+  if (isRecord(c) && typeof c.pattern === 'string') out.sortCodes = { pattern: c.pattern, start: typeof c.start === 'number' && Number.isFinite(c.start) ? c.start : 1 }
+  const r = p.sortRemote as unknown
+  if (isRecord(r) && typeof r.pathTemplate === 'string') {
+    const folders: Record<string, string> = {}
+    if (isRecord(r.folders)) for (const [k, v] of Object.entries(r.folders)) if (typeof v === 'string') folders[k] = v
+    out.sortRemote = { pathTemplate: r.pathTemplate, folders }
+  }
+  const m = p.remote as unknown
+  if (isRecord(m)) {
+    out.remote = {
+      profileId: typeof m.profileId === 'string' ? m.profileId : null,
+      ...(typeof m.prefix === 'string' ? { prefix: m.prefix } : {}),
+      policy: m.policy === 'skip' ? 'skip' : 'overwrite'
+    }
+  }
+  // 모양이 틀린 값은 undefined로 덮어 ...p에서 온 원래 값을 지운다 (JSON에는 남지 않는다)
+  return out
 }
 
 /** 넣은 그림 목록에서 모양이 맞는 것만 (손상·조작된 백업의 항목은 빼고, 같은 id는 처음 것만) */
@@ -139,7 +163,7 @@ function pickRecords(v: unknown): PickedImage[] {
     const num = (k: string): number | undefined => (typeof x[k] === 'number' && Number.isFinite(x[k]) ? (x[k] as number) : undefined)
     const exp = isRecord(x.exported) && typeof x.exported.path === 'string' ? x.exported : null
     const pick: PickedImage = { id: x.id, added: num('added') ?? 0, source: x.source === 'file' ? 'file' : 'history', mark }
-    for (const k of ['fileName', 'hash', 'mime', 'character', 'situation'] as const) {
+    for (const k of ['fileName', 'hash', 'mime', 'character', 'situation', 'code'] as const) {
       const v = str(k)
       if (v !== undefined) pick[k] = v
     }

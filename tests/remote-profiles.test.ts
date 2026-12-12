@@ -102,7 +102,7 @@ describe('public URL check', () => {
   })
 
   it('falls back to a one-byte GET when HEAD is refused', async () => {
-    const { t, sent } = transportOf((req) =>
+    const { t, sent } = transportOf((req): HttpResponse =>
       req.method === 'HEAD'
         ? { status: 405, headers: {}, body: '' }
         : { status: 206, headers: { 'content-type': 'image/webp', 'content-range': 'bytes 0-0/412' }, body: 'x' }
@@ -129,7 +129,7 @@ describe('public URL check', () => {
 
 describe('connection test', () => {
   it('runs all four steps and deletes the test file', async () => {
-    const { t, sent } = transportOf((req) => {
+    const { t, sent } = transportOf((req): HttpResponse => {
       if (req.method === 'GET') return { status: 200, headers: {}, body: '<ListBucketResult><IsTruncated>false</IsTruncated></ListBucketResult>' }
       if (req.method === 'PUT') return { status: 200, headers: { etag: '"e"' }, body: '' }
       if (req.method === 'HEAD') return { status: 200, headers: { 'content-type': 'image/png', 'content-length': '70' }, body: '' }

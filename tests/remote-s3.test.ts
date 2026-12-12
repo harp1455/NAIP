@@ -73,7 +73,7 @@ describe('s3 client', () => {
   })
 
   it('reads HEAD, and a missing key is null', async () => {
-    const { s3 } = fake((req) =>
+    const { s3 } = fake((req): HttpResponse =>
       req.url.endsWith('/gone.png')
         ? { status: 404, headers: {}, body: '' }
         : { status: 200, headers: { 'content-length': '412', etag: '"x"', 'content-type': 'image/webp', 'x-amz-meta-sha256': 'aa' }, body: '' }
