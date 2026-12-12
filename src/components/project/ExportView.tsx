@@ -32,6 +32,7 @@ import { buildExportPlan, describeSummary, existingPaths, exportPreset, runExpor
 import { Button, Empty, IconButton, Row, Section, Select, Sheet, TextInput, Toggle } from '../ui'
 import { toast } from '../../stores/toast'
 import { Chip, DraftInput, Field, NumberInput, patchLatest, Segmented, useKept, useKeptScroll, type DraftHandle } from './common'
+import { R2ExportPane } from '../remote/R2Target'
 
 const INDEX_SCOPES: { value: IndexScope; label: string }[] = [
   { value: 'combination', label: '조합마다' },
@@ -106,6 +107,20 @@ export async function startExportRun(project: Project, total: number, runner: Ex
   toast(`"${project.name}" 내보내기: ${describeSummary(summary)}`, summary.failed > 0 || summary.errors.length > 0 || summary.cancelled)
 }
 
+/** 저장할 곳 고르기 — 휴대폰은 갤러리·ZIP·R2, 브라우저는 ZIP·R2 */
+export function exportTargets(): { value: ExportTarget; label: string }[] {
+  return isNative
+    ? [
+        { value: 'gallery', label: '갤러리' },
+        { value: 'zip', label: 'ZIP' },
+        { value: 'r2', label: 'R2' }
+      ]
+    : [
+        { value: 'zip', label: 'ZIP 파일 (내려받기)' },
+        { value: 'r2', label: 'R2' }
+      ]
+}
+
 function startExport(project: Project, presets: readonly PlatformPreset[], settings: ExportSettings, total: number): Promise<void> {
   return startExportRun(project, total, (o) => runExport(project, presets, settings, o))
 }
@@ -163,6 +178,11 @@ export function ExportView(props: { project: Project }): ReactNode {
     else setNaming({ fileTemplate: next })
   }
 
+  const targetSwitch = (
+    <Segmented<ExportTarget> label="저장할 곳" value={settings.target} onChange={(target) => setSettings({ ...settings, target })} options={exportTargets()} />
+  )
+  if (settings.target === 'r2') return <R2ExportPane project={p} header={targetSwitch} />
+
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <div ref={scrollRef} className="scroll-thin min-h-0 flex-1 overflow-y-auto">
@@ -179,12 +199,7 @@ export function ExportView(props: { project: Project }): ReactNode {
                   { value: 'new', label: '아직 안 내보낸 것만' }
                 ]}
               />
-              <Segmented<ExportTarget>
-                label="저장할 곳"
-                value={settings.target}
-                onChange={(target) => setSettings({ ...settings, target })}
-                options={isNative ? [{ value: 'gallery', label: '갤러리 (사진/NAIP)' }, { value: 'zip', label: 'ZIP 파일 하나로' }] : [{ value: 'zip', label: 'ZIP 파일 (내려받기)' }]}
-              />
+              {targetSwitch}
               <p className="text-[11px] text-dim">
                 {settings.target === 'gallery'
                   ? '사진/NAIP 아래에 폴더째 저장합니다. 목록 파일은 안드로이드 규칙상 다운로드/NAIP 아래 같은 폴더에 저장됩니다.'

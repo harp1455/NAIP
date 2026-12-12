@@ -12,11 +12,12 @@
 import { create } from 'zustand'
 import { sourceSig, type UploadEntry } from '../project/remote-plan'
 import { getStorage } from '../storage'
+import { toast } from '../stores/toast'
 import type { RemoteRepo, UploadItemState, UploadJobRow } from '../storage/remote-repo'
 import { checkPublicUrl, type UrlCheck } from './check'
 import { publicUrl } from './keys'
 import { prepareEntry, PrepareError, type PreparedUpload } from './prepare'
-import { getProfile, s3For, type R2Profile } from './profiles'
+import { getProfile, s3For, useR2, type R2Profile } from './profiles'
 import { describeS3Error, isAuthError, isRetryable, S3Error, type S3Client } from './s3'
 import { defaultTransport } from './transport'
 
@@ -369,6 +370,7 @@ export const useUploads = create<UploadState>()((set, get) => {
       outcome = { stopped: 'auth', error: describeS3Error(e) }
     }
     if (outcome.stopped === 'cancel') {
+      toast(`"${j0.label}" R2 올리기를 취소했습니다`)
       await repo.setItemsState(j0.id, ['pending'], 'cancelled')
       await repo.finishJob(j0.id, 'cancelled')
       patchJob((j) => ({
@@ -389,6 +391,11 @@ export const useUploads = create<UploadState>()((set, get) => {
       error: outcome.error,
       finished
     }))
+    if (outcome.stopped !== 'pause') {
+      const c = left
+      const parts = [`${c.done}장 올림`, c.skipped ? `건너뜀 ${c.skipped}` : '', c.failed ? `실패 ${c.failed}` : '', c.pending ? `남음 ${c.pending}` : '']
+      toast(`"${j0.label}" R2: ${parts.filter(Boolean).join(' · ')}${outcome.error ? ` — ${outcome.error}` : ''}`, c.failed > 0 || !!outcome.error)
+    }
   }
 
   return {
@@ -539,4 +546,12 @@ function viewOf(row: UploadJobRow, items: ItemView[]): JobView {
     finished: false,
     cancelled: false
   }
+}
+
+/** 앱을 켤 때: R2 연결이 있으면 끝나지 않은 올리기를 불러오고 알린다 */
+export async function resumeOpenUploads(): Promise<void> {
+  if (!useR2.getState().profiles.length) return
+  await useUploads.getState().resumeOpen()
+  const j = useUploads.getState().job
+  if (j && !j.finished) toast(`끝나지 않은 R2 올리기가 있습니다 ("${j.label}") — 프로젝트 내보내기에서 이어 올릴 수 있습니다`)
 }
