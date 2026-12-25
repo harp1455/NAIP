@@ -228,6 +228,49 @@ describe('the stop button finishes the image already sent', () => {
     expect(useGeneration.getState().error).toMatch(/끊어 받지 못했습니다 \(이미 Anlas가 빠졌을 수 있습니다\)/)
   })
 
+  it('a busy (429) or bad gateway (502) answer after stop is not sent again', async () => {
+    for (const status of [429, 502]) {
+      calls.length = 0
+      let fail!: (e: Error) => void
+      hold = (n) => (n === 0 ? new Promise<void>((_, reject) => (fail = reject)) : Promise.resolve())
+      usePrompt.setState({ count: 3 })
+      const run = useGeneration.getState().start()
+      await until(() => calls.length === 1)
+      useGeneration.getState().requestStop()
+      fail(new NaiHttpError(`생성 실패 (${status}) busy`, status))
+      await run
+      await idle()
+      // 고치기 전: "멈추는 중"인 채로 3초 뒤 같은 장을 다시 보냈다 (502는 또 과금될 수 있고, 429 잠금이면 몇 분씩 이어졌다)
+      expect(calls).toHaveLength(1)
+      const g = useGeneration.getState()
+      expect(g).toMatchObject({ running: false, stopping: false, done: 0, failed: 1 })
+      expect(g.error).toBe(`생성 실패 (${status}) busy — 중지해 다시 보내지 않았습니다`)
+      // 실패한 그 장만 다시 생성할 수 있다 (중지 뒤의 장은 넣지 않는다)
+      expect(useRetry.getState().summary).toMatchObject({ failed: 1, unsent: 0 })
+    }
+  })
+
+  it('a vibe encoding refused after stop is not waited for and sent again', async () => {
+    const { encodeVibe } = await import('../src/nai/client')
+    const before = vi.mocked(encodeVibe).mock.calls.length
+    let fail!: (e: Error) => void
+    vi.mocked(encodeVibe).mockImplementationOnce(() => new Promise<string>((_, reject) => (fail = reject)))
+    useRefs.setState({
+      vibes: [{ id: 1, name: '바이브', image: 'IMG', thumb: '', strength: 0.6, infoExtracted: 1, enabled: true, encodings: {} }]
+    })
+    usePrompt.setState({ count: 2 })
+    const run = useGeneration.getState().start()
+    await until(() => vi.mocked(encodeVibe).mock.calls.length === before + 1)
+    useGeneration.getState().requestStop()
+    fail(new NaiHttpError('바이브 인코딩 실패 (429) busy', 429))
+    await run
+    await idle()
+    expect(vi.mocked(encodeVibe).mock.calls.length).toBe(before + 1)
+    expect(calls).toHaveLength(0)
+    // 고치기 전: "재시도 1/6"을 띄우고 기다린 뒤에야 멈췄다
+    expect(useGeneration.getState()).toMatchObject({ running: false, stopping: false, error: null })
+  })
+
   it('a batch queued with + while stopping still runs', async () => {
     let release!: () => void
     hold = (n) => (n === 0 ? new Promise<void>((r) => (release = r)) : Promise.resolve())
@@ -295,6 +338,46 @@ describe('a free batch that becomes paid asks before sending', () => {
     await idle()
     expect(usePaidAsk.getState().pending).toBeNull()
     expect(calls).toHaveLength(1)
+  })
+
+  it('re-reads the gauge before sending a refused image again, and asks if it ran out meanwhile', async () => {
+    // 첫 요청이 잠금(429)으로 거절된 사이 같은 계정의 다른 기기가 게이지를 다 썼다
+    hold = async (n) => {
+      if (n !== 0) return
+      subscription = () => opus(0)
+      throw new NaiHttpError('생성 실패 (429) Concurrent generation is locked', 429, 0)
+    }
+    usePrompt.setState({ count: 2 })
+    const run = useGeneration.getState().start()
+    await until(() => usePaidAsk.getState().pending !== null)
+    // 고치기 전: 잔액을 다시 보지 않고 같은 장을 유료로 다시 보냈다
+    expect(calls).toHaveLength(1)
+    expect(usePaidAsk.getState().pending!.title).toBe('V5 게이지를 다 썼습니다')
+    answerPaidAsk(false, false)
+    await run
+    await idle()
+    expect(calls).toHaveLength(1)
+    expect(useGeneration.getState().error).toBe(
+      '무료로 생성할 수 없게 돼 멈췄습니다 — 이 장은 다시 보내지 않았고 남은 1장도 보내지 않았습니다'
+    )
+    expect(useRetry.getState().summary).toMatchObject({ failed: 1, unsent: 1, interrupted: 0 })
+  })
+
+  it('sends the refused image again once the user agrees to pay', async () => {
+    hold = async (n) => {
+      if (n !== 0) return
+      subscription = () => opus(0)
+      throw new NaiHttpError('busy', 429, 0)
+    }
+    usePrompt.setState({ count: 1 })
+    const run = useGeneration.getState().start()
+    await until(() => usePaidAsk.getState().pending !== null)
+    answerPaidAsk(true, false)
+    await run
+    await idle()
+    expect(calls).toHaveLength(2)
+    expect(calls[0].seed).toBe(calls[1].seed)
+    expect(useGeneration.getState()).toMatchObject({ done: 1, failed: 0, error: null })
   })
 
   it('does not ask while the gauge lasts', async () => {

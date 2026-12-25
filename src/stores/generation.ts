@@ -841,13 +841,17 @@ export const useGeneration = create<GenerationState>()((set, get) => {
     await wait(Math.round(left), signal)
   }
 
+  /** 누를 때 무료였던 장이고 이번 실행에서 "유료로 계속"을 고르지 않았다 — 도중에 유료가 되면 묻는다 (paidOk) */
+  const freeAtPress = (batch: Batch, item: PlanItem): boolean =>
+    !paidApproved && !!batch.pressedSub && itemAnlas(batch, item, batch.pressedSub).generation === 0
+
   /**
    * 누를 때 무료였던 이 장이 지금 Anlas가 들면(V5 게이지를 다 썼다·구독이 끝났다) 보내기 전에 묻는다 — 보내도 되면 true.
    * 장마다 다시 읽는 잔액(V5 게이지)이 들어온 뒤에 본다 (늦으면 5초까지 기다린다). 누를 때 이미 유료였던 장(값을 보고 눌렀다)과,
    * 이번 실행에서 "유료로 계속"을 고른 뒤에는 묻지 않는다
    */
   const paidOk = async (batch: Batch, item: PlanItem, i: number, count: number, signal: AbortSignal): Promise<boolean> => {
-    if (paidApproved || !batch.pressedSub || itemAnlas(batch, item, batch.pressedSub).generation > 0) return true
+    if (!freeAtPress(batch, item)) return true
     if (balanceReading) await withTimeout(balanceReading.then(() => true), 5000)
     const basis = freeBasisNow()
     const now = itemAnlas(batch, item, basis)
@@ -1139,6 +1143,8 @@ export const useGeneration = create<GenerationState>()((set, get) => {
               lastResponseAt = performance.now()
               const delay = isAbort(e) ? null : retryDelay(e, attempt, true)
               if (delay === null) throw e
+              // 받는 중에 중지를 눌렀다 — 기다렸다 다시 보내지 않고 바로 멈춘다
+              untilStopped()
               set({ phase: 'retrying', error: retryNote(e as NaiHttpError, attempt, delay) })
               await wait(delay, signal)
               attempt++
@@ -1314,15 +1320,23 @@ export const useGeneration = create<GenerationState>()((set, get) => {
               break
             }
             const status = e.status
-            // 408·429·5xx는 기다렸다 같은 장을 다시 보낸다 (retryDelay — 거절이 이어지면 더 오래). 그 밖의 4xx는 영구 오류
-            const delay = retryDelay(e, attempt)
+            // 408·429·5xx는 기다렸다 같은 장을 다시 보낸다 (retryDelay — 거절이 이어지면 더 오래). 그 밖의 4xx는 영구 오류.
+            // 보낸 장을 받는 중에 중지를 눌렀으면 다시 보내지 않는다 — 이 장은 실패로 두고 멈춘다 (500·502·504는 다시 보내면 또 과금될 수 있다)
+            const retryIn = retryDelay(e, attempt)
+            const delay = stopAfterCurrent ? null : retryIn
+            /** 기다리는 사이 무료가 끝나 다시 보내지 않기로 했다 */
+            let paidNo = false
             if (delay !== null) {
               // 서버가 알려 준 대기(Retry-After)가 짧아도(0, 지난 시각) 설정한 요청 간격보다 빨리 다시 보내지 않는다
               const { delayMin, delayMax } = useSettings.getState()
               const gap = Math.round((delayMin + Math.random() * (delayMax - delayMin)) * 1000)
               set({ phase: 'retrying', error: retryNote(e, attempt, delay) })
               await wait(Math.max(delay, gap), signal)
-              continue
+              // 기다리는 사이 V5 게이지가 바닥났을 수 있다 (잠금 429는 같은 계정의 다른 기기가 생성 중이다) — 잔액을 다시 읽고,
+              // 누를 때 무료였던 장이 유료가 됐으면 다시 보내기 전에 묻는다
+              if (freeAtPress(batch, item)) refreshBalance()
+              if (await paidOk(batch, item, i, count, signal)) continue
+              paidNo = true
             }
             const short =
               status === 402
@@ -1332,10 +1346,21 @@ export const useGeneration = create<GenerationState>()((set, get) => {
             queueStore.failed(batch.id, key, reqId)
             failedAt.set(i, { seed, draw: retryDraw, status })
             projectItemFailed(item) // ── Phase 5
+            if (paidNo) {
+              paidStopped = true
+              const rest = count - i - 1
+              set({ error: `무료로 생성할 수 없게 돼 멈췄습니다 — 이 장은 다시 보내지 않았${rest ? `고 남은 ${rest}장도 보내지 않았` : ''}습니다` })
+              outcome = 'fatal'
+              return outcome
+            }
             // 영구 오류(토큰·Anlas 부족·잘못된 요청)는 남은 장과 대기열도 같은 이유로 실패하므로 모두 멈춘다
             if (status < 500 && !RETRYABLE_STATUS.has(status)) {
               outcome = 'fatal'
               return outcome
+            }
+            if (stopAfterCurrent) {
+              if (retryIn !== null) set({ error: `${e.message} — 중지해 다시 보내지 않았습니다` })
+              throw new DOMException('중지', 'AbortError')
             }
             break
           }
