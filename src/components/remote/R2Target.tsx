@@ -167,7 +167,7 @@ function SortAddressRules(props: { project: Project }): ReactNode {
               key={v}
               type="button"
               onClick={() => patchRemote({ pathTemplate: `${settings.pathTemplate}${settings.pathTemplate.endsWith('/') ? '' : '_'}{${v}}` })}
-              className="h-9 rounded-md border border-line px-2 font-mono text-[11px] text-dim active:bg-raised"
+              className="h-11 min-w-11 rounded-md border border-line px-2 font-mono text-[11px] text-dim active:bg-raised"
             >
               {`{${v}}`}
             </button>

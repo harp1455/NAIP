@@ -139,7 +139,7 @@ function InfoBlock(props: { label: string; text: string; what: string; copyText?
           type="button"
           aria-label={`${props.label} 복사`}
           onClick={() => void copyTextWithToast(props.copyText ?? props.text, props.what)}
-          className="flex h-9 items-center gap-1 rounded-md px-2 text-[11px] text-accent active:bg-raised"
+          className="flex h-10 items-center gap-1 rounded-md px-2 text-[11px] text-accent active:bg-raised"
         >
           <Copy size={12} />
           복사
