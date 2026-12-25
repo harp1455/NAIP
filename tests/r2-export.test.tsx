@@ -84,6 +84,9 @@ describe('R2 export pane', () => {
     expect(html).toContain('캐릭터 폴더 이름')
     expect(html).toContain('번호 다시 매기기')
     expect(html).toContain('3장 R2에 올리기')
+    // 변환은 갤러리·ZIP과 따로 고르고, 프리셋은 이 화면에서도 만든다 (창은 정리 내보내기 화면이 연다)
+    expect(html).toContain('갤러리·ZIP의 변환과 따로 고릅니다')
+    expect(renderToString(<R2ExportPane project={p} header={null} onPresets={() => {}} />)).toContain('프리셋 관리</button>')
     // 한글 폴더는 주소에서 %로 바뀐다고 알린다
     expect(html).toContain('%로 바뀝니다')
     expect(html).toContain('채팅용 이미지 프로토콜')

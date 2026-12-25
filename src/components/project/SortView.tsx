@@ -946,7 +946,22 @@ export function SortExportView(props: { project: Project }): ReactNode {
   }
 
   const targetSwitch = <Segmented<ExportTarget> label="저장할 곳" value={target} onChange={setTarget} options={exportTargets()} />
-  if (target === 'r2') return <R2ExportPane project={p} header={targetSwitch} />
+  if (target === 'r2') {
+    // R2 올리기의 변환 프리셋(convertPresetId)은 갤러리·ZIP의 것과 따로
+    return (
+      <>
+        <R2ExportPane project={p} header={targetSwitch} onPresets={() => setPresetSheet(true)} />
+        {presetSheet && (
+          <PresetManager
+            project={p}
+            onSaved={(id) => useProjects.getState().patch(p.id, { convertPresetId: id })}
+            useLabel="저장하고 R2 올리기에 쓰기"
+            onClose={() => setPresetSheet(false)}
+          />
+        )}
+      </>
+    )
+  }
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -1082,7 +1097,12 @@ export function SortExportView(props: { project: Project }): ReactNode {
         )}
       </div>
       {presetSheet && (
-        <PresetManager project={p} onSaved={(id) => useProjects.getState().patch(p.id, { sortExportPresetId: id })} onClose={() => setPresetSheet(false)} />
+        <PresetManager
+          project={p}
+          onSaved={(id) => useProjects.getState().patch(p.id, { sortExportPresetId: id })}
+          useLabel="저장하고 갤러리·ZIP에 쓰기"
+          onClose={() => setPresetSheet(false)}
+        />
       )}
     </div>
   )

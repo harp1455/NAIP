@@ -501,10 +501,10 @@ function ManifestEditor(props: { project: Project; codeList: string }): ReactNod
 }
 
 /**
- * 변환 프리셋 만들기·고치기·지우기 (정리 방식 내보내기도 쓴다) — 만든 프리셋을 이 프로젝트에 고른다
- * (onSaved가 없으면 convertPresetId — 정리 방식 갤러리·ZIP은 따로 적는 칸을 넘긴다)
+ * 변환 프리셋 만들기·고치기·지우기 (정리 방식 내보내기·R2도 쓴다) — 만든 프리셋을 이 프로젝트에 고른다
+ * (onSaved가 없으면 convertPresetId — 정리 방식은 갤러리·ZIP과 R2가 따로 적는 칸을 넘기고, useLabel로 저장 단추에 어디에 쓰는지 적는다)
  */
-export function PresetManager(props: { project: Project; onClose: () => void; onSaved?: (id: string) => void }): ReactNode {
+export function PresetManager(props: { project: Project; onClose: () => void; onSaved?: (id: string) => void; useLabel?: string }): ReactNode {
   const presets = useProjects((s) => s.presets)
   const [editing, setEditing] = useState<PlatformPreset | 'new' | null>(null)
   return (
@@ -550,6 +550,7 @@ export function PresetManager(props: { project: Project; onClose: () => void; on
         <PresetEditSheet
           preset={editing === 'new' ? null : editing}
           onSaved={(id) => (props.onSaved ? props.onSaved(id) : useProjects.getState().patch(props.project.id, { convertPresetId: id }))}
+          useLabel={props.useLabel}
           onClose={() => setEditing(null)}
         />
       )}
@@ -557,7 +558,7 @@ export function PresetManager(props: { project: Project; onClose: () => void; on
   )
 }
 
-function PresetEditSheet(props: { preset: PlatformPreset | null; onSaved: (id: string) => void; onClose: () => void }): ReactNode {
+function PresetEditSheet(props: { preset: PlatformPreset | null; onSaved: (id: string) => void; useLabel?: string; onClose: () => void }): ReactNode {
   const init = props.preset ?? { ...BLANK_PRESET }
   const [name, setName] = useState(init.name)
   const [format, setFormat] = useState(init.format)
@@ -600,7 +601,7 @@ function PresetEditSheet(props: { preset: PlatformPreset | null; onSaved: (id: s
             props.onClose()
           }}
         >
-          저장하고 이 프로젝트에 쓰기
+          {props.useLabel ?? '저장하고 이 프로젝트에 쓰기'}
         </Button>
       }
     >

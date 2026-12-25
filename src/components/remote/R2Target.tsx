@@ -276,7 +276,8 @@ function EntryRow(props: {
   )
 }
 
-export function R2ExportPane(props: { project: Project; header: ReactNode }): ReactNode {
+/** onPresets: 정리 방식 — 변환 옆 "프리셋 관리"를 누르면 (프리셋 창은 내보내기 화면이 연다) */
+export function R2ExportPane(props: { project: Project; header: ReactNode; onPresets?: () => void }): ReactNode {
   const p = props.project
   const sortMode = p.mode === 'sort'
   const profiles = useR2((s) => s.profiles)
@@ -482,13 +483,21 @@ export function R2ExportPane(props: { project: Project; header: ReactNode }): Re
                   )}
                   {sortMode && (
                     <>
-                      <Field label="변환" hint="채팅용으로는 WebP·최대 크기를 정한 프리셋을 권합니다. 갤러리·ZIP의 변환과 따로 고릅니다 (프리셋은 갤러리·ZIP 화면의 변환 → 프리셋 관리에서 만듭니다)">
-                        <Select
-                          label="변환 프리셋"
-                          value={p.convertPresetId ?? ''}
-                          options={[{ value: '', label: '변환 안 함 (원본 형식)' }, ...presets.map((x) => ({ value: x.id, label: `${x.name} — ${describePreset(x)}` }))]}
-                          onChange={(id) => useProjects.getState().patch(p.id, { convertPresetId: id || null })}
-                        />
+                      <Field label="변환" hint="채팅용으로는 WebP·최대 크기를 정한 프리셋을 권합니다. 갤러리·ZIP의 변환과 따로 고릅니다">
+                        <div className="flex gap-2">
+                          <Select
+                            label="변환 프리셋"
+                            className="min-w-0 flex-1"
+                            value={p.convertPresetId ?? ''}
+                            options={[{ value: '', label: '변환 안 함 (원본 형식)' }, ...presets.map((x) => ({ value: x.id, label: `${x.name} — ${describePreset(x)}` }))]}
+                            onChange={(id) => useProjects.getState().patch(p.id, { convertPresetId: id || null })}
+                          />
+                          {props.onPresets && (
+                            <Button variant="default" className="shrink-0 px-3" onClick={props.onPresets}>
+                              프리셋 관리
+                            </Button>
+                          )}
+                        </div>
                       </Field>
                       {!preset && (
                         <Row label="NAI 메타데이터 지우기" hint="프롬프트 기록을 지운 PNG로 올립니다 (원본은 그대로)">
