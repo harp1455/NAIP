@@ -351,37 +351,46 @@ const VIBE_MODEL_KEYS: Record<string, string> = {
   v4curated: 'nai-diffusion-4-curated-preview'
 }
 
+interface VibeFileJson {
+  name?: string
+  image?: string
+  thumbnail?: string
+  encodings?: Record<string, Record<string, { encoding?: string; params?: { information_extracted?: number } } | null> | null>
+  importInfo?: { information_extracted?: number; strength?: number }
+}
+
 /**
  * NovelAI 웹에서 내보낸 .naiv4vibe (이미 인코딩된 바이브) 가져오기 — 재인코딩 비용이 들지 않는다.
  * 구조: { name, image?(base64), encodings: { [모델키]: { [해시]: { encoding, params: { information_extracted } } } } }
  */
 async function parseVibeFile(file: File): Promise<Vibe> {
-  const data = JSON.parse(await file.text()) as {
-    name?: string
-    image?: string
-    thumbnail?: string
-    encodings?: Record<string, Record<string, { encoding?: string; params?: { information_extracted?: number } }>>
-    importInfo?: { information_extracted?: number; strength?: number }
+  // 그림이 아닌 파일은 모두 여기로 온다 — zip·txt 같은 것도 JSON 오류 문구(영어) 대신 이렇게 알린다
+  const notVibe = new Error('바이브 파일(.naiv4vibe)이나 그림이 아닙니다')
+  let data: VibeFileJson | null
+  try {
+    data = JSON.parse(await file.text()) as VibeFileJson | null
+  } catch {
+    throw notVibe
   }
-  if (!data.encodings) throw new Error('.naiv4vibe 형식이 아닙니다')
+  if (!data || typeof data !== 'object' || !data.encodings || typeof data.encodings !== 'object') throw notVibe
   const encodings: Record<string, string> = {}
   let firstIe: number | null = null
   for (const [modelKey, byHash] of Object.entries(data.encodings)) {
     const model = VIBE_MODEL_KEYS[modelKey]
-    if (!model) continue
+    if (!model || !byHash || typeof byHash !== 'object') continue
     for (const entry of Object.values(byHash)) {
-      if (!entry.encoding) continue
+      if (!entry || typeof entry.encoding !== 'string' || !entry.encoding) continue
       const ie = entry.params?.information_extracted ?? 1
       firstIe ??= ie
       encodings[vibeKey(model, ie)] = entry.encoding
     }
   }
   if (!Object.keys(encodings).length) throw new Error('지원하는 모델의 인코딩이 없습니다')
-  const image = data.image ? data.image.replace(/^data:[^,]+,/, '') : ''
-  const thumbSrc = image ? pngDataUrl(image) : data.thumbnail
+  const image = typeof data.image === 'string' ? data.image.replace(/^data:[^,]+,/, '') : ''
+  const thumbSrc = image ? pngDataUrl(image) : typeof data.thumbnail === 'string' ? data.thumbnail : undefined
   return {
     id: uid(),
-    name: (data.name ?? file.name).replace(/\.naiv4vibe$/i, ''),
+    name: (typeof data.name === 'string' ? data.name : file.name).replace(/\.naiv4vibe$/i, ''),
     image,
     thumb: thumbSrc ? await makeThumb(thumbSrc, 256).catch(() => '') : '',
     strength: data.importInfo?.strength ?? 0.6,

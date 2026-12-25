@@ -55,6 +55,29 @@ describe('.naiv4vibe from the phone file picker', () => {
     expect(isVibeFile({ name: 'IMG_0001.jpg', type: '' })).toBe(false)
     expect(isVibeFile({ name: 'photo', type: 'image/webp' })).toBe(false)
   })
+
+  const file = (text: string, name: string, type = 'application/octet-stream'): File => new File([text], name, { type })
+  const addError = async (f: File): Promise<string> => {
+    const e = await useRefs.getState().addVibes([f]).then(() => null, (err: Error) => err)
+    return e?.message ?? ''
+  }
+
+  it('says in Korean that a file is neither a vibe file nor a picture', async () => {
+    // 고치기 전: JSON 오류 문구가 그대로 — "Unexpected token 'P', "PKabc" is not valid JSON"
+    expect(await addError(file('PKabc', 'archive.zip', 'application/zip'))).toBe('바이브 파일(.naiv4vibe)이나 그림이 아닙니다')
+    expect(await addError(file('hello', 'notes.txt', 'text/plain'))).toBe('바이브 파일(.naiv4vibe)이나 그림이 아닙니다')
+    // JSON이어도 인코딩이 없으면 같다
+    expect(await addError(file('{"a":1}', 'data.json', 'application/json'))).toBe('바이브 파일(.naiv4vibe)이나 그림이 아닙니다')
+    expect(await addError(file('null', 'download'))).toBe('바이브 파일(.naiv4vibe)이나 그림이 아닙니다')
+    expect(await addError(file('{"encodings":{"v4-5full":null}}', 'a.naiv4vibe'))).toBe('지원하는 모델의 인코딩이 없습니다')
+    expect(useRefs.getState().vibes).toEqual([])
+  })
+
+  it('adds a vibe file picked without its extension', async () => {
+    const json = JSON.stringify({ name: '노을', encodings: { 'v4-5full': { h: { encoding: 'ENC', params: { information_extracted: 0.7 } } } } })
+    await useRefs.getState().addVibes([file(json, 'download')])
+    expect(useRefs.getState().vibes).toMatchObject([{ name: '노을', infoExtracted: 0.7, encodings: { [vibeKey(V45, 0.7)]: 'ENC' } }])
+  })
 })
 
 describe('changing information extracted', () => {
