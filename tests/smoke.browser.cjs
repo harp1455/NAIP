@@ -60,6 +60,8 @@ const CORS = { 'access-control-allow-origin': '*' }
 let browser
 let closeServer
 let outDir
+/** 내려받은 백업·ZIP을 두는 곳 */
+let files
 
 before(async () => {
   const vite = await import('vite')
@@ -68,12 +70,14 @@ before(async () => {
   const server = await vite.preview({ root: ROOT, build: { outDir }, preview: { port: PORT, strictPort: true }, logLevel: 'error' })
   closeServer = () => new Promise((resolve) => server.httpServer.close(resolve))
   browser = await chromium.launch()
+  files = require('node:fs').mkdtempSync(path.join(os.tmpdir(), 'naip-smoke-files-'))
 })
 
 after(async () => {
   await browser?.close()
   await closeServer?.()
   if (outDir) require('node:fs').rmSync(outDir, { recursive: true, force: true })
+  if (files) require('node:fs').rmSync(files, { recursive: true, force: true })
 })
 
 /**
@@ -140,6 +144,61 @@ async function drag(page, locator, dy) {
   await page.mouse.down()
   for (let i = 1; i <= 8; i++) await page.mouse.move(x, y + (dy * i) / 8)
   await page.mouse.up()
+}
+
+/** 누르면 브라우저 빌드가 내려받기로 내보내는 파일(백업·ZIP)을 받아 경로를 돌려준다 */
+async function download(page, button, name) {
+  const wait = page.waitForEvent('download')
+  await button.click()
+  const file = path.join(files, name)
+  await (await wait).saveAs(file)
+  return file
+}
+
+/** 저장(STORE)한 ZIP의 항목 이름 → 바이트 (중앙 디렉터리를 읽는다) */
+function readStoredZip(buf) {
+  const end = buf.lastIndexOf(Buffer.from([0x50, 0x4b, 0x05, 0x06]))
+  const count = buf.readUInt16LE(end + 10)
+  let at = buf.readUInt32LE(end + 16)
+  const out = new Map()
+  for (let i = 0; i < count; i++) {
+    assert.equal(buf.readUInt32LE(at), 0x02014b50)
+    const method = buf.readUInt16LE(at + 10)
+    const size = buf.readUInt32LE(at + 20)
+    const nameLen = buf.readUInt16LE(at + 28)
+    const extra = buf.readUInt16LE(at + 30)
+    const comment = buf.readUInt16LE(at + 32)
+    const local = buf.readUInt32LE(at + 42)
+    const name = buf.subarray(at + 46, at + 46 + nameLen).toString('utf8')
+    assert.equal(method, 0, `${name}: 저장(STORE)이 아님`)
+    const data = local + 30 + buf.readUInt16LE(local + 26) + buf.readUInt16LE(local + 28)
+    out.set(name, buf.subarray(data, data + size))
+    at += 46 + nameLen + extra + comment
+  }
+  return out
+}
+
+/** 설정 → 백업·복원 화면 */
+async function openBackup(page) {
+  await page.getByRole('button', { name: '설정', exact: true }).last().click()
+  await page.getByRole('button', { name: '열기', exact: true }).click()
+  await page.getByTestId('backup-restore').waitFor()
+}
+
+/** 복원 미리보기에서 덮어쓰기(이미 골라져 있으면 그대로)로 복원을 마친다 */
+async function restoreOverwrite(page) {
+  await page.getByRole('radio', { name: '덮어쓰기' }).click()
+  await page.getByRole('button', { name: '다음 — 바뀌는 것 확인' }).click()
+  await page.getByRole('button', { name: '복원 시작' }).click()
+  await page.getByText('복원을 마쳤습니다').waitFor({ timeout: 15000 })
+  await page.getByRole('button', { name: '확인', exact: true }).last().click()
+}
+
+/** 백업·복원 화면을 닫고 프롬프트 탭으로 */
+async function closeBackup(page) {
+  await page.getByRole('button', { name: '닫기', exact: true }).last().click()
+  await page.getByTestId('backup-restore').waitFor({ state: 'detached' })
+  await page.getByRole('button', { name: '프롬프트', exact: true }).last().click()
 }
 
 describe('화면 스모크', () => {
@@ -258,6 +317,84 @@ describe('화면 스모크', () => {
     await page.getByRole('button', { name: '가변 프롬프트 강조' }).tap()
     assert.equal(await area.inputValue(), '1girl, 1.1::;)::, blush')
     assert.deepEqual(seen.errors, [])
+    await ctx.close()
+  })
+
+  it('백업 만들기 → 다른 내용으로 바꾼 뒤 그 파일로 덮어쓰기 복원 → 복원 전 자동 백업으로 되돌리기', async () => {
+    const { ctx, page, seen } = await open()
+    const prompt = () => page.getByRole('textbox').first()
+    await prompt().fill('smoke backup A')
+    await openBackup(page)
+    const file = await download(page, page.getByRole('button', { name: '백업 파일 만들기' }), 'smoke.naipbackup')
+    await page.getByText('백업을 만들었습니다').waitFor()
+    assert.ok(require('node:fs').statSync(file).size > 0)
+    await page.getByRole('button', { name: '확인', exact: true }).last().click()
+    await closeBackup(page)
+    await prompt().fill('smoke backup B')
+
+    await openBackup(page)
+    const chooser = page.waitForEvent('filechooser')
+    await page.getByRole('button', { name: '백업 파일 열기' }).click()
+    await (await chooser).setFiles(file)
+    await page.getByText('모든 항목의 체크섬이 맞습니다').waitFor()
+    await restoreOverwrite(page)
+    await closeBackup(page)
+    assert.equal(await prompt().inputValue(), 'smoke backup A')
+
+    // 복원 전 자동 백업(B)이 목록에 남아 있고, 되돌리면 B로 돌아온다
+    await openBackup(page)
+    await page.getByTestId('safety-list').getByRole('button', { name: '되돌리기', exact: true }).click()
+    await restoreOverwrite(page)
+    await closeBackup(page)
+    assert.equal(await prompt().inputValue(), 'smoke backup B')
+    assert.deepEqual(seen.errors, [])
+    assert.deepEqual(seen.outside, [])
+    await ctx.close()
+  })
+
+  it('정리 프로젝트: 히스토리에서 넣고 이름을 적어 ZIP으로 내보내면, 원본 그대로 담기고 장마다 내보냄으로 남는다', async () => {
+    const { ctx, page, seen } = await open()
+    await page.getByRole('textbox').first().fill('1girl')
+    await page.getByRole('button', { name: '장수 늘리기' }).click()
+    await generateButton(page).click()
+    await page.getByText('새 결과 2장').waitFor({ timeout: 30000 })
+    await waitIdle(page)
+    assert.equal(seen.generate, 2)
+    // 히스토리에서 둘 다 골라 새 "뽑아 둔 그림 정리" 프로젝트에 넣는다 (남김으로 들어감)
+    await page.getByRole('button', { name: '히스토리', exact: true }).last().click()
+    await page.getByRole('button', { name: '선택', exact: true }).click()
+    await page.getByRole('button', { name: '모두 선택' }).click()
+    await page.getByRole('button', { name: '선택한 이미지 프로젝트에 넣기' }).click()
+    await page.getByRole('textbox', { name: '새 프로젝트 이름' }).fill('스모크 정리')
+    await page.getByRole('button', { name: '만들기' }).click()
+    await page.getByRole('button', { name: '프로젝트', exact: true }).last().click()
+    // 한 장씩 보며 캐릭터 이름·상황을 적는다
+    await page.getByRole('list', { name: '넣은 그림' }).getByRole('button', { name: /^그림 / }).first().click()
+    const view = page.getByRole('dialog', { name: '그림 정리' })
+    await view.getByRole('button', { name: '이름 열기' }).click()
+    const names = [['유나', '웃음'], ['도윤', '화남']]
+    for (const [i, [character, situation]] of names.entries()) {
+      await view.getByRole('textbox', { name: '캐릭터 이름' }).fill(character)
+      await view.getByRole('textbox', { name: '상황' }).fill(situation)
+      await page.waitForTimeout(700) // 이름 칸은 잠깐 뒤에 적힌다
+      await view.getByRole('button', { name: i < names.length - 1 ? '다음' : '마치기', exact: true }).click()
+    }
+    await view.waitFor({ state: 'detached' })
+    await page.getByText('내보낼 수 있는 그림 2장').waitFor()
+    await page.getByRole('button', { name: '내보내기', exact: true }).last().click()
+    const zip = await download(page, page.getByRole('button', { name: '2장 내보내기' }), 'sort.zip')
+    await page.getByText('저장한 곳: 스모크 정리.zip').waitFor()
+    const entries = readStoredZip(require('node:fs').readFileSync(zip))
+    assert.deepEqual([...entries.keys()].sort(), ['스모크 정리/도윤_화남.png', '스모크 정리/유나_웃음.png'])
+    for (const data of entries.values()) assert.ok(data.equals(IMAGE), '받은 원본 바이트 그대로')
+    // 저장된 프로젝트 기록에서 두 장 모두 ZIP으로 내보냄
+    const marks = await page.waitForFunction(() => {
+      const picks = JSON.parse(localStorage.getItem('naip-projects') ?? '{}').state?.projects?.[0]?.picks ?? []
+      return picks.length === 2 && picks.every((x) => x.exported?.zip) ? picks.map((x) => x.exported.path).sort() : null
+    }, null, { timeout: 10000 })
+    assert.deepEqual(await marks.jsonValue(), ['스모크 정리/도윤_화남.png', '스모크 정리/유나_웃음.png'])
+    assert.deepEqual(seen.errors, [])
+    assert.deepEqual(seen.outside, [])
     await ctx.close()
   })
 

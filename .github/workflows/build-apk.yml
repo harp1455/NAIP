@@ -50,7 +50,7 @@ jobs:
           name: naip-debug-apk
           path: android/app/build/outputs/apk/debug/app-debug.apk
 
-  # 화면 스모크(가짜 NovelAI 응답)와 변환 점검을 Chromium으로 — build와 나란히 돌고, 릴리스를 막지는 않는다
+  # 화면 스모크(가짜 NovelAI 응답)와 변환 점검을 Chromium으로 — build와 나란히 돌고, 실패하면 릴리스하지 않는다
   browser:
     runs-on: ubuntu-latest
     steps:
@@ -67,9 +67,10 @@ jobs:
 
   # 푸시마다 APK는 만들어 아티팩트로 남기지만, 릴리스(앱 내 업데이트)는 커밋 메시지에 [release]가 있거나
   # 수동 실행에서 release를 켰을 때만 올린다 — 개발 중인 커밋이 사용자 기기에 업데이트로 뜨지 않게.
-  # 이 작업만 쓰기 권한을 갖고, npm 패키지를 설치하지 않은 채 빌드한 APK를 받아 검사한 뒤 올리기만 한다
+  # 이 작업만 쓰기 권한을 갖고, npm 패키지를 설치하지 않은 채 빌드한 APK를 받아 검사한 뒤 올리기만 한다.
+  # 화면 스모크(browser)도 통과해야 올린다 — 끌어내리기·생성 요청 수 같은 화면 흐름이 깨진 빌드가 폰에 깔리지 않게
   release:
-    needs: build
+    needs: [build, browser]
     if: (github.event_name == 'push' && contains(github.event.head_commit.message, '[release]')) || (github.event_name == 'workflow_dispatch' && inputs.release)
     runs-on: ubuntu-latest
     permissions:

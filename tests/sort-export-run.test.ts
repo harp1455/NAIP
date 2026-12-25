@@ -139,6 +139,13 @@ describe('ZIP으로 내보내기', () => {
     const text = (k: string): string => new TextDecoder().decode(entries.get(k))
     expect([...entries.keys()].sort()).toEqual(['정리/도윤_화남.png', '정리/유나_웃음.png'])
     expect(text('정리/유나_웃음.png')).toBe('png-1')
+    // 다 쓴 뒤에 장마다 내보냄(ZIP)으로 적는다 — 다시 내보낼 때 이미 내보낸 그림으로 보이게
+    expect(io.closed).toBe(true)
+    const marks = projectPicks(useProjects.getState().projects.find((x) => x.id === p.id)!).map((x) => [x.id, x.exported?.path, x.exported?.zip])
+    expect(marks).toEqual([
+      [1, '정리/유나_웃음.png', true],
+      [2, '정리/도윤_화남.png', true]
+    ])
   })
 
   it('쓰는 도중 취소하면 아무것도 내보내지 않은 것으로 (저장 0장)', async () => {

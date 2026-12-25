@@ -2,7 +2,7 @@
 /**
  * CI 워크플로(.github/workflows/build-apk.yml)와 버전 표기.
  * - 테스트·빌드(의존성 코드)는 읽기 권한만으로, 토큰을 git 설정에 남기지 않고 돌린다. 릴리스 쓰기 권한은
- *   npm 패키지를 설치하지 않는 release 작업에만 있고, 올리기 전에 옛 브랜치·버전을 막는 검사를 거친다.
+ *   npm 패키지를 설치하지 않는 release 작업에만 있고, build와 화면 스모크가 통과한 뒤 옛 브랜치·버전을 막는 검사를 거친다.
  * - 버전 네 곳(package.json·package-lock.json·build.gradle versionName·CHANGELOG 첫 절)이 같아야 한다.
  */
 import { readFileSync } from 'node:fs'
@@ -39,15 +39,17 @@ describe('CI 권한', () => {
     expect(build).not.toMatch(/gh release/)
   })
 
-  it('화면 스모크는 build와 나란히, 토큰 없이 돌고 릴리스를 막지 않는다', () => {
+  it('화면 스모크는 build와 나란히 토큰 없이 돌고, 실패하면 릴리스하지 않는다', () => {
     expect(browser).toMatch(/persist-credentials: false/)
     expect(browser).toContain('npm run test:browser')
     expect(browser).not.toMatch(/github\.token|GITHUB_TOKEN|secrets\./)
-    expect(release).not.toMatch(/needs:.*browser/)
+    expect(browser).not.toMatch(/\n {4}needs:/)
+    // release의 if에 always()·failure() 같은 상태 함수가 없어야 needs가 실패하면 건너뛴다
+    expect(release).not.toMatch(/always\(\)|failure\(\)|cancelled\(\)|!cancelled/)
   })
 
-  it('release 작업은 build 뒤에, 의존성을 설치하지 않고 받은 APK만 올린다', () => {
-    expect(release).toMatch(/(^|\n) {4}needs: build\n/)
+  it('release 작업은 build·화면 스모크 뒤에, 의존성을 설치하지 않고 받은 APK만 올린다', () => {
+    expect(release).toMatch(/(^|\n) {4}needs: \[build, browser\]\n/)
     expect(release).toMatch(/persist-credentials: false/)
     expect(release).not.toMatch(/npm (ci|install|test|run)|npx |gradlew/)
     expect(release).toMatch(/actions\/download-artifact@v\d+/)
