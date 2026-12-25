@@ -31,7 +31,6 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.util.Locale;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -50,8 +49,12 @@ public class NaipStoragePlugin extends Plugin {
 
     private static final String TAG = "NaipStorage";
     private static final String DB_NAME = "naip-history.db";
-    private final ExecutorService dbExecutor = Executors.newSingleThreadExecutor();
-    private final ExecutorService fileExecutor = Executors.newFixedThreadPool(2);
+    /**
+     * 일이 없으면 스레드를 놓는 풀 — 액티비티가 다시 만들어질 때마다 새 플러그인이 풀을 만들어도 옛 풀의 스레드가 남지 않는다.
+     * DB 는 한 줄로 (넣은 순서대로 하나씩), 파일은 둘까지 (NativeHelpers.idlePool)
+     */
+    private final ExecutorService dbExecutor = NativeHelpers.idlePool(1, 30_000);
+    private final ExecutorService fileExecutor = NativeHelpers.idlePool(2, 30_000);
     private SQLiteDatabase db;
 
     private SQLiteDatabase db() {
@@ -74,6 +77,7 @@ public class NaipStoragePlugin extends Plugin {
 
     @Override
     protected void handleOnDestroy() {
+        // 풀은 닫지 않는다 — 쉬면 스레드를 스스로 놓는다. 닫으면 그 사이 이미 줄 선 호출이 거절돼 앱이 죽는다 (NativeHelpers.idlePool)
         dbExecutor.execute(() -> {
             if (db != null && db.isOpen()) db.close();
         });
