@@ -486,6 +486,8 @@ export interface Project {
   picks?: PickedImage[]
   /** sort 방식에서 내보낼 폴더 이름 (비우면 프로젝트 이름) */
   sortFolder?: string
+  /** sort 방식 갤러리·ZIP 내보내기의 변환 프리셋 (없으면 원본 형식 그대로) — R2 올리기의 convertPresetId와 따로 */
+  sortExportPresetId?: string | null
   /** sort 방식 이미지 코드 규칙 (없으면 DEFAULT_SORT_CODES) */
   sortCodes?: SortCodeSettings
   /** sort 방식에서 비워 둔 이미지 코드 (sort.assignPickCodes) */

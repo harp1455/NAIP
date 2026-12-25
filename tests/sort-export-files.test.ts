@@ -65,7 +65,7 @@ import { createSqlJsDriver } from '../src/storage/sqljs'
 import { memoryFileStore } from '../src/storage/files'
 import { createProject } from '../src/project/model'
 import { addPicks, patchPick, planSortExport } from '../src/project/sort'
-import { runSortExport } from '../src/project/sort-save'
+import { buildSortPlan, runSortExport, sortExportExt, sortExportPreset } from '../src/project/sort-save'
 import { useProjects } from '../src/project/store'
 import type { Project } from '../src/project/types'
 
@@ -165,7 +165,7 @@ describe('sort export run', () => {
     await addHistory(2, 'image/jpeg')
     const id = setup()
     const presetId = useProjects.getState().savePreset({ name: '채팅', format: 'webp', maxWidth: 512 })
-    useProjects.getState().patch(id, { convertPresetId: presetId })
+    useProjects.getState().patch(id, { sortExportPresetId: presetId })
     const r = await run(id)
     expect(r).toMatchObject({ saved: 2, failed: 0 })
     expect(converted).toEqual(['webp', 'webp'])
@@ -173,6 +173,30 @@ describe('sort export run', () => {
       ['정리/도윤_웃은.webp', 'image/webp'],
       ['정리/도윤_교실.webp', 'image/webp']
     ])
+  })
+
+  it('the R2 upload preset does not change gallery or ZIP files (they keep the originals)', async () => {
+    await addHistory(1, 'image/png')
+    await addHistory(2, 'image/jpeg')
+    const id = setup()
+    // R2 화면에서 고른 채팅용 WebP
+    const r2 = useProjects.getState().savePreset({ name: '채팅', format: 'webp', maxWidth: 512 })
+    useProjects.getState().patch(id, { convertPresetId: r2 })
+    expect(sortExportPreset(project(id), useProjects.getState().presets)).toBeNull()
+    expect(sortExportExt(project(id), useProjects.getState().presets)).toEqual({})
+    const r = await run(id)
+    expect(r).toMatchObject({ saved: 2, failed: 0 })
+    expect(converted).toEqual([])
+    expect([...gallery.values()].map((g) => [g.path, g.type]).sort()).toEqual([
+      ['정리/도윤_교실.jpg', 'image/jpeg'],
+      ['정리/도윤_웃은.png', 'image/png']
+    ])
+    // 지운 프리셋은 두 칸 모두에서 풀린다
+    const own = useProjects.getState().savePreset({ name: '작게', format: 'jpeg' })
+    useProjects.getState().patch(id, { sortExportPresetId: own })
+    useProjects.getState().removePreset(own)
+    useProjects.getState().removePreset(r2)
+    expect(project(id)).toMatchObject({ sortExportPresetId: null, convertPresetId: null })
   })
 
   it('ZIP: keeps a JPG as JPG, and names a file by the format the device could really make', async () => {
@@ -188,7 +212,7 @@ describe('sort export run', () => {
     expect(await zip()).toEqual(['정리/도윤_교실.jpg', '정리/도윤_웃은.png'])
     unsupported = 'webp'
     const presetId = useProjects.getState().savePreset({ name: '채팅', format: 'webp' })
-    useProjects.getState().patch(id, { convertPresetId: presetId })
+    useProjects.getState().patch(id, { sortExportPresetId: presetId })
     expect(await zip()).toEqual(['정리/도윤_교실.png', '정리/도윤_웃은.png'])
     expect(project(id).picks!.map((x) => x.exported)).toMatchObject([
       { path: '정리/도윤_웃은.png', zip: true },
@@ -210,9 +234,34 @@ describe('sort export run', () => {
     // 기록은 새 경로로 — 그래서 남긴 옛 파일은 다음부터 지울 수 없다 (이번에 고르게 알린다)
     useProjects.getState().patchPick(id, 1, { situation: '미소' })
     const removed = await run(id, true)
-    expect(removed.warnings).toContain('이름이 바뀐 1장의 지난 파일을 지웠습니다')
+    expect(removed.warnings).toContain('이름·형식이 바뀐 1장의 지난 파일을 지웠습니다')
     expect(deleted).toEqual(['정리/도윤_웃음.png'])
     expect([...gallery.values()].map((g) => g.path).sort()).toEqual(['정리/도윤_교실.jpg', '정리/도윤_미소.png', '정리/도윤_웃은.png'])
     expect(project(id).picks!.find((x) => x.id === 1)!.exported?.path).toBe('정리/도윤_미소.png')
+  })
+
+  it('a ZIP export in between keeps the gallery record (own file rewritten, renamed file still found)', async () => {
+    await addHistory(1, 'image/png')
+    await addHistory(2, 'image/jpeg')
+    const id = setup()
+    await run(id)
+    const zip = await runSortExport(project(id), { target: 'zip', folder: '정리' }, { signal: new AbortController().signal, onProgress: () => {} })
+    expect(zip).toMatchObject({ saved: 2, failed: 0 })
+    // 갤러리 기록이 그대로 — ZIP 안 경로로 덮지 않는다
+    expect(project(id).picks!.map((x) => x.exported)).toMatchObject([{ path: '정리/도윤_웃은.png' }, { path: '정리/도윤_교실.jpg' }])
+    expect(project(id).picks!.some((x) => x.exported?.zip)).toBe(false)
+    // 이름을 안 바꿨으면 제 파일을 새로 쓴다 (_2 없이)
+    const again = await buildSortPlan(project(id), '정리', 'gallery')
+    expect(again.entries.map((e) => [e.path, e.own, e.renamed])).toEqual([
+      ['정리/도윤_웃은.png', true, false],
+      ['정리/도윤_교실.jpg', true, false]
+    ])
+    // 이름을 고치면 지난 갤러리 파일을 알아보고, 고르면 새 파일을 쓴 뒤 지운다
+    useProjects.getState().patchPick(id, 1, { situation: '웃음' })
+    const renamed = await buildSortPlan(project(id), '정리', 'gallery')
+    expect(renamed.entries[0]).toMatchObject({ path: '정리/도윤_웃음.png', previous: '정리/도윤_웃은.png' })
+    await run(id, true)
+    expect(deleted).toEqual(['정리/도윤_웃은.png'])
+    expect([...gallery.values()].map((g) => g.path).sort()).toEqual(['정리/도윤_교실.jpg', '정리/도윤_웃음.png'])
   })
 })

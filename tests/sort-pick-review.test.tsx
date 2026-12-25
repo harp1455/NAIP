@@ -77,4 +77,13 @@ describe('one picture at a time', () => {
     useProjects.setState({ projects: [missing] })
     expect(renderToStaticMarkup(<PickView project={missing} order={[1, 2, 3]} id={3} onMove={() => {}} onClose={() => {}} />)).toContain('이름 빠짐')
   })
+
+  it('names the file with the extension it will really get (a JPG stays .jpg, metadata removal makes .png)', () => {
+    const jpg = addPicks(createProject('정리', {}, 1, 'sort'), [{ id: 7, source: 'file', mime: 'image/jpeg', character: '도윤', situation: '교실', mark: 'kept' }]).project
+    useProjects.setState({ projects: [jpg] })
+    const view = (p: Project): string => renderToStaticMarkup(<PickView project={p} order={[7]} id={7} onMove={() => {}} onClose={() => {}} />)
+    expect(view(jpg)).toContain('도윤_교실.jpg')
+    expect(view(jpg)).not.toContain('도윤_교실.png')
+    expect(view({ ...jpg, exportStripMeta: true })).toContain('도윤_교실.png')
+  })
 })

@@ -1,5 +1,5 @@
 /**
- * "뽑아 둔 그림 정리" 방식 화면 — 그림 넣기(히스토리·파일), 선별(남김/뺌 + 캐릭터 이름·상황), 내보내기("캐릭터이름_상황.png").
+ * "뽑아 둔 그림 정리" 방식 화면 — 그림 넣기(히스토리·파일), 선별(남김/뺌 + 캐릭터 이름·상황), 내보내기("캐릭터이름_상황.확장자").
  * 원본(히스토리·기기 파일)은 지우거나 바꾸지 않는다. 뺌은 표시만 한다.
  */
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
@@ -20,7 +20,9 @@ import {
   describePreset,
   missingName,
   nameSuggestions,
+  pathKey,
   pickCounts,
+  pickExt,
   pickSnapshot,
   planSortExport,
   projectMode,
@@ -33,12 +35,12 @@ import {
   type Project,
   type ProjectMode
 } from '../../project'
-import { existingPaths, exportPreset, projectExportTarget, type ExportTarget } from '../../project/save'
+import { existingPaths, projectExportTarget, type ExportTarget } from '../../project/save'
 import { R2ExportPane } from '../remote/R2Target'
 import { describeAdded, importPickFiles, NO_PICK_FILTER, PICK_FILE_ACCEPT, pickFromMeta, pickHistoryQuery, type PickFilter } from '../../project/sort-import'
 import { getStorage } from '../../storage'
 import { useScenes } from '../../stores/scenes'
-import { runSortExport, sortExportExt } from '../../project/sort-save'
+import { runSortExport, sortExportExt, sortExportPreset } from '../../project/sort-save'
 import { imageUrl, toggleFavNoted, useHistory } from '../../stores/history'
 import { useCharacters } from '../../stores/characters'
 import { toast } from '../../stores/toast'
@@ -48,10 +50,12 @@ import { Chip, DraftInput, Field, PullPanel, Segmented, Thumb, useKept, useKeptS
 import { exportTargets, PresetManager, startExportRun, SummaryCard, useExportRun } from './ExportView'
 
 const EXT_LABEL: Record<string, string> = { png: 'PNG', jpg: 'JPG', webp: 'WebP' }
+/** 확장자를 뺀 경로 (지난 파일과 이름은 같고 형식만 바뀌었는지) */
+const stem = (path: string): string => pathKey(path).replace(/\.[^./]+$/, '')
 
 const MODE_HINT: Record<ProjectMode, string> = {
   generate: '캐릭터 × 표정 × 의상 같은 조합마다 그림을 생성해서 고르고, 정해 둔 이름 규칙으로 내보냅니다.',
-  sort: '이미 뽑아 둔 그림을 넣어 직접 고르고, 상황 이름을 붙여 "캐릭터이름_상황.png"로 새 폴더에 내보냅니다.'
+  sort: '이미 뽑아 둔 그림을 넣어 직접 고르고, 상황 이름을 붙여 "캐릭터이름_상황" 이름으로 새 폴더에 내보냅니다.'
 }
 
 export const MODE_OPTIONS: { value: ProjectMode; label: string }[] = [
@@ -101,7 +105,7 @@ export function SortSettings(props: { project: Project; onPicks: () => void }): 
           <ol className="mt-1 list-decimal pl-5 text-xs text-dim">
             <li>선별 화면에서 "히스토리에서"나 "파일에서"로 그림을 넣습니다 (원본은 그대로).</li>
             <li>그림을 눌러 한 장씩 크게 보며 남김·뺌을 고르고 캐릭터 이름과 상황을 적습니다 (여러 장은 "선택"으로 한꺼번에).</li>
-            <li>내보내기에서 폴더 이름을 정하고 "캐릭터이름_상황.png"로 내보냅니다.</li>
+            <li>내보내기에서 폴더 이름을 정하고 "캐릭터이름_상황" 이름으로 내보냅니다 (원본 형식 그대로, 변환 프리셋을 고르면 그 형식).</li>
           </ol>
           <p className="mt-2 text-xs">
             그림 {c.total}장 · 남김 {c.kept} · 뺌 {c.dropped} · 미선별 {c.unreviewed}
@@ -511,6 +515,7 @@ export function PickView(props: { project: Project; order: number[]; id: number;
   const [src, setSrc] = useState<string | null>(null)
   const [zoomed, setZoomed] = useState(false)
   const [names, setNames] = useKept('sort-pick-names', false)
+  const presets = useProjects((x) => x.presets)
   const charRef = useRef<DraftHandle | null>(null)
   const sitRef = useRef<DraftHandle | null>(null)
   const favs = useFavIds()
@@ -540,6 +545,8 @@ export function PickView(props: { project: Project; order: number[]; id: number;
   const setMark = (mark: PickMark): void => s.patchPick(p.id, pick.id, { mark: pick.mark === mark ? 'unreviewed' : mark })
   const miss = missingName(pick)
   const label = pick.character || pick.situation ? `${pick.character ?? '?'}_${pick.situation ?? '?'}` : ''
+  // 내보낼 때의 확장자 — 갤러리·ZIP 변환 프리셋 형식, 메타데이터 지우기면 png, 아니면 원본 형식
+  const ext = sortExportExt(p, presets).ext ?? pickExt(pick)
 
   return (
     <div className="safe-top fixed inset-0 z-[55] flex flex-col bg-black" role="dialog" aria-modal="true" aria-label="그림 정리">
@@ -600,7 +607,7 @@ export function PickView(props: { project: Project; order: number[]; id: number;
             name="이름"
             label={
               <span className={cx('min-w-0 truncate', miss ? 'text-danger' : label ? 'font-mono text-fg' : '')}>
-                {miss ? '이름 빠짐 — 캐릭터 이름과 상황을 적어야 내보냅니다' : label ? `${label}.png` : '캐릭터 이름 · 상황'}
+                {miss ? '이름 빠짐 — 캐릭터 이름과 상황을 적어야 내보냅니다' : label ? `${label}.${ext}` : '캐릭터 이름 · 상황'}
               </span>
             }
           >
@@ -915,7 +922,7 @@ export function SortExportView(props: { project: Project }): ReactNode {
   /** 이름이 바뀐 그림의 지난 갤러리 파일을 지울지 (기본 남김) */
   const [removePrevious, setRemovePrevious] = useKept(`project:${p.id}:sort-remove-previous`, false)
   const presets = useProjects((s) => s.presets)
-  const preset = exportPreset(p, presets)
+  const preset = sortExportPreset(p, presets)
   const running = useExportRun((s) => s.running)
   const summary = useExportRun((s) => s.summaries[p.id] ?? null)
   const progress = running?.projectId === p.id ? running.progress : null
@@ -968,14 +975,15 @@ export function SortExportView(props: { project: Project }): ReactNode {
                 <Select
                   label="변환 프리셋"
                   className="min-w-0 flex-1"
-                  value={p.convertPresetId ?? ''}
+                  value={preset ? preset.id : ''}
                   options={[{ value: '', label: '변환 안 함 (원본 형식)' }, ...presets.map((x) => ({ value: x.id, label: `${x.name} — ${describePreset(x)}` }))]}
-                  onChange={(id) => useProjects.getState().patch(p.id, { convertPresetId: id || null })}
+                  onChange={(id) => useProjects.getState().patch(p.id, { sortExportPresetId: id || null })}
                 />
                 <Button variant="default" className="shrink-0 px-3" onClick={() => setPresetSheet(true)}>
                   프리셋 관리
                 </Button>
               </div>
+              <p className="text-[11px] text-dim">갤러리·ZIP에만 씁니다. R2로 올릴 때의 변환은 R2에서 따로 고릅니다.</p>
               {!preset ? (
                 <Row label="NAI 메타데이터 지우기" hint="PNG의 프롬프트 기록과 알파 채널 숨은 정보를 지운 PNG로 (원본은 그대로)">
                   <Toggle
@@ -984,12 +992,9 @@ export function SortExportView(props: { project: Project }): ReactNode {
                     onChange={(on) => useProjects.getState().patch(p.id, { exportStripMeta: on })}
                   />
                 </Row>
-              ) : (
-                <p className="text-[11px] text-dim">
-                  {preset.maxBytes ? '최대 용량은 최선 노력 목표입니다 — 품질 하한까지 낮춰도 넘으면 가장 작은 결과를 쓰고 경고합니다. ' : ''}
-                  R2로 올릴 때도 이 프리셋을 씁니다.
-                </p>
-              )}
+              ) : preset.maxBytes ? (
+                <p className="text-[11px] text-dim">최대 용량은 최선 노력 목표입니다 — 품질 하한까지 낮춰도 넘으면 가장 작은 결과를 쓰고 경고합니다.</p>
+              ) : null}
             </div>
           </Section>
           <Section title={`미리보기 ${plan.entries.length}장`}>
@@ -1001,7 +1006,7 @@ export function SortExportView(props: { project: Project }): ReactNode {
                 </p>
               )}
               {moved > 0 && (
-                <Row label="지난 파일 지우기" hint={`이름을 고친 ${moved}장의 지난번 파일(이 앱이 쓴 것)을 새 파일을 쓴 뒤 지웁니다. 끄면 갤러리에 남습니다`}>
+                <Row label="지난 파일 지우기" hint={`이름·형식이 바뀐 ${moved}장의 지난번 파일(이 앱이 쓴 것)을 새 파일을 쓴 뒤 지웁니다. 끄면 갤러리에 남습니다`}>
                   <Toggle label="지난 파일 지우기" checked={removePrevious} onChange={setRemovePrevious} />
                 </Row>
               )}
@@ -1030,7 +1035,8 @@ export function SortExportView(props: { project: Project }): ReactNode {
                           {e.own && <span className="text-accent">지난 파일 새로 씀</span>}
                           {moved > 0 && e.previous && (
                             <span className="break-all text-tag-meta">
-                              이름 바뀜 · 지난 파일 {e.previous.slice(e.previous.lastIndexOf('/') + 1)} {removePrevious ? '지움' : '남음'}
+                              {stem(e.previous) === stem(e.path) ? '형식 바뀜' : '이름 바뀜'} · 지난 파일 {e.previous.slice(e.previous.lastIndexOf('/') + 1)}{' '}
+                              {removePrevious ? '지움' : '남음'}
                             </span>
                           )}
                           {e.convert && <span className="text-dim">{EXT_LABEL[e.ext] ?? e.ext.toUpperCase()}로 바꿈</span>}
@@ -1075,7 +1081,9 @@ export function SortExportView(props: { project: Project }): ReactNode {
           </Button>
         )}
       </div>
-      {presetSheet && <PresetManager project={p} onClose={() => setPresetSheet(false)} />}
+      {presetSheet && (
+        <PresetManager project={p} onSaved={(id) => useProjects.getState().patch(p.id, { sortExportPresetId: id })} onClose={() => setPresetSheet(false)} />
+      )}
     </div>
   )
 }

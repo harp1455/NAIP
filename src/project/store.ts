@@ -590,7 +590,11 @@ export const useProjects = create<ProjectsState>()(
         removePreset: (id) =>
           set((s) => ({
             presets: s.presets.filter((p) => p.id !== id),
-            projects: s.projects.map((p) => (p.convertPresetId === id ? { ...p, convertPresetId: null } : p))
+            projects: s.projects.map((p) =>
+              p.convertPresetId === id || p.sortExportPresetId === id
+                ? { ...p, ...(p.convertPresetId === id ? { convertPresetId: null } : {}), ...(p.sortExportPresetId === id ? { sortExportPresetId: null } : {}) }
+                : p
+            )
           })),
         saveProtocolPreset: (name, settings) => {
           const clean = name.trim() || '이름 없는 프로토콜'

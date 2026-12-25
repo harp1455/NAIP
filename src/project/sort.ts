@@ -126,6 +126,11 @@ export function removePicks(p: Project, ids: readonly number[], now = Date.now()
   return { ...p, updatedAt: now, picks: picks.filter((x) => !gone.has(x.id)), ...retire(p, picks.filter((x) => gone.has(x.id))) }
 }
 
+/**
+ * 내보낸 경로 기록. zip: ZIP 안 경로 — zip 표시를 붙이고, 갤러리에 쓴 기록이 있으면 그것을 지킨다
+ * (갤러리 기록이 기기 파일을 "제 것"으로 알아보고 이름이 바뀐 지난 파일을 찾는 근거라, ZIP 기록으로 덮으면
+ * 다음 갤러리 저장이 제 파일 옆에 _2를 만들고 지난 파일을 잊는다 — curation.markExported와 같게)
+ */
 export function markPicksExported(
   p: Project,
   done: readonly { id: number; path: string; bytes?: number; zip?: boolean }[],
@@ -133,16 +138,14 @@ export function markPicksExported(
 ): Project {
   if (!done.length) return p
   const byId = new Map(done.map((d) => [d.id, d]))
-  return {
-    ...p,
-    updatedAt: at,
-    picks: projectPicks(p).map((x) => {
-      const d = byId.get(x.id)
-      return d
-        ? { ...x, exported: { path: d.path, at, ...(d.bytes !== undefined ? { bytes: d.bytes } : {}), ...(d.zip ? { zip: true } : {}) } }
-        : x
-    })
-  }
+  let changed = false
+  const picks = projectPicks(p).map((x) => {
+    const d = byId.get(x.id)
+    if (!d || (d.zip && x.exported && !x.exported.zip)) return x
+    changed = true
+    return { ...x, exported: { path: d.path, at, ...(d.bytes !== undefined ? { bytes: d.bytes } : {}), ...(d.zip ? { zip: true as const } : {}) } }
+  })
+  return changed ? { ...p, updatedAt: at, picks } : p
 }
 
 /** 남겼는데 캐릭터 이름이나 상황이 비어 내보낼 수 없는 그림 */

@@ -482,7 +482,7 @@ export function R2ExportPane(props: { project: Project; header: ReactNode }): Re
                   )}
                   {sortMode && (
                     <>
-                      <Field label="변환" hint="채팅용으로는 WebP·최대 크기를 정한 프리셋을 권합니다 (프리셋은 갤러리·ZIP 화면의 변환 → 프리셋 관리에서 만듭니다)">
+                      <Field label="변환" hint="채팅용으로는 WebP·최대 크기를 정한 프리셋을 권합니다. 갤러리·ZIP의 변환과 따로 고릅니다 (프리셋은 갤러리·ZIP 화면의 변환 → 프리셋 관리에서 만듭니다)">
                         <Select
                           label="변환 프리셋"
                           value={p.convertPresetId ?? ''}

@@ -1,9 +1,10 @@
 /**
  * "뽑아 둔 그림 정리" 내보내기 실행 — sort.ts의 계획대로 원본을 읽어 "캐릭터이름_상황.확장자"로 저장한다.
  * 저장할 곳과 방식은 save.ts(생성해서 고르기의 내보내기)와 같다: 휴대폰 갤러리 Pictures/NAIP/폴더, 또는 ZIP 하나.
- * 변환 프리셋이 있으면 그 형식·크기로 바꾸고, 없으면 원본 바이트·형식 그대로(PNG 메타데이터 유지).
+ * 갤러리·ZIP의 변환 프리셋(sortExportPresetId — R2 올리기의 convertPresetId와 따로)을 고르면 그 형식·크기로 바꾸고,
+ * 없으면 원본 바이트·형식 그대로(PNG 메타데이터 유지).
  * 프리셋 없이 "NAI 메타데이터 지우기"(exportStripMeta)를 켜면 모두 메타데이터를 지운 PNG로 다시 만든다. 원본(히스토리)은 읽기만 한다.
- * 갤러리에서 이름을 고쳐 경로가 바뀐 그림은, 고르면(removePrevious) 새 파일을 쓴 뒤 이 앱이 쓴 지난 파일을 지운다.
+ * 이름을 고치거나 형식이 바뀌어 갤러리 경로가 달라진 그림은, 고르면(removePrevious) 새 파일을 쓴 뒤 이 앱이 쓴 지난 파일을 지운다.
  */
 import * as db from '../lib/db'
 import { deleteSavedImage, OverwriteDeniedError, saveImageAt } from '../lib/native'
@@ -13,7 +14,7 @@ import { writeZip, type ZipEntryInput } from '../backup/zip/writer'
 import { stripMetadata } from '../lib/strip'
 import { convertInWorker, FORMAT_EXT } from './convert'
 import { presetToConvertOptions } from './presets'
-import { existingPaths, exportExt, exportPreset, type ExportSummary, type ExportTarget } from './save'
+import { existingPaths, exportExt, type ExportSummary, type ExportTarget } from './save'
 import { planSortExport, type SortExportEntry, type SortExportPlan } from './sort'
 import { pathKey } from './template'
 import { useProjects } from './store'
@@ -35,9 +36,18 @@ export function skippedNotes(plan: SortExportPlan): string[] {
   return out
 }
 
+/**
+ * 갤러리·ZIP 내보내기의 변환 프리셋 (고르지 않았거나 지워졌으면 null = 원본 형식).
+ * R2 올리기의 프리셋(convertPresetId)은 쓰지 않는다 — 채팅용 WebP를 올리면서 갤러리에는 원본을 둘 수 있게
+ */
+export function sortExportPreset(project: Pick<Project, 'sortExportPresetId'>, presets: readonly PlatformPreset[]): PlatformPreset | null {
+  const id = project.sortExportPresetId
+  return id ? (presets.find((p) => p.id === id) ?? null) : null
+}
+
 /** 계획에 넘길 확장자 — 프리셋 형식, 메타데이터 지우기면 png, 아니면 그림마다 원본 형식 */
 export function sortExportExt(project: Project, presets: readonly PlatformPreset[]): { ext?: string } {
-  const ext = exportExt(project, exportPreset(project, presets))
+  const ext = exportExt(project, sortExportPreset(project, presets))
   return ext ? { ext } : {}
 }
 
@@ -56,7 +66,7 @@ export async function runSortExport(
   o: { signal: AbortSignal; onProgress: (done: number, total: number, label: string) => void }
 ): Promise<ExportSummary> {
   const presets = useProjects.getState().presets
-  const preset = exportPreset(project, presets)
+  const preset = sortExportPreset(project, presets)
   const plan = await buildSortPlan(project, s.folder, s.target, presets)
   const notes = skippedNotes(plan)
   const summary: ExportSummary = {
@@ -139,8 +149,8 @@ export async function runSortExport(
       }
       o.onProgress(++n, total, e.fileName)
     }
-    if (removed) summary.warnings.push(`이름이 바뀐 ${removed}장의 지난 파일을 지웠습니다`)
-    if (left.length) summary.warnings.push(`이름이 바뀐 ${left.length}장의 지난 파일이 갤러리에 남아 있습니다 (예: ${left[0]})`)
+    if (removed) summary.warnings.push(`이름·형식이 바뀐 ${removed}장의 지난 파일을 지웠습니다`)
+    if (left.length) summary.warnings.push(`이름·형식이 바뀐 ${left.length}장의 지난 파일이 갤러리에 남아 있습니다 (예: ${left[0]})`)
     summary.warnings.push(...warn)
     return summary
   }
