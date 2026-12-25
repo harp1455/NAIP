@@ -37,15 +37,15 @@ import { planForProject, projectPrefix, projectProfile, R2ExportPane } from '../
 import { ProtocolSheet } from '../src/components/remote/ProtocolSheet'
 import { describeJob, UploadBar } from '../src/components/remote/UploadBar'
 import { createProject } from '../src/project/model'
-import type { RemoteStatus, UploadEntry } from '../src/project/remote-plan'
-import { addPicks, assignPickCodes, patchPick } from '../src/project/sort'
+import { sourceSig, type RemoteStatus, type UploadEntry } from '../src/project/remote-plan'
+import { addPicks, assignPickCodes, patchPick, renumberPickCodes } from '../src/project/sort'
 import { useProjects } from '../src/project/store'
 import type { Project } from '../src/project/types'
 import { compareWithRemote, entriesToSend } from '../src/remote/compare'
 import { DEFAULT_PROTOCOL } from '../src/project/protocol'
 import type { RemoteRecord } from '../src/storage/remote-repo'
 import { BLANK_PROFILE, useR2, type R2Profile } from '../src/remote/profiles'
-import { useUploads, type JobView } from '../src/remote/uploader'
+import { plannedEntries, staleCount, staleReason, useUploads, type JobView } from '../src/remote/uploader'
 
 const profile: R2Profile = { ...BLANK_PROFILE, id: 'r1', name: '개인 R2', accountId: 'a'.repeat(32), bucket: 'naip-assets', publicBase: 'https://img.example.com', prefix: 'cast/' }
 
@@ -131,6 +131,33 @@ describe('R2 export pane', () => {
     expect(projectPrefix({}, profile)).toBe('cast/')
     expect(projectPrefix({ remote: { profileId: null, policy: 'skip', prefix: '/chars' } }, profile)).toBe('chars/')
     expect(projectPrefix({ remote: { profileId: null, policy: 'skip', prefix: '' } }, profile)).toBe('')
+  })
+})
+
+describe('resuming a stopped upload after the list changed', () => {
+  const presets = [{ id: 'w', name: '채팅용', format: 'webp' as const, quality: 0.85, maxWidth: 1024 }]
+
+  it('rebuilds the list the same way the R2 screen does', () => {
+    const p = sortProject()
+    useProjects.setState({ projects: [p], presets })
+    const screen = planForProject(p, presets, projectPrefix(p, profile)).entries
+    expect([...plannedEntries(p.id, profile)!.values()]).toEqual(screen)
+    expect(plannedEntries('gone', profile)).toBeNull()
+  })
+
+  it('finds pictures whose address now needs another picture, or is gone', () => {
+    const p = sortProject()
+    useProjects.setState({ projects: [p], presets })
+    const old = planForProject(p, presets, 'cast/').entries
+    expect(old.map((e) => e.key)).toEqual(['cast/GM/01.webp', 'cast/GM/02.webp', 'cast/재혁/01.webp'])
+    // 도윤 01(평상시)을 빼고 번호를 다시 매기면 02였던 미소가 01이 된다
+    const after = renumberPickCodes(patchPick(p, 1, { mark: 'rejected' }))
+    useProjects.setState({ projects: [after], presets })
+    const planned = plannedEntries(p.id, profile)
+    expect(old.map((e) => staleReason(e, planned))).toEqual(['그사이 이 주소에 갈 그림이 바뀌어 건너뜀', '그사이 올릴 목록에서 빠져 건너뜀', null])
+    const items = old.map((e, idx) => ({ idx, key: e.key, state: 'pending' as const, sig: sourceSig(e) }))
+    expect(staleCount(items, planned!)).toBe(2)
+    expect(staleCount(items.map((x) => ({ ...x, state: 'done' as const })), planned!)).toBe(0)
   })
 })
 
@@ -246,6 +273,10 @@ describe('upload bar text', () => {
     expect(paused).not.toContain('올리기 단추')
     expect(paused).toContain('이어 올리기')
     expect(paused).toContain('다른 프로젝트의 올리기가 끝나거나 취소하면')
+    expect(paused).not.toContain('목록이 바뀐 장')
+    useUploads.setState({ job: job(['done', 'pending'], { paused: true }) })
+    const changed = renderToString(<UploadBar projectId="p" action={null} stale={1} onRestart={() => {}} />)
+    expect(changed).toContain('멈춘 사이 올릴 목록이 바뀐 장 <!-- -->1')
   })
 
   it('tells harmless skips from skips that leave another picture at the address', () => {

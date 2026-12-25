@@ -210,6 +210,20 @@ describe('runJob', () => {
     expect(rows[1].error).toMatch(/image\/webp로 만들지 못했습니다/)
   })
 
+  it('skips a picture the project no longer sends to that address, right before uploading it', async () => {
+    const f = fakeS3()
+    const { repo, deps, items } = await setup(2, f.s3, { stale: (e) => (e.imageId === 2 ? '그사이 이 주소에 갈 그림이 바뀌어 건너뜀' : null) })
+    const notes: (string | undefined)[] = []
+    await runJob(deps, JOB, items, { control: () => 'run', onItem: (u) => void (u.state === 'skipped' && notes.push(u.note)) })
+    expect(f.puts.map((p) => p.key)).toEqual(['cast/GM/01.webp'])
+    expect(f.heads()).toBe(1)
+    expect((await repo.jobItems(1)).map((x) => [x.state, x.error])).toEqual([
+      ['done', null],
+      ['skipped', '그사이 이 주소에 갈 그림이 바뀌어 건너뜀']
+    ])
+    expect(notes).toEqual(['그사이 이 주소에 갈 그림이 바뀌어 건너뜀'])
+  })
+
   it('checks the public address after upload when asked', async () => {
     const f = fakeS3()
     const checked: string[] = []

@@ -24,7 +24,14 @@ export function describeJob(j: JobView, now = Date.now()): string {
   return `${c.total}장 중 실패 ${c.failed}${c.done ? ` · 올림 ${c.done}` : ''}`
 }
 
-export function UploadBar(props: { projectId: string; action: ReactNode }): ReactNode {
+export function UploadBar(props: {
+  projectId: string
+  action: ReactNode
+  /** 멈춘 작업의 남은 장 중 그사이 목록이 바뀐 수 */
+  stale?: number
+  /** 남은 장을 취소하고 지금 목록으로 다시 올리기 */
+  onRestart?: () => void
+}): ReactNode {
   const job = useUploads((s) => s.job)
   const [now, setNow] = useState(() => Date.now())
   const [open, setOpen] = useState(false)
@@ -123,6 +130,9 @@ export function UploadBar(props: { projectId: string; action: ReactNode }): Reac
       ) : (
         <>
           {other && <p className="mb-1.5 text-[11px] text-dim">다른 프로젝트의 올리기가 끝나거나 취소하면 이 프로젝트를 올릴 수 있습니다</p>}
+          {!job.running && !!props.stale && (
+            <p className="mb-1.5 text-[11px] text-tag-meta">멈춘 사이 올릴 목록이 바뀐 장 {props.stale} — 이어 올리기에서 지금 목록으로 다시 만들 수 있습니다</p>
+          )}
           <div className="flex items-center gap-2">
             <div className="min-w-0 flex-1">
               <div className="truncate text-xs" aria-live="polite">
@@ -150,7 +160,21 @@ export function UploadBar(props: { projectId: string; action: ReactNode }): Reac
               </>
             ) : (
               <>
-                <Button variant="primary" onClick={() => void u.resume()}>
+                <Button
+                  variant="primary"
+                  onClick={() => {
+                    // 옛 목록대로 올리면 바뀐 코드 주소에 뺀 그림이 올라간다 — 지금 목록으로 다시 만들기를 먼저 권한다
+                    if (
+                      props.stale &&
+                      props.onRestart &&
+                      window.confirm(
+                        `멈춘 사이 올릴 목록이 바뀌었습니다 (${props.stale}장).\n남은 장을 취소하고 지금 목록으로 다시 올릴까요?\n'취소'를 누르면 이어 올리되 바뀐 장은 건너뜁니다.`
+                      )
+                    )
+                      props.onRestart()
+                    else void u.resume()
+                  }}
+                >
                   이어 올리기
                 </Button>
                 <Button

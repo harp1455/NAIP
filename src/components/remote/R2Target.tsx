@@ -28,7 +28,7 @@ import { compareWithRemote, entriesToSend, statusCounts, uploadRequestEstimate, 
 import { publicUrl } from '../../remote/keys'
 import { cleanPrefix, profileLabel, readR2Keys, s3For, useR2, type R2Profile } from '../../remote/profiles'
 import { deleteUnchanged } from '../../remote/ops'
-import { useUploads, type ConflictPolicy } from '../../remote/uploader'
+import { staleCount, useUploads, type ConflictPolicy } from '../../remote/uploader'
 import { formatBytes, R2_PRICING, usageThisMonth, useR2Usage } from '../../remote/usage'
 import { getStorage } from '../../storage'
 import { copyTextWithToast } from '../../lib/share'
@@ -314,6 +314,21 @@ export function R2ExportPane(props: { project: Project; header: ReactNode }): Re
       .catch((e) => toast((e as Error).message, true))
   }
 
+  // 멈춘 이 프로젝트 작업의 남은 장 중 그사이 목록이 바뀐 것 — 이어 올리기 전에 지금 목록으로 다시 만들지 묻는다
+  const stale = useMemo(
+    () =>
+      job && !job.running && !job.finished && job.projectId === p.id && job.profileId === profile?.id
+        ? staleCount(job.items, new Map(plan.entries.map((e) => [e.key, e])))
+        : 0,
+    [job, p.id, profile?.id, plan]
+  )
+  const restart = (): void => {
+    void useUploads
+      .getState()
+      .cancel()
+      .then(upload)
+  }
+
   const visible = activeFilter && status ? plan.entries.filter((e) => status.get(e.key) === activeFilter) : plan.entries
   const shown = showAll ? visible : visible.slice(0, 60)
 
@@ -564,6 +579,8 @@ export function R2ExportPane(props: { project: Project; header: ReactNode }): Re
       </div>
       <UploadBar
         projectId={p.id}
+        stale={stale}
+        onRestart={restart}
         action={
           <Button variant="primary" className="w-full" disabled={blocked || !plan.entries.length || starting} onClick={upload}>
             <UploadCloud size={16} />

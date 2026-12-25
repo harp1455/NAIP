@@ -10,14 +10,16 @@
  * runJob은 화면·저장소와 무관 (테스트는 가짜 S3를 넣는다). useUploads가 실제 S3·DB를 붙인다.
  */
 import { create } from 'zustand'
-import { otherProjectRecord, sourceSig, type UploadEntry } from '../project/remote-plan'
+import { generateRemoteEntries, otherProjectRecord, sortRemoteEntries, sourceSig, type UploadEntry } from '../project/remote-plan'
+import { useProjects } from '../project/store'
+import type { PlatformPreset, Project } from '../project/types'
 import { getStorage } from '../storage'
 import { toast } from '../stores/toast'
 import type { RemoteRepo, UploadItemState, UploadJobRow } from '../storage/remote-repo'
 import { checkPublicUrl, type UrlCheck } from './check'
 import { publicUrl } from './keys'
 import { prepareEntry, PrepareError, type PreparedUpload } from './prepare'
-import { getProfile, s3For, useR2, type R2Profile } from './profiles'
+import { cleanPrefix, getProfile, s3For, useR2, type R2Profile } from './profiles'
 import { describeS3Error, isAuthError, isRetryable, S3Error, type S3Client } from './s3'
 import { defaultTransport } from './transport'
 
@@ -34,6 +36,11 @@ export interface RunDeps {
   check: ((url: string, expect: { size?: number; contentType?: string }) => Promise<UrlCheck>) | null
   sleep: (ms: number) => Promise<void>
   now: () => number
+  /**
+   * 올리기 직전에 지금 프로젝트와 견준다 — 그사이 코드·선별·변환이 바뀌어 이 주소에 이제 다른 그림이 가야 하면 건너뛴 이유.
+   * 없거나 null이면 그대로 올린다
+   */
+  stale?: (e: UploadEntry) => string | null
 }
 
 export interface RunJob {
@@ -157,6 +164,11 @@ export async function runJob(deps: RunDeps, job: RunJob, items: readonly RunItem
 
   const process = async (it: RunItem): Promise<void> => {
     const e = it.entry
+    const stale = deps.stale?.(e)
+    if (stale) {
+      await set({ idx: it.idx, state: 'skipped', error: null, note: stale, bytes: 0 })
+      return
+    }
     await set({ idx: it.idx, state: 'uploading', error: null })
     let p: PreparedUpload
     try {
@@ -217,6 +229,8 @@ export interface ItemView {
   idx: number
   key: string
   label: string
+  /** 올릴 그림·변환 (sourceSig) — 멈춘 사이 목록이 바뀌었는지 보는 데 쓴다 */
+  sig?: string
   state: UploadItemState
   error: string | null
   note?: string
@@ -268,6 +282,44 @@ export function jobSpeed(j: Pick<JobView, 'bytesSent' | 'activeMs' | 'runningSin
   return ms > 1500 && j.bytesSent > 0 ? (j.bytesSent * 1000) / ms : null
 }
 
+/** 지금 목록과 다른 장 — 작업을 만든 뒤 바뀐 것 (번호 다시 매기기, 뺀 그림, 칸의 채택 그림·변환 바꿈) */
+export function staleReason(e: Pick<UploadEntry, 'key' | 'imageId' | 'convert' | 'strip'>, planned: ReadonlyMap<string, UploadEntry> | null): string | null {
+  if (!planned) return null
+  const now = planned.get(e.key)
+  if (!now) return '그사이 올릴 목록에서 빠져 건너뜀'
+  return sourceSig(now) === sourceSig(e) ? null : '그사이 이 주소에 갈 그림이 바뀌어 건너뜀'
+}
+
+/** 남은 장 중 지금 목록과 다른 것의 수 (작업을 만들 때 적어 둔 sig로 본다) */
+export function staleCount(items: readonly Pick<ItemView, 'key' | 'state' | 'sig'>[], planned: ReadonlyMap<string, UploadEntry>): number {
+  let n = 0
+  for (const it of items) {
+    if (it.state !== 'pending' || it.sig === undefined) continue
+    const now = planned.get(it.key)
+    if (!now || sourceSig(now) !== it.sig) n++
+  }
+  return n
+}
+
+let planCache: { project: Project; presets: readonly PlatformPreset[]; profile: R2Profile; map: Map<string, UploadEntry> } | null = null
+
+/**
+ * 이 프로젝트를 지금 이 연결에 올린다면 세울 목록 (키 → 항목). 프로젝트가 없으면 null.
+ * 내보내기 R2 화면(R2Target의 projectPrefix·planForProject)과 같은 규칙이다
+ */
+export function plannedEntries(projectId: string | null, profile: R2Profile): Map<string, UploadEntry> | null {
+  if (!projectId) return null
+  const { projects, presets } = useProjects.getState()
+  const p = projects.find((x) => x.id === projectId)
+  if (!p) return null
+  if (planCache && planCache.project === p && planCache.presets === presets && planCache.profile === profile) return planCache.map
+  const prefix = cleanPrefix(p.remote?.prefix ?? profile.prefix ?? '')
+  const plan = p.mode === 'sort' ? sortRemoteEntries(p, presets, prefix) : generateRemoteEntries(p, presets, prefix)
+  const map = new Map(plan.entries.map((e) => [e.key, e]))
+  planCache = { project: p, presets, profile, map }
+  return map
+}
+
 export interface UploadEnv {
   repo: () => Promise<RemoteRepo>
   deps: (profile: R2Profile, repo: RemoteRepo) => Promise<RunDeps>
@@ -284,7 +336,8 @@ const realEnv: UploadEnv = {
       prepare: prepareEntry,
       check: profile.checkAfterUpload ? (url, expect) => checkPublicUrl(url, expect, transport) : null,
       sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
-      now: () => Date.now()
+      now: () => Date.now(),
+      stale: (e) => staleReason(e, plannedEntries(e.projectId, profile))
     }
   },
   profile: (id) => getProfile(id)
@@ -473,7 +526,7 @@ export const useUploads = create<UploadState>()((set, get) => {
           label,
           projectId,
           policy,
-          items: entries.map((e, idx) => ({ idx, key: e.key, label: e.label, state: 'pending', error: null, bytes: 0 })),
+          items: entries.map((e, idx) => ({ idx, key: e.key, label: e.label, sig: sourceSig(e), state: 'pending', error: null, bytes: 0 })),
           checks: [],
           bytesSent: 0,
           activeMs: 0,
@@ -551,16 +604,20 @@ export const useUploads = create<UploadState>()((set, get) => {
         await repo.finishJob(o.id, 'cancelled')
       }
       const rows = await repo.jobItems(latest.id)
-      const items: ItemView[] = rows.map((r) => ({
-        idx: r.idx,
-        key: r.key,
-        label: parseEntry(r.entry)?.label ?? r.key,
-        state: r.state,
-        // 건너뛴 장의 error 칸은 건너뛴 이유다
-        error: r.state === 'skipped' ? null : r.error,
-        ...(r.state === 'skipped' && r.error ? { note: r.error } : {}),
-        bytes: r.bytes
-      }))
+      const items: ItemView[] = rows.map((r) => {
+        const e = parseEntry(r.entry)
+        return {
+          idx: r.idx,
+          key: r.key,
+          label: e?.label ?? r.key,
+          ...(e ? { sig: sourceSig(e) } : {}),
+          state: r.state,
+          // 건너뛴 장의 error 칸은 건너뛴 이유다
+          error: r.state === 'skipped' ? null : r.error,
+          ...(r.state === 'skipped' && r.error ? { note: r.error } : {}),
+          bytes: r.bytes
+        }
+      })
       const view = viewOf(latest, items)
       if (!items.some((it) => it.state === 'pending' || it.state === 'failed')) {
         await repo.finishJob(latest.id, 'done')
