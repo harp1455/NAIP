@@ -11,6 +11,7 @@ import android.content.ContentUris;
 import android.content.ContentValues;
 import android.content.Intent;
 import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
@@ -128,6 +129,29 @@ public class NaipNativePlugin extends Plugin {
     @Override
     public void load() {
         GenerationJob.get().attach(jobHost);
+        // 쌓인 캐시를 치운다 (하루 지난 공유 사본, 이미 설치한 업데이트 APK)
+        new Thread(this::pruneCache).start();
+    }
+
+    /** 공유 사본은 하루 뒤에, 받은 업데이트 APK는 설치를 마쳤거나(이 앱과 같거나 낮은 빌드) 읽을 수 없으면 지운다 */
+    private void pruneCache() {
+        try {
+            File cache = getContext().getCacheDir();
+            long now = System.currentTimeMillis();
+            NativeHelpers.pruneOlderThan(new File(cache, "share"), now, SHARE_KEEP_MS);
+            File updates = new File(cache, "updates");
+            // 받다 만 파일 — 한 시간 넘게 그대로면 끊긴 것
+            File part = new File(updates, UPDATE_FILE + ".part");
+            if (part.isFile() && now - part.lastModified() > 60L * 60 * 1000) part.delete();
+            File apk = new File(updates, UPDATE_FILE);
+            if (!apk.isFile()) return;
+            PackageManager pm = getContext().getPackageManager();
+            PackageInfo got = pm.getPackageArchiveInfo(apk.getPath(), 0);
+            PackageInfo mine = pm.getPackageInfo(getContext().getPackageName(), 0);
+            if (got == null || got.getLongVersionCode() <= mine.getLongVersionCode()) apk.delete();
+        } catch (Exception ignored) {
+            // 치우지 못해도 다음에 연 때 다시 한다 (설정 → 캐시 비우기로도 지운다)
+        }
     }
 
     @Override

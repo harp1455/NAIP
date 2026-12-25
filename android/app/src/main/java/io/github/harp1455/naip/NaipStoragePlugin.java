@@ -543,6 +543,8 @@ public class NaipStoragePlugin extends Plugin {
             try {
                 File dir = new File(getContext().getCacheDir(), "share");
                 if (!dir.exists() && !dir.mkdirs()) throw new IOException("cannot create cache dir");
+                // 지난 공유 사본은 하루 뒤에 지운다 (지우지 않으면 공유할 때마다 원본 크기로 쌓인다)
+                NativeHelpers.pruneOlderThan(dir, System.currentTimeMillis(), 24L * 60 * 60 * 1000);
                 JSArray uris = new JSArray();
                 for (int i = 0; i < items.length(); i++) {
                     JSONObject item = items.getJSONObject(i);
