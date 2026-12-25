@@ -470,6 +470,8 @@ public class NaipStoragePlugin extends Plugin {
             try {
                 File src = resolve(path);
                 if (!src.isFile()) throw new IOException("원본 파일이 없습니다");
+                String root = Environment.DIRECTORY_PICTURES + "/NAIP/";
+                String sub0 = folder != null && !folder.isEmpty() ? folder + "/" : "";
                 ContentValues values = new ContentValues();
                 values.put(MediaStore.Images.Media.DISPLAY_NAME, fileName);
                 values.put(MediaStore.Images.Media.MIME_TYPE, mimeType);
@@ -486,9 +488,33 @@ public class NaipStoragePlugin extends Plugin {
                 }
                 values.clear();
                 values.put(MediaStore.Images.Media.IS_PENDING, 0);
-                resolver.update(uri, values, null, null);
+                // 공개하지 못하면 대기 상태로 남아 갤러리에 보이지 않는다 — 성공으로 돌려주지 않는다 (아래에서 지운다)
+                if (resolver.update(uri, values, null, null) < 1) throw new IOException("MediaStore publish failed");
+                // 같은 이름이 있으면 MediaStore가 "이름 (1).png"처럼 바꾼다 — 실제로 붙은 이름·폴더를 돌려준다
+                String name = fileName;
+                String rel = root + sub0;
+                try (
+                    Cursor c = resolver.query(
+                        uri,
+                        new String[] { MediaStore.MediaColumns.DISPLAY_NAME, MediaStore.MediaColumns.RELATIVE_PATH },
+                        null,
+                        null,
+                        null
+                    )
+                ) {
+                    if (c != null && c.moveToFirst()) {
+                        if (c.getString(0) != null) name = c.getString(0);
+                        if (c.getString(1) != null) rel = c.getString(1).endsWith("/") ? c.getString(1) : c.getString(1) + "/";
+                    }
+                } catch (Exception ignored) {
+                    // 못 읽으면 바란 이름으로 본다
+                }
+                String sub = rel.regionMatches(true, 0, root, 0, root.length()) ? rel.substring(root.length()) : sub0;
                 JSObject out = new JSObject();
                 out.put("uri", uri.toString());
+                out.put("name", name);
+                out.put("path", sub + name);
+                out.put("renamed", !name.equals(fileName));
                 call.resolve(out);
             } catch (Exception e) {
                 if (uri != null) resolver.delete(uri, null, null);

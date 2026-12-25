@@ -26,7 +26,13 @@ interface NaipStoragePlugin extends Plugin {
   freeBytes(): Promise<{ free: number }>
   storageInfo(): Promise<StorageInfo>
   clearCache(): Promise<{ freed: number }>
-  saveFileToGallery(opts: { path: string; fileName: string; mimeType: string; folder?: string }): Promise<{ uri: string }>
+  /** name·path(Pictures/NAIP 아래)·renamed = 실제로 붙은 이름 (같은 이름이 있으면 기기가 "이름 (1)"로 바꾼다) */
+  saveFileToGallery(opts: {
+    path: string
+    fileName: string
+    mimeType: string
+    folder?: string
+  }): Promise<{ uri: string; name?: string; path?: string; renamed?: boolean }>
   copyImageFile(opts: { path: string; mimeType: string }): Promise<void>
   prepareShare(opts: { items: { path: string; name: string }[] }): Promise<{ uris: string[] }>
 }

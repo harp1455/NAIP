@@ -1163,7 +1163,7 @@ export const useGeneration = create<GenerationState>()((set, get) => {
               // 메타데이터를 지우면 PNG로 다시 만든다 (WebP 원본이어도)
               const fileName = fileNameFor(id, seed, strip ? 'image/png' : image.type)
               void saveHistoryImageToGallery(id, image, fileName, folder, { strip })
-                .then(() => useHistory.getState().markSaved(id, `${folder ? `${cleanFileName(folder)}/` : ''}${fileName}`))
+                .then((saved) => useHistory.getState().markSaved(id, saved?.path ?? `${folder ? `${cleanFileName(folder)}/` : ''}${fileName}`))
                 .catch((e: Error) => set({ error: `갤러리 저장 실패: ${e.message}` }))
             }
             // V5는 할당량 게이지가 장마다 줄어드는 것이 보이도록 매번, 그 밖에는 10장마다 잔액을 새로 읽는다

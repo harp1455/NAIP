@@ -48,25 +48,44 @@ export function fileNameFor(id: number, seed: number, mime: string): string {
   return `NAIP_${stamp}_${seed}.${mime === 'image/webp' ? 'webp' : 'png'}`
 }
 
-/** 파일·폴더 이름에 쓸 수 없는 문자를 걷어 낸다 */
+/**
+ * 파일·폴더 이름에 쓸 수 없는 문자를 걷어 낸다. 길이는 80글자이면서 UTF-8 200바이트까지 (글자를 반으로 쪼개지 않는다) —
+ * 한글은 한 글자가 3바이트라 80자면 240바이트가 되고, 뒤에 붙는 _번호·확장자와 대기 중 파일의 ".pending-…-"까지 더하면
+ * 안드로이드 파일 이름 한도(255바이트)를 넘어 저장이 실패한다. 바이트 한도는 내보내기(EXPORT_NAME_BYTES)와 같다
+ */
 export function cleanFileName(name: string): string {
-  return name
-    .replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_')
-    .replace(/^[.\s]+|[.\s]+$/g, '')
-    .slice(0, 80)
+  const s = name.replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_').replace(/^[.\s]+|[.\s]+$/g, '')
+  return utf8Prefix(s, EXPORT_NAME_BYTES, 80).replace(/^[.\s]+|[.\s]+$/g, '')
 }
 
-/** 갤러리(Pictures/NAIP)에 저장. 웹에서는 다운로드로 대체 */
-export async function saveToGallery(blob: Blob, fileName: string, folder?: string): Promise<void> {
+/** 히스토리 그림을 갤러리에 저장한 결과 — 같은 이름이 있으면 기기(MediaStore)가 "이름 (1).png"처럼 바꾼다 */
+export interface GallerySaved {
+  /** 실제로 붙은 파일 이름 */
+  name: string
+  /** Pictures/NAIP 아래의 실제 경로 */
+  path: string
+  /** 바란 이름과 다르게 저장됐다 */
+  renamed: boolean
+}
+
+/** 네이티브가 돌려준 실제 이름·경로 (없으면 바란 이름으로 본다) */
+export function gallerySaved(r: { name?: unknown; path?: unknown } | null | undefined, fileName: string, folder: string): GallerySaved {
+  const name = typeof r?.name === 'string' && r.name ? r.name : fileName
+  const path = typeof r?.path === 'string' && r.path ? r.path : `${folder ? `${folder}/` : ''}${name}`
+  return { name, path, renamed: name !== fileName }
+}
+
+/** 갤러리(Pictures/NAIP)에 저장하고 실제 이름·경로를 돌려준다. 웹에서는 다운로드로 대체 (null) */
+export async function saveToGallery(blob: Blob, fileName: string, folder?: string): Promise<GallerySaved | null> {
   if (isNative) {
     const sub = folder ? cleanFileName(folder) : ''
-    await NaipNative.saveToGallery({
+    const r = await NaipNative.saveToGallery({
       base64: await blobToBase64(blob),
       fileName,
       mimeType: blob.type || 'image/png',
       ...(sub ? { folder: sub } : {})
     })
-    return
+    return gallerySaved(r, fileName, sub)
   }
   const url = URL.createObjectURL(blob)
   const a = document.createElement('a')
@@ -74,6 +93,7 @@ export async function saveToGallery(blob: Blob, fileName: string, folder?: strin
   a.download = fileName
   a.click()
   setTimeout(() => URL.revokeObjectURL(url), 5000)
+  return null
 }
 
 export async function shareImage(blob: Blob, fileName: string): Promise<void> {
@@ -314,15 +334,18 @@ export class OverwriteDeniedError extends Error {}
  */
 const EXPORT_NAME_BYTES = 200
 
-function utf8Prefix(s: string, maxBytes: number): string {
+/** 앞에서부터 UTF-8 maxBytes(와 maxChars 글자) 안에 드는 만큼 — 코드 포인트를 쪼개지 않는다 */
+function utf8Prefix(s: string, maxBytes: number, maxChars = Infinity): string {
   let out = ''
   let bytes = 0
+  let chars = 0
   for (const ch of s) {
     const c = ch.codePointAt(0)!
     const b = c < 0x80 ? 1 : c < 0x800 ? 2 : c < 0x10000 ? 3 : 4
-    if (bytes + b > maxBytes) break
+    if (bytes + b > maxBytes || chars >= maxChars) break
     out += ch
     bytes += b
+    chars++
   }
   return out
 }
