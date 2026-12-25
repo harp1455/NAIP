@@ -1,5 +1,6 @@
 import { create } from 'zustand'
 import { setKeepAwake } from '../lib/native'
+import { takeLeftoverNotice } from '../lib/unfinished'
 import { freeSpace, getStorage } from '../storage'
 import { idbLegacySource, migrateLegacy, type MigrationProgress, type MigrationResult } from '../storage/legacy'
 import { useHistory } from './history'
@@ -63,6 +64,9 @@ export const useStorageBoot = create<StorageBootState>()((set, get) => ({
       return []
     })
     if (entries.length) set({ resume: entries })
+    // 지난 실행에서 앱이 죽어 끝나지 못한 백업·ZIP 파일 쓰기와 복원
+    const leftover = takeLeftoverNotice()
+    if (leftover) toast(leftover, true, { label: '확인', run: () => {} })
   },
   migrate: async (opts) => {
     set({ phase: 'migrating', progress: null, result: null, error: null })

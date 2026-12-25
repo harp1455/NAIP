@@ -10,6 +10,7 @@
  */
 import { makeThumb, pngDataUrl, toPngBase64 } from '../lib/image'
 import { holdForRestore } from '../lib/restoring'
+import { doneRestoring, noteRestoring } from '../lib/unfinished'
 import { uid } from '../lib/util'
 import { freeSpace, getStorage } from '../storage'
 import { raiseAdoptFloor } from '../project/queue'
@@ -488,6 +489,8 @@ export async function applyRestore(
     return await applyRestoreHeld(src, confirmed, opts)
   } finally {
     release()
+    // 이번 실행이 결과(또는 실패)를 알렸다 — 앱이 죽어 여기까지 오지 못했을 때만 다음 실행에 알린다
+    doneRestoring()
   }
 }
 
@@ -517,6 +520,7 @@ async function applyRestoreHeld(src: RestoreSource, confirmed: RestorePlan, opts
 
   // 2) 섹션 (빠르다 — 스토어에 한 번씩 넣는다)
   opts.onPhase?.('sections')
+  noteRestoring(src.fileName, summary.safety?.createdAt)
   if (opts.choice && hydration) {
     // 다시 세우기와 넣기 사이에는 기다리는 곳이 없다 — 그 사이에 스토어가 바뀌지 않는다
     plan = planWith(forPlanning(dataNow(hydration.failed)), src, opts.choice)

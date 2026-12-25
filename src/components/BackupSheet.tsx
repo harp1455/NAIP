@@ -55,6 +55,7 @@ import {
   type WriteBackupResult
 } from '../backup'
 import { lastBackupLines, recordBackup, useLastBackup } from '../lib/lastBackup'
+import { dismissLeftoverRestore, leftoverRestore, type UnfinishedRestore } from '../lib/unfinished'
 import { cx } from '../lib/util'
 import { useUploads } from '../remote/uploader'
 import { formatBytes, freeSpace } from '../storage'
@@ -786,6 +787,8 @@ function Nais3View(props: { plan: Nais3ExportPlan; withRefs: boolean; onRefs: (v
 export default function BackupSheet(props: { onClose: () => void; initialMode?: BackupMode }): ReactNode {
   const [step, setStep] = useState<Step>({ name: 'home' })
   const [safetyList, setSafetyList] = useState<SafetyBackup[] | null>(null)
+  // 지난 실행에서 앱이 닫혀 끝나지 않은 복원 (일부만 들어갔을 수 있다)
+  const [unfinished, setUnfinished] = useState<UnfinishedRestore | null>(() => leftoverRestore())
   const abort = useRef<AbortController | null>(null)
   const openSrc = useRef<RestoreSource | null>(null)
   const generating = useGeneration((g) => g.running)
@@ -942,6 +945,7 @@ export default function BackupSheet(props: { onClose: () => void; initialMode?: 
         onProgress: (progress) => setStep((s) => (s.name === 'applying' ? { ...s, progress } : s))
       })
       openSrc.current = null
+      setUnfinished(null)
       setStep({ name: 'restored', summary })
       refreshSafety()
     } catch (e) {
@@ -997,6 +1001,23 @@ export default function BackupSheet(props: { onClose: () => void; initialMode?: 
             <Lock size={13} className="mr-1 inline" />
             NovelAI 토큰과 GitHub 토큰은 백업 파일에 절대 넣지 않습니다. 복원해도 이 기기의 토큰은 그대로입니다.
           </Note>
+          {unfinished && (
+            <Note tone="warn" testId="restore-unfinished">
+              <p>
+                {when(unfinished.at)}에 시작한 복원({unfinished.file})이 끝나기 전에 앱이 닫혀 일부만 들어갔을 수 있습니다.{' '}
+                {unfinished.safetyAt ? `아래 "복원 전 자동 백업"(${when(unfinished.safetyAt)})으로 되돌리거나 ` : ''}같은 파일로 다시 복원하세요.
+              </p>
+              <Button
+                className="mt-1.5 w-full"
+                onClick={() => {
+                  dismissLeftoverRestore()
+                  setUnfinished(null)
+                }}
+              >
+                알겠습니다
+              </Button>
+            </Note>
+          )}
           <CreateGroup busy={busy} initialMode={props.initialMode} onCreate={(m, s) => void create(m, s)} />
           <Group title="복원" testId="backup-restore">
             <Button className="w-full" disabled={busy || !!blocked} onClick={() => void pickAndOpen()}>

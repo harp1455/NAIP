@@ -195,10 +195,21 @@ describe('no generation starts while a restore is being applied', () => {
     const choice = { mode: 'merge' as const, sections: {}, history: 'skip' as const, originals: false }
     const plan = await app.planFor(src, choice)
     const seen: boolean[] = []
-    await app.applyRestore(src, plan, { safety: false, choice, onPhase: () => seen.push(isRestoring()) })
+    let marked = false
+    await app.applyRestore(src, plan, {
+      safety: false,
+      choice,
+      onPhase: (phase) => {
+        seen.push(isRestoring())
+        // 스토어를 바꾸기 시작한 뒤에는 "복원 중" 표시가 남아 있다 (앱이 죽으면 다음 실행에 알린다)
+        if (phase === 'finish') marked = JSON.parse(ls.m.get('naip-unfinished') ?? '{}').restore?.file === 'other.naipbackup'
+      }
+    })
     expect(seen.length).toBeGreaterThan(0)
     expect(seen.every(Boolean)).toBe(true)
     expect(isRestoring()).toBe(false)
+    expect(marked).toBe(true)
+    expect(ls.m.has('naip-unfinished')).toBe(false)
   })
 
   it('start and resume refuse with a note while held', async () => {

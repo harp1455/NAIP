@@ -9,6 +9,7 @@
  * 브라우저 쓰기는 Blob 조각으로 모았다가 내려받기 (개발용 — 브라우저가 디스크로 내릴 수 있다).
  */
 import { Capacitor, registerPlugin, type Plugin } from '@capacitor/core'
+import { doneWriting, noteWriting } from '../lib/unfinished'
 import { fromBase64, toBase64 } from './bytes'
 import { blobSource, type ByteSink, type ByteSource } from './io'
 
@@ -43,6 +44,8 @@ export async function createFile(fileName: string, mimeType = 'application/octet
     if (r.cancelled || !r.handle) return null
     const handle = r.handle
     let done = false
+    // 앱이 죽으면 쓰다 만 문서가 남는다 — 다음 실행에 알리도록 적어 둔다 (닫거나 지우면 뺀다. 마무리에 실패하면 네이티브가 지운다)
+    const mark = noteWriting(r.name ?? fileName)
     return {
       name: r.name ?? fileName,
       async write(chunk) {
@@ -50,12 +53,20 @@ export async function createFile(fileName: string, mimeType = 'application/octet
       },
       async close() {
         done = true
-        await NaipFiles.closeDocument({ handle })
+        try {
+          await NaipFiles.closeDocument({ handle })
+        } finally {
+          doneWriting(mark)
+        }
       },
       async abort() {
         if (done) return
         done = true
-        await NaipFiles.abortDocument({ handle })
+        try {
+          await NaipFiles.abortDocument({ handle })
+        } finally {
+          doneWriting(mark)
+        }
       }
     }
   }
