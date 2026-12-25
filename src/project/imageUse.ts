@@ -60,14 +60,6 @@ export function projectImageUse(ids: ReadonlySet<number>, projects: readonly Pro
   return out
 }
 
-/** 빠질 장수 합 (여러 프로젝트에 든 같은 그림은 한 번) */
-export function projectImageCount(ids: ReadonlySet<number>, projects: readonly Project[]): number {
-  const inProjects = projectImageIdSet(projects)
-  let n = 0
-  for (const id of ids) if (inProjects.has(id)) n++
-  return n
-}
-
 /** 프로젝트 하나에서 빠지는 것 한 마디 — 「정리」 이름 붙인 2장·코드 2개 */
 function useLine(u: ProjectImageUse): string {
   const parts: string[] = []
