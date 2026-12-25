@@ -161,3 +161,45 @@ describe('backup while the history limit cleanup removes pictures', () => {
     expect(r.manifest.counts.history).toBe(2)
   })
 })
+
+describe('opening a full backup does not read the originals twice', () => {
+  async function withOriginals(): Promise<{ bytes: Uint8Array; originalBytes: number }> {
+    const s = await fresh()
+    for (let i = 1; i <= 4; i++) await s.repo.add(meta(H + i), png(200_000 + i, i))
+    const bytes = await fullBackup(s)
+    return { bytes, originalBytes: 4 * 200_000 }
+  }
+
+  it('checks originals by size only when opening and by content when they go in', async () => {
+    const { bytes, originalBytes } = await withOriginals()
+    let read = 0
+    const source = bytesSource(bytes)
+    const counting = { size: source.size, read: async (at: number, n: number) => {
+      const b = await source.read(at, n)
+      read += b.byteLength
+      return b
+    } }
+    const { setStorageForTests } = await import('../src/storage')
+    await setStorageForTests(await createSqlJsDriver(), memoryFileStore())
+    const app = await import('../src/backup/app')
+    const src = await app.openRestoreSource({ name: 'full.naipbackup', source: counting })
+    expect(src.problems).toEqual([])
+    expect(src.history).toMatchObject({ records: 4, originals: 4 })
+    // 원본 바이트는 열 때 읽지 않는다
+    expect(read).toBeLessThan(bytes.byteLength - originalBytes + 64 * 1024)
+  })
+
+  it('a damaged original is still caught when it is restored (and a full verify still finds it)', async () => {
+    const { bytes } = await withOriginals()
+    const { rewriteZip } = await import('./helpers/zip-craft')
+    const broken = await rewriteZip(bytes, (path, data) => (path === `history/originals/${H + 2}.png` ? data.map((b, i) => (i === 40 ? b ^ 1 : b)) : data))
+    const reader = await openNaipBackup(bytesSource(broken))
+    expect((await reader.verify({ skipOriginals: true })).problems).toEqual([])
+    expect((await reader.verify()).problems.map((p) => p.path)).toEqual([`history/originals/${H + 2}.png`])
+    await expect(reader.readOriginal(`history/originals/${H + 2}.png`)).rejects.toThrow('SHA-256')
+    const dst = await fresh()
+    const r = await restoreHistorySafely(reader, historyImportPort(dst), { mode: 'merge', originals: true })
+    expect(r).toMatchObject({ added: 4, missingOriginals: 1 })
+    expect(r.problems.map((p) => p.path)).toEqual([`history/originals/${H + 2}.png`])
+  })
+})

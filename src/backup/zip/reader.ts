@@ -53,6 +53,8 @@ export interface ZipEntry {
 
 const U32 = 0xffffffff
 const READ_CHUNK = 512 * 1024
+/** 압축하지 않은 항목(원본 그림)은 더 크게 읽는다 — 휴대폰은 읽을 때마다 base64 로 다리를 건너서, 왕복 수가 곧 시간이다 */
+const STORED_READ_CHUNK = 2 * 1024 * 1024
 /** 한 번에 inflate 에 넣는 압축 조각 — 폭탄이어도 한 번에 풀리는 양을 수십 MB 로 묶어 둔다 */
 const INFLATE_STEP = 32 * 1024
 
@@ -275,7 +277,7 @@ export class ZipReader {
     let read = 0
     while (read < e.compressedSize) {
       throwIfAborted(signal)
-      const len = Math.min(READ_CHUNK, e.compressedSize - read)
+      const len = Math.min(inflate ? READ_CHUNK : STORED_READ_CHUNK, e.compressedSize - read)
       const chunk = await readExact(this.source, start + read, len)
       read += len
       if (!inflate) {

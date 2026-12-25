@@ -454,7 +454,7 @@ function PreviewView(props: {
             </Note>
           ) : (
             <Note tone="ok" testId="integrity-ok">
-              모든 항목의 체크섬이 맞습니다
+              {h?.originals ? '체크섬이 맞습니다 (원본 그림은 넣을 때 한 장씩 확인합니다)' : '모든 항목의 체크섬이 맞습니다'}
             </Note>
           ))}
         {src.unknownSections.length > 0 && (
@@ -1169,7 +1169,7 @@ export default function BackupSheet(props: { onClose: () => void; initialMode?: 
         <div className="flex flex-col gap-3" data-testid="restore-opening">
           <p className="text-sm break-all">{step.fileName}</p>
           <Progress progress={step.progress} label={step.progress ? undefined : '파일을 읽는 중…'} />
-          <p className="text-xs text-dim">모든 항목의 체크섬을 확인합니다. 아직 아무것도 바꾸지 않습니다.</p>
+          <p className="text-xs text-dim">체크섬을 확인합니다 (원본 그림은 넣을 때 한 장씩). 아직 아무것도 바꾸지 않습니다.</p>
         </div>
       )
       footer = (

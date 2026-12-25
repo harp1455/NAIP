@@ -251,7 +251,8 @@ function dedupe(problems: EntryProblem[]): EntryProblem[] {
 
 /**
  * 파일 종류를 가려 열고, 복원 미리보기에 필요한 것을 모두 읽는다:
- * .naipbackup 은 모든 항목의 체크섬을 끝까지 확인(verify)하고 섹션을 읽는다(손상된 섹션은 빠진다),
+ * .naipbackup 은 히스토리 원본을 뺀 모든 항목의 체크섬을 끝까지 확인(verify)하고 섹션을 읽는다(손상된 섹션은 빠진다 —
+ * 원본은 크기만 보고, 넣을 때 한 장씩 확인한다),
  * .nais 는 NAIS3 변환 보고서를 만든다. 어느 쪽이든 캐릭터는 Phase 2 형식으로 옮긴다(normalizeBackupData).
  */
 export async function openRestoreSource(
@@ -266,7 +267,8 @@ export async function openRestoreSource(
     const base = { kind: opened.kind, fileName: file.name, unknownSections: [] as string[], report: null, manifest: null, reader: null, history: null, close }
     if (opened.kind === 'naip') {
       const reader = opened.reader
-      const integrity = await reader.verify({ onProgress: opts.onProgress, signal: opts.signal })
+      // 히스토리 원본은 크기만 본다 — 복원할 때 한 장씩 읽으며 확인한다 (열 때와 넣을 때 두 번 읽고 두 번 해시하지 않게)
+      const integrity = await reader.verify({ onProgress: opts.onProgress, signal: opts.signal, skipOriginals: true })
       const read = await reader.readData()
       const checked = checkedData(read.data)
       const all = dedupe([...integrity.problems, ...read.problems, ...checked.problems])
