@@ -34,14 +34,18 @@ interface SourceState {
   other: { strength: number; noise: number }
   /** 히스토리에서 가져온 원본이면 그 이미지 id — 결과에 "어느 그림을 고친 것인지"로 남긴다 */
   originId: number | null
-  /** 그 원본이 고친 그림이면 그 그림의 원본 id (마스크를 이어서 쓸지 볼 때) */
-  originParent: number | null
+  /** 지금 마스크를 칠한 그림의 id (마스크를 이어서 쓸지 볼 때). 마스크가 없거나 히스토리 밖 그림에 칠했으면 null */
+  maskBaseId: number | null
   sizeRestore: SizeRestore | null
   /**
-   * keepMask: 같은 크기이고 같은 계보(지금 원본, 그것을 고친 결과, 같은 원본을 고친 형제, 그 원본)인 그림이면
-   * 지금 마스크를 그대로 둔다 (인페인트 결과를 이어서 다시 인페인트). parentId: 보낸 그림이 고친 그림이면 그 원본 id
+   * keepMask: 같은 크기이고 마스크를 칠한 그림이거나, 그 그림 또는 지금 소스를 인페인트한 결과(형제 포함)면
+   * 지금 마스크를 그대로 둔다 (인페인트 결과를 이어서 다시 인페인트). 같은 원본에서 나왔을 뿐인 그림이나 i2i 결과는
+   * 구도가 다를 수 있어 빼낸다. parentId: 보낸 그림이 고친 그림이면 그 원본 id, inpainted: 그것이 인페인트 결과인지
    */
-  setImage: (src: Blob | string, opts?: { originId?: number; parentId?: number; keepMask?: boolean }) => Promise<void>
+  setImage: (
+    src: Blob | string,
+    opts?: { originId?: number; parentId?: number; inpainted?: boolean; keepMask?: boolean }
+  ) => Promise<void>
   setMask: (mask: string | null) => void
   patch: (p: Partial<Pick<SourceState, 'strength' | 'noise'>>) => void
   clear: () => void
@@ -58,10 +62,15 @@ export function sourceFitSize(width: number, height: number): Size {
   return sourceGenerationSize(width, height, sourceFitsFree())
 }
 
-/** 앞 소스와 같은 계보의 그림인지 */
-function sameLineage(prev: Pick<SourceState, 'originId' | 'originParent'>, originId?: number, parentId?: number): boolean {
-  const before = [prev.originId, prev.originParent].filter((x): x is number => x !== null)
-  return [originId, parentId].some((x) => x !== undefined && before.includes(x))
+/** 지금 마스크를 이 그림에 그대로 써도 되는지 — 마스크를 칠한 그림, 그 그림이나 지금 소스를 인페인트한 결과 */
+function maskFits(
+  prev: Pick<SourceState, 'originId' | 'maskBaseId'>,
+  opts: { originId?: number; parentId?: number; inpainted?: boolean }
+): boolean {
+  const base = prev.maskBaseId
+  if (base !== null && opts.originId === base) return true
+  if (!opts.inpainted || opts.parentId === undefined) return false
+  return opts.parentId === base || opts.parentId === prev.originId
 }
 
 /** 마스크가 생기거나 없어지면 i2i 값과 인페인트 값을 서로 바꾼다 */
@@ -123,7 +132,7 @@ export const useSource = create<SourceState>()((set) => ({
   noise: 0,
   other: { strength: 1, noise: 0 },
   originId: null,
-  originParent: null,
+  maskBaseId: null,
   sizeRestore: null,
   setImage: async (src, opts) => {
     const { base64, width, height } = await toSourceImage(src)
@@ -133,7 +142,7 @@ export const useSource = create<SourceState>()((set) => ({
       !!prev.mask &&
       prev.width === width &&
       prev.height === height &&
-      sameLineage(prev, opts.originId, opts.parentId)
+      maskFits(prev, opts)
     const mask = keep ? prev.mask : null
     // 생성 해상도를 소스 비율에 맞춘 유효 NAI 해상도로 (Opus면 무료 범위 안). 넣기 전 해상도는 빼면 되돌린다
     const fit = sourceFitSize(width, height)
@@ -146,17 +155,18 @@ export const useSource = create<SourceState>()((set) => ({
       mask,
       ...modeSwap(prev, mask),
       originId: opts?.originId ?? null,
-      originParent: opts?.parentId ?? null,
+      maskBaseId: keep ? prev.maskBaseId : null,
       sizeRestore
     })
     writeRestore(sizeRestore)
     usePrompt.getState().patchParams(fit)
   },
-  setMask: (mask) => set((s) => ({ mask, ...modeSwap(s, mask) })),
+  // 새로 칠한 마스크는 지금 소스 그림에 칠한 것이다
+  setMask: (mask) => set((s) => ({ mask, maskBaseId: mask ? s.originId : null, ...modeSwap(s, mask) })),
   patch: (p) => set(p),
   clear: () => {
     const prev = useSource.getState()
-    set({ image: null, width: 0, height: 0, mask: null, ...modeSwap(prev, null), originId: null, originParent: null, sizeRestore: null })
+    set({ image: null, width: 0, height: 0, mask: null, ...modeSwap(prev, null), originId: null, maskBaseId: null, sizeRestore: null })
     writeRestore(null)
     const r = prev.sizeRestore
     if (r && restoreSize(r)) toast(`해상도를 소스를 넣기 전 크기(${r.before.width}×${r.before.height})로 되돌렸습니다`)

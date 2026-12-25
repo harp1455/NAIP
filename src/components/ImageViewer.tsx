@@ -472,7 +472,12 @@ export function ImageViewer(props: { onUseSource: () => void }): ReactNode {
                 setMore(false)
                 void withBlob(async (blob) => {
                   // 인페인트 결과를 다시 고칠 때는 (같은 크기·같은 계보면) 쓰던 마스크를 그대로 둔다
-                  await useSource.getState().setImage(blob, { originId: meta.id, parentId: meta.parentId, keepMask: true })
+                  await useSource.getState().setImage(blob, {
+                    originId: meta.id,
+                    parentId: meta.parentId,
+                    inpainted: meta.kind === 'inpaint',
+                    keepMask: true
+                  })
                   view(null)
                   props.onUseSource()
                 })

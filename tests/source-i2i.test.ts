@@ -65,7 +65,7 @@ beforeEach(() => {
     noise: 0,
     other: { strength: 1, noise: 0 },
     originId: null,
-    originParent: null,
+    maskBaseId: null,
     sizeRestore: null
   })
   useToast.setState({ text: null, action: null })
@@ -182,18 +182,52 @@ describe('the mask carries over only within the same picture lineage', () => {
   it('keeps it for the inpaint result, its siblings and the original', async () => {
     await put(832, 1216, { originId: 1 })
     paint()
-    // 1을 고친 결과 2
-    await put(832, 1216, { originId: 2, parentId: 1, keepMask: true })
+    // 1을 인페인트한 결과 2
+    await put(832, 1216, { originId: 2, parentId: 1, inpainted: true, keepMask: true })
     expect(useSource.getState().mask).not.toBeNull()
     expect(useSource.getState().strength).toBe(1)
     // 같은 배치의 형제 3 (원본도 1)
-    await put(832, 1216, { originId: 3, parentId: 1, keepMask: true })
+    await put(832, 1216, { originId: 3, parentId: 1, inpainted: true, keepMask: true })
+    expect(useSource.getState().mask).not.toBeNull()
+    // 지금 소스 3을 다시 인페인트한 결과 5, 그 형제 6
+    await put(832, 1216, { originId: 5, parentId: 3, inpainted: true, keepMask: true })
+    expect(useSource.getState().mask).not.toBeNull()
+    await put(832, 1216, { originId: 6, parentId: 1, inpainted: true, keepMask: true })
     expect(useSource.getState().mask).not.toBeNull()
     // 원본 1로 돌아가도
     await put(832, 1216, { originId: 1, keepMask: true })
     expect(useSource.getState().mask).not.toBeNull()
     // 크기가 다르면 빠진다
-    await put(1216, 832, { originId: 4, parentId: 1, keepMask: true })
+    await put(1216, 832, { originId: 4, parentId: 1, inpainted: true, keepMask: true })
+    expect(useSource.getState().mask).toBeNull()
+  })
+
+  it('drops it for a sibling that only shares the parent with the painted picture', async () => {
+    // 10·11은 같은 그림 5를 i2i로 바꾼 형제 — 구도가 다를 수 있다
+    await put(832, 1216, { originId: 10, parentId: 5 })
+    paint()
+    await put(832, 1216, { originId: 11, parentId: 5, keepMask: true })
+    // 고치기 전: 부모가 같다고 10에 칠한 마스크가 11에 붙었다
+    expect(useSource.getState().mask).toBeNull()
+    expect(useSource.getState().strength).toBe(0.7)
+  })
+
+  it('drops it for an i2i result of the painted picture', async () => {
+    // 1을 i2i로 바꾼 2 (마스크를 칠하기 전에 만든 것) — 구도가 바뀌었을 수 있다
+    await put(832, 1216, { originId: 1 })
+    paint()
+    await put(832, 1216, { originId: 2, parentId: 1, inpainted: false, keepMask: true })
+    expect(useSource.getState().mask).toBeNull()
+    // 마스크를 다시 칠하면 2가 기준이 되고, 앞 기준 1의 인페인트 결과는 빠진다
+    paint()
+    await put(832, 1216, { originId: 7, parentId: 1, inpainted: true, keepMask: true })
+    expect(useSource.getState().mask).toBeNull()
+  })
+
+  it('a mask painted on a picture outside the history is never carried', async () => {
+    await put(832, 1216)
+    paint()
+    await put(832, 1216, { originId: 3, parentId: 1, inpainted: true, keepMask: true })
     expect(useSource.getState().mask).toBeNull()
   })
 
