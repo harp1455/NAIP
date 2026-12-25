@@ -35,7 +35,7 @@ import { renderToString } from 'react-dom/server'
 import { exportTargets } from '../src/components/project/ExportView'
 import { planForProject, projectPrefix, projectProfile, R2ExportPane } from '../src/components/remote/R2Target'
 import { ProtocolSheet } from '../src/components/remote/ProtocolSheet'
-import { describeJob } from '../src/components/remote/UploadBar'
+import { describeJob, UploadBar } from '../src/components/remote/UploadBar'
 import { createProject } from '../src/project/model'
 import type { RemoteStatus, UploadEntry } from '../src/project/remote-plan'
 import { addPicks, assignPickCodes, patchPick } from '../src/project/sort'
@@ -224,5 +224,37 @@ describe('upload bar text', () => {
     expect(describeJob(job(['done', 'pending', 'failed']))).toBe('멈춤 2/3 · 실패 1')
     expect(describeJob(job(['done', 'failed']))).toBe('2장 중 실패 1 · 올림 1')
     expect(describeJob(job(['done', 'skipped'], { finished: true }))).toBe('1장 올림 · 건너뜀 1')
+  })
+
+  const bar = (j: JobView | null): string => {
+    useUploads.setState({ job: j })
+    return renderToString(<UploadBar projectId="p" action={<button type="button">올리기 단추</button>} />)
+  }
+
+  it('shows the upload button next to a finished job or one with only failures left, of any project', () => {
+    expect(bar(null)).toContain('올리기 단추')
+    const done = bar(job(['done', 'skipped'], { finished: true }))
+    expect(done).toContain('올리기 단추')
+    expect(done).toContain('1장 올림 · 건너뜀 1')
+    expect(done).toContain('올리기 결과 닫기')
+    const failedOther = bar(job(['done', 'failed'], { projectId: 'other' }))
+    expect(failedOther).toContain('올리기 단추')
+    expect(failedOther.replace(/<!-- -->/g, '')).toContain('&quot;헬스장&quot; 2장 중 실패 1')
+    expect(failedOther).toContain('실패만 다시')
+    // 남은 장이 있는 작업만 막는다
+    const paused = bar(job(['done', 'pending'], { projectId: 'other', paused: true }))
+    expect(paused).not.toContain('올리기 단추')
+    expect(paused).toContain('이어 올리기')
+    expect(paused).toContain('다른 프로젝트의 올리기가 끝나거나 취소하면')
+  })
+
+  it('tells harmless skips from skips that leave another picture at the address', () => {
+    const j = job(['skipped', 'skipped', 'skipped', 'done'], { finished: true })
+    j.items[0].note = '이미 같은 파일이 있음'
+    j.items[1].note = '원격에 다른 파일이 있어 건너뜀'
+    j.items[2].note = '다른 프로젝트가 올린 파일이 있어 건너뜀'
+    const html = bar(j)
+    expect(html).toContain('원격에 다른 그림이 있어 건너뜀 2장 · 같은 파일이라 건너뜀 1장')
+    expect(html).toContain('text-tag-meta')
   })
 })

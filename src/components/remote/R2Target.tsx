@@ -251,6 +251,7 @@ export function R2ExportPane(props: { project: Project; header: ReactNode }): Re
   const defaultId = useR2((s) => s.defaultId)
   const presets = useProjects((s) => s.presets)
   const job = useUploads((s) => s.job)
+  const starting = useUploads((s) => s.starting)
   const [adding, setAdding] = useState<'new' | string | null>(null)
   const [browsing, setBrowsing] = useState(false)
   const [refresh, setRefresh] = useState(0)
@@ -298,7 +299,7 @@ export function R2ExportPane(props: { project: Project; header: ReactNode }): Re
   const blocked = !profile || plan.errors.length > 0 || clashes.length > 0
 
   const upload = (): void => {
-    if (!profile || blocked) return
+    if (!profile || blocked || useUploads.getState().starting) return
     if (!todo.length) {
       toast('모두 원격과 같습니다 — 올릴 것이 없습니다')
       return
@@ -564,7 +565,7 @@ export function R2ExportPane(props: { project: Project; header: ReactNode }): Re
       <UploadBar
         projectId={p.id}
         action={
-          <Button variant="primary" className="w-full" disabled={blocked || !plan.entries.length} onClick={upload}>
+          <Button variant="primary" className="w-full" disabled={blocked || !plan.entries.length || starting} onClick={upload}>
             <UploadCloud size={16} />
             {!profile
               ? 'R2 연결을 먼저 추가하세요'

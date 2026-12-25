@@ -23,7 +23,7 @@ import { PrepareError } from '../src/remote/prepare'
 import { BLANK_PROFILE, type R2Profile } from '../src/remote/profiles'
 import { S3Error, type RemoteHead } from '../src/remote/s3'
 import { NetworkError } from '../src/remote/transport'
-import { jobCounts, RETRY_DELAYS, runJob, setUploadEnvForTests, useUploads, type RunDeps, type RunItem, type RunJob } from '../src/remote/uploader'
+import { jobCounts, RETRY_DELAYS, runJob, setUploadEnvForTests, useUploads, warnSkip, type RunDeps, type RunItem, type RunJob } from '../src/remote/uploader'
 import { createRemoteRepo, type RemoteRepo } from '../src/storage/remote-repo'
 import { migrate } from '../src/storage/schema'
 import { createSqlJsDriver } from '../src/storage/sqljs'
@@ -297,6 +297,64 @@ describe('useUploads', () => {
     await expect(useUploads.getState().start(profile, 'x', null, [entry(1)], 'skip')).rejects.toThrow(/키가 저장돼 있지 않습니다/)
     expect(await repo.openJobs()).toEqual([])
     expect(useUploads.getState().job).toBeNull()
+  })
+
+  it('starts only one job when tapped twice quickly', async () => {
+    const slow: RemoteRepo = { ...repo, createJob: async (...a) => (await new Promise((r) => setTimeout(r, 40)), repo.createJob(...a)) }
+    setUploadEnvForTests({
+      repo: async () => slow,
+      profile: (id) => (id === 'r' ? profile : null),
+      deps: async (_p, r) => ({ s3: f.s3, repo: r, prepare: async (e) => prepared(e), check: null, sleep: async () => {}, now: () => 1 })
+    })
+    const first = useUploads.getState().start(profile, '헬스장', 'proj', [entry(1), entry(2)], 'skip')
+    expect(useUploads.getState().starting).toBe(true)
+    await new Promise((r) => setTimeout(r, 5))
+    await expect(useUploads.getState().start(profile, '헬스장', 'proj', [entry(1), entry(2)], 'skip')).rejects.toThrow(/시작하는 중/)
+    await first
+    await settle()
+    expect(useUploads.getState().starting).toBe(false)
+    expect(f.heads()).toBe(2)
+    expect(f.puts.length).toBe(2)
+    expect(useUploads.getState().job?.id).toBe(await first)
+    expect(jobCounts(useUploads.getState().job!)).toMatchObject({ total: 2, done: 2 })
+  })
+
+  it('keeps why a picture was skipped, also after a restart', async () => {
+    f = fakeS3((key) => (key.endsWith('03.webp') ? new S3Error(400, 'InvalidRequest') : undefined))
+    f.objects.set('cast/GM/01.webp', { etag: 'theirs', sha: 'x' })
+    f.objects.set('cast/GM/02.webp', { etag: 'same', sha: 'sha2' })
+    await useUploads.getState().start(profile, '헬스장', 'proj', [entry(1), entry(2), entry(3)], 'skip')
+    await settle()
+    expect(useUploads.getState().job!.items.map((x) => [x.state, x.note])).toEqual([
+      ['skipped', '원격에 다른 파일이 있어 건너뜀'],
+      ['skipped', '이미 같은 파일이 있음'],
+      ['failed', undefined]
+    ])
+    expect(useUploads.getState().job!.items.filter(warnSkip).map((x) => x.key)).toEqual(['cast/GM/01.webp'])
+    // 앱을 다시 켜도 이유가 남는다
+    useUploads.setState({ job: null })
+    await useUploads.getState().resumeOpen()
+    expect(useUploads.getState().job!.items.map((x) => [x.state, x.note ?? null, x.error])).toEqual([
+      ['skipped', '원격에 다른 파일이 있어 건너뜀', null],
+      ['skipped', '이미 같은 파일이 있음', null],
+      ['failed', null, 'InvalidRequest (400)']
+    ])
+  })
+
+  it('lets a new upload replace a finished job or one with only failures left, but not one with pictures left', async () => {
+    f = fakeS3((key) => (key.endsWith('02.webp') ? new S3Error(400, 'InvalidRequest') : undefined))
+    const firstId = await useUploads.getState().start(profile, '봇A', 'a', [entry(1), entry(2)], 'skip')
+    await settle()
+    expect(useUploads.getState().job?.finished).toBe(false)
+    const second = await useUploads.getState().start(profile, '봇B', 'b', [entry(3)], 'skip')
+    await settle()
+    expect(useUploads.getState().job?.id).toBe(second)
+    expect((await repo.job(firstId))?.state).toBe('cancelled')
+    // 남은 장이 있으면 막는다
+    await repo.createJob({ id: 1, profileId: 'r', label: 'x', projectId: 'a', policy: 'skip', created: 1 }, [entry(4)].map((e) => ({ key: e.key, entry: JSON.stringify(e) })))
+    useUploads.setState({ job: null })
+    await useUploads.getState().resumeOpen()
+    await expect(useUploads.getState().start(profile, '봇B', 'b', [entry(3)], 'skip')).rejects.toThrow(/끝나지 않은 올리기/)
   })
 
   it('cancels the rest when paused', async () => {

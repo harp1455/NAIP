@@ -78,13 +78,22 @@ export interface RunOutcome {
 
 type Finished = { state: 'done' | 'skipped'; note?: string; bytes: number; etag?: string }
 
+/** 원격에 같은 바이트가 있어 건너뜀 — 이것만 걱정할 것 없는 건너뜀이다 (나머지는 원격의 그림이 이 그림과 다르다) */
+export const SAME_FILE_NOTE = '이미 같은 파일이 있음'
+
+/** 원격에 다른 그림이 남아 채팅 주소가 엉뚱한 그림을 보일 수 있는 건너뜀 */
+export function warnSkip(it: Pick<ItemView, 'state' | 'note'>): boolean {
+  return it.state === 'skipped' && !!it.note && it.note !== SAME_FILE_NOTE
+}
+
 export async function runJob(deps: RunDeps, job: RunJob, items: readonly RunItem[], hooks: RunHooks): Promise<RunOutcome> {
   let next = 0
   let authError: string | null = null
 
   const set = async (u: ItemUpdate & { attempts?: number }): Promise<void> => {
-    const { idx, note: _note, ...patch } = u
-    await deps.repo.setItem(job.id, idx, patch)
+    const { idx, note, ...patch } = u
+    // 건너뛴 이유는 그 장의 error 칸에 둔다 (앱을 다시 켜도 왜 건너뛰었는지 보이게)
+    await deps.repo.setItem(job.id, idx, u.state === 'skipped' && note ? { ...patch, error: note } : patch)
     hooks.onItem(u)
   }
 
@@ -112,7 +121,7 @@ export async function runJob(deps: RunDeps, job: RunJob, items: readonly RunItem
     if (head) {
       if (head.meta.sha256 && head.meta.sha256 === p.sha256) {
         await record(e, p, head.etag)
-        return { state: 'skipped', note: '이미 같은 파일이 있음', bytes: 0 }
+        return { state: 'skipped', note: SAME_FILE_NOTE, bytes: 0 }
       }
       if (job.policy === 'skip') {
         const mine = (await deps.repo.getObjects(job.profileId, [e.key])).get(e.key)
@@ -283,15 +292,20 @@ const realEnv: UploadEnv = {
 
 let env: UploadEnv = realEnv
 let control: RunControl = 'run'
+/** start()가 작업을 만드는 동안 — 빠르게 두 번 눌러도 작업이 둘 생기지 않게 (상태 갱신을 기다리지 않는 동기 잠금) */
+let starting = false
 
 /** 테스트: 저장소·S3를 바꿔 끼운다 (인자 없으면 원래대로) */
 export function setUploadEnvForTests(e?: Partial<UploadEnv>): void {
   env = e ? { ...realEnv, ...e } : realEnv
   control = 'run'
+  starting = false
 }
 
 interface UploadState {
   job: JobView | null
+  /** 새 작업을 만드는 중 (키 읽기·DB 쓰기) — 그동안 올리기 단추를 끈다 */
+  starting: boolean
   /** 새 작업을 만들고 바로 올린다. 이미 올리는 중이면 Error */
   start: (profile: R2Profile, label: string, projectId: string | null, entries: readonly UploadEntry[], policy: ConflictPolicy) => Promise<number>
   pause: () => void
@@ -314,13 +328,14 @@ function parseEntry(raw: string): UploadEntry | null {
 }
 
 export const useUploads = create<UploadState>()((set, get) => {
-  const patchJob = (fn: (j: JobView) => Partial<JobView>): void => {
+  /** 그 작업이 아직 화면의 작업일 때만 고친다 (다른 작업의 진행이 섞이지 않게) */
+  const patchJob = (id: number, fn: (j: JobView) => Partial<JobView>): void => {
     const j = get().job
-    if (j) set({ job: { ...j, ...fn(j) } })
+    if (j && j.id === id) set({ job: { ...j, ...fn(j) } })
   }
 
-  const patchItem = (u: ItemUpdate): void =>
-    patchJob((j) => ({
+  const patchItem = (id: number, u: ItemUpdate): void =>
+    patchJob(id, (j) => ({
       items: j.items.map((it) =>
         it.idx === u.idx ? { ...it, state: u.state, error: u.error ?? (u.state === 'failed' ? it.error : null), note: u.note, bytes: u.bytes ?? it.bytes } : it
       ),
@@ -338,12 +353,13 @@ export const useUploads = create<UploadState>()((set, get) => {
     const j0 = get().job
     if (!j0 || j0.running || j0.finished) return
     control = 'run'
-    patchJob(() => ({ running: true, paused: false, error: null, runningSince: Date.now() }))
+    const id = j0.id
+    patchJob(id, () => ({ running: true, paused: false, error: null, runningSince: Date.now() }))
     let repo: RemoteRepo
     try {
       repo = await env.repo()
     } catch (e) {
-      patchJob((j) => ({ ...stopClock(j), paused: true, error: `저장소를 열지 못했습니다: ${(e as Error).message}` }))
+      patchJob(id, (j) => ({ ...stopClock(j), paused: true, error: `저장소를 열지 못했습니다: ${(e as Error).message}` }))
       return
     }
     let outcome: RunOutcome
@@ -359,7 +375,7 @@ export const useUploads = create<UploadState>()((set, get) => {
         if (entry) items.push({ idx: r.idx, entry, attempts: r.attempts })
         else {
           await repo.setItem(j0.id, r.idx, { state: 'failed', error: '대기열 기록이 깨졌습니다' })
-          patchItem({ idx: r.idx, state: 'failed', error: '대기열 기록이 깨졌습니다' })
+          patchItem(id, { idx: r.idx, state: 'failed', error: '대기열 기록이 깨졌습니다' })
         }
       }
       outcome = await runJob(
@@ -368,9 +384,9 @@ export const useUploads = create<UploadState>()((set, get) => {
         items,
         {
           control: () => control,
-          onItem: patchItem,
+          onItem: (u) => patchItem(id, u),
           onCheck: (_idx, c) => {
-            if (!c.ok) patchJob((j) => ({ checks: [...j.checks, c] }))
+            if (!c.ok) patchJob(id, (j) => ({ checks: [...j.checks, c] }))
           }
         }
       )
@@ -381,7 +397,7 @@ export const useUploads = create<UploadState>()((set, get) => {
       toast(`"${j0.label}" R2 올리기를 취소했습니다`)
       await repo.setItemsState(j0.id, ['pending'], 'cancelled')
       await repo.finishJob(j0.id, 'cancelled')
-      patchJob((j) => ({
+      patchJob(id, (j) => ({
         ...stopClock(j),
         paused: false,
         finished: true,
@@ -390,10 +406,11 @@ export const useUploads = create<UploadState>()((set, get) => {
       }))
       return
     }
-    const left = jobCounts(get().job!)
+    const now = get().job
+    const left = jobCounts(now && now.id === id ? now : j0)
     const finished = outcome.stopped === 'done' && left.pending === 0 && left.failed === 0
     if (finished) await repo.finishJob(j0.id, 'done')
-    patchJob((j) => ({
+    patchJob(id, (j) => ({
       ...stopClock(j),
       paused: outcome.stopped === 'pause' || outcome.stopped === 'auth',
       error: outcome.error,
@@ -401,33 +418,54 @@ export const useUploads = create<UploadState>()((set, get) => {
     }))
     if (outcome.stopped !== 'pause') {
       const c = left
-      const parts = [`${c.done}장 올림`, c.skipped ? `건너뜀 ${c.skipped}` : '', c.failed ? `실패 ${c.failed}` : '', c.pending ? `남음 ${c.pending}` : '']
+      const warned = (now && now.id === id ? now : j0).items.filter(warnSkip).length
+      const parts = [
+        `${c.done}장 올림`,
+        c.skipped ? `건너뜀 ${c.skipped}${warned ? `(원격에 다른 그림 ${warned})` : ''}` : '',
+        c.failed ? `실패 ${c.failed}` : '',
+        c.pending ? `남음 ${c.pending}` : ''
+      ]
       toast(`"${j0.label}" R2: ${parts.filter(Boolean).join(' · ')}${outcome.error ? ` — ${outcome.error}` : ''}`, c.failed > 0 || !!outcome.error)
     }
   }
 
   return {
     job: null,
+    starting: false,
 
     start: async (profile, label, projectId, entries, policy) => {
+      if (starting) throw new Error('올리기를 시작하는 중입니다')
       const cur = get().job
       if (cur?.running) throw new Error('이미 올리는 중입니다 — 끝나거나 멈춘 뒤 다시 해 주세요')
-      if (cur && !cur.finished) throw new Error('끝나지 않은 올리기가 있습니다 — 이어 올리거나 취소해 주세요')
+      // 남은 장이 있는 작업만 막는다 — 끝났거나 실패만 남은 작업은 새 작업으로 바꾼다
+      if (cur && !cur.finished && jobCounts(cur).pending > 0) throw new Error('끝나지 않은 올리기가 있습니다 — 이어 올리거나 취소해 주세요')
       if (!entries.length) throw new Error('올릴 그림이 없습니다')
-      const repo = await env.repo()
-      // 키가 없으면 작업을 만들기 전에 알린다 (빈 작업이 대기열에 남지 않게)
+      starting = true
+      set({ starting: true })
+      let id: number
       try {
-        await env.deps(profile, repo)
-      } catch (e) {
-        throw new Error(describeS3Error(e))
+        const repo = await env.repo()
+        // 키가 없으면 작업을 만들기 전에 알린다 (빈 작업이 대기열에 남지 않게)
+        try {
+          await env.deps(profile, repo)
+        } catch (e) {
+          throw new Error(describeS3Error(e))
+        }
+        if (cur && !cur.finished) {
+          await repo.setItemsState(cur.id, ['pending', 'failed'], 'cancelled')
+          await repo.finishJob(cur.id, 'cancelled')
+        }
+        id = Date.now()
+        while (await repo.job(id)) id++
+        await repo.createJob(
+          { id, profileId: profile.id, label, projectId, policy, created: id },
+          entries.map((e) => ({ key: e.key, entry: JSON.stringify(e) }))
+        )
+        void repo.pruneJobs().catch(() => {})
+      } finally {
+        starting = false
+        set({ starting: false })
       }
-      let id = Date.now()
-      while (await repo.job(id)) id++
-      await repo.createJob(
-        { id, profileId: profile.id, label, projectId, policy, created: id },
-        entries.map((e) => ({ key: e.key, entry: JSON.stringify(e) }))
-      )
-      void repo.pruneJobs().catch(() => {})
       set({
         job: {
           id,
@@ -455,7 +493,7 @@ export const useUploads = create<UploadState>()((set, get) => {
       const j = get().job
       if (!j?.running) return
       control = 'pause'
-      patchJob(() => ({ paused: true }))
+      patchJob(j.id, () => ({ paused: true }))
     },
 
     resume: async () => {
@@ -463,7 +501,7 @@ export const useUploads = create<UploadState>()((set, get) => {
       if (!j || j.finished) return
       if (j.running) {
         control = 'run'
-        patchJob(() => ({ paused: false }))
+        patchJob(j.id, () => ({ paused: false }))
         return
       }
       await run()
@@ -474,13 +512,13 @@ export const useUploads = create<UploadState>()((set, get) => {
       if (!j || j.finished) return
       if (j.running) {
         control = 'cancel'
-        patchJob(() => ({ paused: false }))
+        patchJob(j.id, () => ({ paused: false }))
         return
       }
       const repo = await env.repo()
       await repo.setItemsState(j.id, ['pending', 'failed'], 'cancelled')
       await repo.finishJob(j.id, 'cancelled')
-      patchJob((x) => ({
+      patchJob(j.id, (x) => ({
         finished: true,
         cancelled: true,
         paused: false,
@@ -493,7 +531,7 @@ export const useUploads = create<UploadState>()((set, get) => {
       if (!j || j.running) return
       const repo = await env.repo()
       await repo.setItemsState(j.id, ['failed'], 'pending')
-      patchJob((x) => ({
+      patchJob(j.id, (x) => ({
         finished: false,
         error: null,
         items: x.items.map((it) => (it.state === 'failed' ? { ...it, state: 'pending' as const, error: null } : it))
@@ -518,7 +556,9 @@ export const useUploads = create<UploadState>()((set, get) => {
         key: r.key,
         label: parseEntry(r.entry)?.label ?? r.key,
         state: r.state,
-        error: r.error,
+        // 건너뛴 장의 error 칸은 건너뛴 이유다
+        error: r.state === 'skipped' ? null : r.error,
+        ...(r.state === 'skipped' && r.error ? { note: r.error } : {}),
         bytes: r.bytes
       }))
       const view = viewOf(latest, items)
