@@ -4,6 +4,8 @@
  * 저장 규칙(새 연결은 키 필수, 고칠 때는 적은 경우에만 바꿈)과 연결 테스트 표시를 본다.
  */
 import 'fake-indexeddb/auto'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 vi.hoisted(() => {
@@ -142,6 +144,15 @@ describe('R2 settings screens', () => {
       />
     )
     for (const s of ['키 확인', '시험 파일 올리기', '공개 주소로 다시 받기', '시험 파일 지우기', '403']) expect(html).toContain(s)
+  })
+
+  it('tests with the trimmed keys and notes the result only for the values it saved', () => {
+    const src = readFileSync(join(__dirname, '../src/components/remote/ProfileSheet.tsx'), 'utf8')
+    expect(src).toContain('const typed = typedKeys(keyId, secret)')
+    expect(src).not.toMatch(/accessKeyId: keyId,/)
+    // 저장하지 않은 값으로 한 테스트는 지금 연결에 적지 않는다
+    expect(src).toContain('t.values === testedValues(existing, stored)')
+    expect(src).toContain('tested.values === testedValues(f, savedKeys)')
   })
 
   it('sums up a test run', () => {
