@@ -111,10 +111,10 @@ export function takeLeftoverNotice(): string | null {
   if (files.length) {
     const names = files.map((f) => `"${f.name}"`)
     lines.push(
-      `앱이 닫혀 ${names.slice(0, 2).join(', ')}${names.length > 2 ? ` 외 ${names.length - 2}개` : ''} 파일을 끝까지 쓰지 못했습니다 — 고른 폴더에 남은 그 파일은 열 수 없으니 지우고 다시 만드세요.`
+      `${names.slice(0, 2).join(', ')}${names.length > 2 ? ` 외 ${names.length - 2}개` : ''} 파일을 끝까지 쓰지 못했습니다 — 고른 폴더에 남은 그 파일은 열 수 없으니 지우고 다시 만드세요.`
     )
   }
-  if (restore) lines.push(`앱이 닫혀 지난 복원(${restore.file})이 끝나지 않았습니다 — 설정 → 백업·복원에서 되돌리거나 다시 복원하세요.`)
+  if (restore) lines.push(`지난 복원(${restore.file})이 끝나지 않았습니다 — 설정 → 백업·복원에서 되돌리거나 다시 복원하세요.`)
   write({ files: rec.files.filter((f) => f.run === RUN), ...(rec.restore ? { restore: restore ? { ...restore, notified: true } : rec.restore } : {}) })
-  return lines.join(' ')
+  return `앱이 닫혀 ${lines.join(' ')}`
 }
