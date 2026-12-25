@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { ChevronRight, Pencil, Plus, Search, X } from 'lucide-react'
+import { releaseActiveField, setActiveField, useActiveField } from '../lib/activeField'
 import { castSlotsSummary, variationChipText } from '../lib/castSummary'
 import { createDraftSaver } from '../lib/draftSave'
 import { cx } from '../lib/util'
@@ -285,13 +286,24 @@ function NameField(props: { c: Character; focus: boolean; onFocused: () => void 
   )
 }
 
-/** 패널의 프롬프트 칸 하나 — 치는 동안은 칸에만 두고 멈추거나 떠날 때 저장한다 (useDraftText) */
+/**
+ * 패널의 프롬프트 칸 하나 — 치는 동안은 칸에만 두고 멈추거나 떠날 때 저장한다 (useDraftText).
+ * 도구 줄은 프롬프트 화면처럼 마지막으로 누른 칸 아래에만 (처음엔 가변, 캐릭터를 바꿔도 같은 칸 — lib/activeField.ts)
+ */
 function PromptField(props: { charId: number; field: 'base' | 'additional' | 'detail' | 'negative'; value: string; label: string; rows: number; placeholder: string }): ReactNode {
   const { charId, field } = props
   const draft = useDraftText(props.value, (v) => saveCharacterPatch(charId, { [field]: v }))
+  const active = useActiveField('cast')
   return (
     <div onBlur={draft.flush}>
-      <TextArea label={props.label} rows={props.rows} value={draft.text} onChange={draft.set} placeholder={props.placeholder} />
+      <TextArea
+        label={props.label}
+        rows={props.rows}
+        value={draft.text}
+        onChange={draft.set}
+        placeholder={props.placeholder}
+        toolRow={{ shown: active === field, activate: () => setActiveField('cast', field) }}
+      />
     </div>
   )
 }
@@ -477,7 +489,14 @@ export function CastPanel(props: { openAdvanced: () => void }): ReactNode {
             </div>
             <div className="flex flex-col gap-0.5 px-3 pb-3">
               {FIELDS.map((f) => (
-                <Section key={f.key} title={f.title} persistKey={f.fold} summary={fieldSummary(c[f.key])}>
+                <Section
+                  key={f.key}
+                  title={f.title}
+                  persistKey={f.fold}
+                  summary={fieldSummary(c[f.key])}
+                  // 접은 칸에 있던 도구 줄은 가변 칸으로
+                  onToggle={(open) => !open && releaseActiveField('cast', f.key)}
+                >
                   <PromptField
                     charId={c.id}
                     field={f.key}

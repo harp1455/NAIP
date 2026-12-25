@@ -10,6 +10,7 @@ import { cx } from '../lib/util'
 import { fragmentSourceFrom, useFragments } from '../stores/fragments'
 import { useSettings } from '../stores/settings'
 import { boostUsedTags, useTagUsage } from '../stores/tagUsage'
+import { toast } from '../stores/toast'
 
 const SOURCE_CYCLE: TagSourceSetting[] = ['both', 'danbooru', 'e621']
 const SOURCE_LABEL: Record<TagSourceSetting, string> = {
@@ -110,6 +111,21 @@ export function imeReinsertAt(value: string, expected: string, data: string): nu
   return null
 }
 
+/**
+ * 도구 줄을 나눠 쓰는 칸(toolRow)의 비우기 되돌리기 — 줄은 다른 칸을 누르면 그리로 옮겨 가 줄 안의 되돌리기 단추도 함께
+ * 사라지므로 알림으로 띄운다. 그사이 새로 적었으면 덮지 않는다 (줄 안의 되돌리기도 비어 있는 동안만 떴다).
+ * 이렇게 나눠 쓰는 칸의 이름은 모두 "… 프롬프트"라 "를"로 잇는다
+ */
+export function toastClearUndo(label: string, before: string, now: () => string, restore: (v: string) => void): void {
+  toast(`${label}를 비웠습니다`, false, {
+    label: '되돌리기',
+    run: () => {
+      if (now() !== '') return toast('그사이 새로 적은 글이 있어 되돌리지 않았습니다')
+      restore(before)
+    }
+  })
+}
+
 /** 키보드 바로 위에 뜨는 자동완성 줄 (정확도 순, 가로 스크롤) */
 function SuggestionBar(props: {
   hits: TagHit[]
@@ -202,6 +218,14 @@ export function PromptEditor(props: {
   placeholder?: string
   rows?: number
   label: string
+  /**
+   * 도구 줄을 칸끼리 나눠 쓴다 — 주면 마지막으로 누른 칸 아래에만 줄이 보인다 (프롬프트 화면·캐릭터 패널, lib/activeField.ts).
+   * shown: 지금 이 칸 아래에 보인다 / activate: 이 칸을 눌렀다(포커스를 받았다). 포커스가 빠져도 줄은 그대로라
+   * 칸에서 도구 단추로 손가락을 옮기는 사이 사라지지 않는다. 주지 않으면 줄은 늘 보인다 (창 안의 입력 칸들)
+   */
+  toolRow?: { shown: boolean; activate: () => void }
+  /** 처음 그려질 때 이 칸에 커서를 둔다 (접어 둔 칸을 눌러 폈을 때) */
+  autoFocus?: boolean
 }): ReactNode {
   const area = useRef<HTMLTextAreaElement>(null)
   const backdrop = useRef<HTMLDivElement>(null)
@@ -221,8 +245,13 @@ export function PromptEditor(props: {
   const imeGuard = useRef<{ expected: string; data: string; until: number } | null>(null)
   /** 마지막 커서 위치 — 붙여넣기 버튼은 포커스가 없어도 여기에 넣는다 (없으면 맨 끝) */
   const lastCaret = useRef<number | null>(null)
-  /** 비우기 직전 내용 — 값이 그대로 비어 있는 동안 되돌릴 수 있다 */
+  /** 비우기 직전 내용 — 값이 그대로 비어 있는 동안 되돌릴 수 있다 (도구 줄을 나눠 쓰는 칸은 알림으로 되돌린다) */
   const [cleared, setCleared] = useState<string | null>(null)
+  /** 지금 값 — 비우기 알림의 되돌리기가 그사이 새로 적은 글을 덮지 않게 본다 */
+  const latestValue = useRef(props.value)
+  useEffect(() => {
+    latestValue.current = props.value
+  }, [props.value])
   const [pasteError, setPasteError] = useState(false)
   const source = useSettings((s) => s.tagSource)
   const [focused, setFocused] = useState(false)
@@ -344,9 +373,11 @@ export function PromptEditor(props: {
     }
   }
   const clear = (): void => {
-    setCleared(props.value)
+    const before = props.value
     lastCaret.current = 0
     props.onChange('')
+    if (!props.toolRow) return setCleared(before)
+    toastClearUndo(props.label, before, () => latestValue.current, props.onChange)
   }
   /** 고른 글자(없으면 커서가 있는 태그)를 한 단계 강조(1)·약화(-1) — 1.1::글자:: (이미 감싼 것은 0.1씩, {}·[]는 한 겹씩) */
   const weigh = (dir: 1 | -1): void => {
@@ -494,9 +525,11 @@ export function PromptEditor(props: {
           typedAt.current = null
           syncToken()
         }}
+        autoFocus={props.autoFocus}
         onFocus={() => {
           setFocused(true)
           syncToken()
+          props.toolRow?.activate()
         }}
         onBlur={() => {
           setFocused(false)
@@ -541,106 +574,109 @@ export function PromptEditor(props: {
         </div>
       )}
       </div>
-      <div className="@container relative flex items-center justify-end gap-0.5 border-t border-line/60 px-1 py-1">
-        {reason ? (
-          <div className="mr-auto flex min-w-0 items-center gap-0.5">
-            <span
-              className="min-w-0 truncate pl-1.5 text-[11px] text-dim"
-              title="강조·약화할 수 없는 곳입니다. 숫자 가중치 묶음(N::…::)은 묶음 안의 태그나 묶음 전체를, 주석 줄(#)·꺼 둔 곳(/* */) 밖의 태그를 고르세요."
-            >
-              {reason}
-            </span>
-            {offChip}
-          </div>
-        ) : emphasis ? (
-          <div className="mr-auto flex min-w-0 items-center gap-0.5" onPointerDown={keepFocus} onMouseDown={keepFocus}>
-            <button
-              type="button"
-              className={cx(tool, 'text-fg', offChip && narrowIcon)}
-              aria-label={`${props.label} 강조`}
-              disabled={!canWeigh(1)}
-              onClick={() => weigh(1)}
-            >
-              <ArrowUp size={14} />
-              <span className={offChip ? narrowHide : undefined}>강조</span>
-            </button>
-            <button
-              type="button"
-              className={cx(tool, 'text-fg', offChip && narrowIcon)}
-              aria-label={`${props.label} 약화`}
-              disabled={!canWeigh(-1)}
-              onClick={() => weigh(-1)}
-            >
-              <ArrowDown size={14} />
-              <span className={offChip ? narrowHide : undefined}>약화</span>
-            </button>
-            {emphasis.kind && (
-              // 그래도 넘치면(가장 좁은 칸에 긴 가중치와 꺼짐 수) 이것이 줄어든다 — 단추끼리 겹치지 않게
-              <span className="min-w-0 truncate font-mono text-[11px] tabular-nums text-accent" title="고른 글자의 가중치">
-                ×{formatWeight(emphasis.weight)}
+      {/* 도구 줄을 나눠 쓰는 칸은 마지막으로 누른 칸 아래에만 (toolRow) */}
+      {(!props.toolRow || props.toolRow.shown) && (
+        <div className="@container relative flex items-center justify-end gap-0.5 border-t border-line/60 px-1 py-1">
+          {reason ? (
+            <div className="mr-auto flex min-w-0 items-center gap-0.5">
+              <span
+                className="min-w-0 truncate pl-1.5 text-[11px] text-dim"
+                title="강조·약화할 수 없는 곳입니다. 숫자 가중치 묶음(N::…::)은 묶음 안의 태그나 묶음 전체를, 주석 줄(#)·꺼 둔 곳(/* */) 밖의 태그를 고르세요."
+              >
+                {reason}
               </span>
-            )}
-            {offChip}
-          </div>
-        ) : pasteError ? (
-          <span className="mr-auto pl-1.5 text-xs text-danger">클립보드를 읽지 못했습니다</span>
-        ) : (
-          offCount > 0 && (
-            <div className="mr-auto flex min-w-0 items-center gap-0.5" onPointerDown={keepFocus} onMouseDown={keepFocus}>
-              <span className="shrink-0 pl-1.5 text-[11px] text-dim" title="꺼 둔 부분(/* … */)은 보내지 않습니다">
-                꺼짐 {offCount}
-              </span>
-              <button type="button" className={cx(tool, 'text-accent')} aria-label={`${props.label} 모두 켜기`} onClick={turnAllOn}>
-                모두 켜기
-              </button>
+              {offChip}
             </div>
-          )
-        )}
-        {focused && (
-          <button
-            type="button"
-            className={cx(compact ? iconWide : tool, toggleKind && !toggleKind.disabled && 'text-accent')}
-            aria-label={`${props.label} ${toggleKind && !toggleKind.disabled ? '켜기' : '끄기'}`}
-            title="고른 글자(없으면 커서가 있는 태그)를 보내지 않게 끄거나 다시 켭니다"
-            disabled={!toggleKind}
-            onPointerDown={keepFocus}
-            onMouseDown={keepFocus}
-            onClick={toggle}
-          >
-            {toggleKind && !toggleKind.disabled ? <Eye size={14} /> : <EyeOff size={14} />}
-            {!compact && (toggleKind && !toggleKind.disabled ? '켜기' : '끄기')}
+          ) : emphasis ? (
+            <div className="mr-auto flex min-w-0 items-center gap-0.5" onPointerDown={keepFocus} onMouseDown={keepFocus}>
+              <button
+                type="button"
+                className={cx(tool, 'text-fg', offChip && narrowIcon)}
+                aria-label={`${props.label} 강조`}
+                disabled={!canWeigh(1)}
+                onClick={() => weigh(1)}
+              >
+                <ArrowUp size={14} />
+                <span className={offChip ? narrowHide : undefined}>강조</span>
+              </button>
+              <button
+                type="button"
+                className={cx(tool, 'text-fg', offChip && narrowIcon)}
+                aria-label={`${props.label} 약화`}
+                disabled={!canWeigh(-1)}
+                onClick={() => weigh(-1)}
+              >
+                <ArrowDown size={14} />
+                <span className={offChip ? narrowHide : undefined}>약화</span>
+              </button>
+              {emphasis.kind && (
+                // 그래도 넘치면(가장 좁은 칸에 긴 가중치와 꺼짐 수) 이것이 줄어든다 — 단추끼리 겹치지 않게
+                <span className="min-w-0 truncate font-mono text-[11px] tabular-nums text-accent" title="고른 글자의 가중치">
+                  ×{formatWeight(emphasis.weight)}
+                </span>
+              )}
+              {offChip}
+            </div>
+          ) : pasteError ? (
+            <span className="mr-auto pl-1.5 text-xs text-danger">클립보드를 읽지 못했습니다</span>
+          ) : (
+            offCount > 0 && (
+              <div className="mr-auto flex min-w-0 items-center gap-0.5" onPointerDown={keepFocus} onMouseDown={keepFocus}>
+                <span className="shrink-0 pl-1.5 text-[11px] text-dim" title="꺼 둔 부분(/* … */)은 보내지 않습니다">
+                  꺼짐 {offCount}
+                </span>
+                <button type="button" className={cx(tool, 'text-accent')} aria-label={`${props.label} 모두 켜기`} onClick={turnAllOn}>
+                  모두 켜기
+                </button>
+              </div>
+            )
+          )}
+          {focused && (
+            <button
+              type="button"
+              className={cx(compact ? iconWide : tool, toggleKind && !toggleKind.disabled && 'text-accent')}
+              aria-label={`${props.label} ${toggleKind && !toggleKind.disabled ? '켜기' : '끄기'}`}
+              title="고른 글자(없으면 커서가 있는 태그)를 보내지 않게 끄거나 다시 켭니다"
+              disabled={!toggleKind}
+              onPointerDown={keepFocus}
+              onMouseDown={keepFocus}
+              onClick={toggle}
+            >
+              {toggleKind && !toggleKind.disabled ? <Eye size={14} /> : <EyeOff size={14} />}
+              {!compact && (toggleKind && !toggleKind.disabled ? '켜기' : '끄기')}
+            </button>
+          )}
+          <button type="button" className={iconTool} aria-label={`${props.label} 붙여넣기`} onClick={() => void paste()}>
+            <ClipboardPaste size={14} />
+            {!pasteCompact && '붙여넣기'}
           </button>
-        )}
-        <button type="button" className={iconTool} aria-label={`${props.label} 붙여넣기`} onClick={() => void paste()}>
-          <ClipboardPaste size={14} />
-          {!pasteCompact && '붙여넣기'}
-        </button>
-        {cleared !== null && props.value === '' ? (
-          <button
-            type="button"
-            className={tool}
-            aria-label={`${props.label} 비우기 되돌리기`}
-            onClick={() => {
-              props.onChange(cleared)
-              setCleared(null)
-            }}
-          >
-            <Undo2 size={14} />
-            되돌리기
-          </button>
-        ) : (
-          <button
-            type="button"
-            className={iconTool}
-            aria-label={`${props.label} 비우기`}
-            disabled={props.value === ''}
-            onClick={clear}
-          >
-            <Eraser size={14} />
-            {!pasteCompact && '비우기'}
-          </button>
-        )}
-      </div>
+          {cleared !== null && props.value === '' ? (
+            <button
+              type="button"
+              className={tool}
+              aria-label={`${props.label} 비우기 되돌리기`}
+              onClick={() => {
+                props.onChange(cleared)
+                setCleared(null)
+              }}
+            >
+              <Undo2 size={14} />
+              되돌리기
+            </button>
+          ) : (
+            <button
+              type="button"
+              className={iconTool}
+              aria-label={`${props.label} 비우기`}
+              disabled={props.value === ''}
+              onClick={clear}
+            >
+              <Eraser size={14} />
+              {!pasteCompact && '비우기'}
+            </button>
+          )}
+        </div>
+      )}
       {focused && shownHits && shownHits.length > 0 && (
         <SuggestionBar
           onDismiss={() => setHits(null)}

@@ -170,6 +170,7 @@ export function WarnChip(props: { children: ReactNode }): ReactNode {
  * - summary: 접었을 때 제목 옆 한 줄 요약 / hint: 펼쳤을 때 제목 옆 짧은 설명
  * - warn: 접었을 때 머리에 띄울 경고 (펼친 내용 안에서 보이는 경고와 같은 것)
  * - card: 테두리 카드 모양 (아이콘·큰 머리)
+ * - onToggle: 머리를 눌러 접거나 편 뒤 (편 칸에 커서를 두거나, 접은 칸에 있던 도구 줄을 옮길 때)
  */
 export function Section(props: {
   title: ReactNode
@@ -181,9 +182,14 @@ export function Section(props: {
   card?: boolean
   defaultOpen?: boolean
   persistKey?: string
+  onToggle?: (open: boolean) => void
   children: ReactNode
 }): ReactNode {
   const [open, setOpen] = useSectionOpen(props.persistKey, props.defaultOpen ?? true)
+  const toggle = (): void => {
+    setOpen(!open)
+    props.onToggle?.(!open)
+  }
   const side = open ? props.hint : props.summary
   const chevron = open ? <ChevronUp size={14} className="shrink-0" /> : <ChevronDown size={14} className="shrink-0" />
   if (props.card) {
@@ -193,7 +199,7 @@ export function Section(props: {
           <button
             type="button"
             aria-expanded={open}
-            onClick={() => setOpen(!open)}
+            onClick={toggle}
             className={cx('flex min-h-11 min-w-0 flex-1 items-center gap-2 text-left text-sm', props.right ? 'pl-3' : 'px-3')}
           >
             {props.icon}
@@ -215,7 +221,7 @@ export function Section(props: {
         <button
           type="button"
           aria-expanded={open}
-          onClick={() => setOpen(!open)}
+          onClick={toggle}
           className="flex min-h-10 min-w-0 flex-1 items-center gap-1 text-left text-xs text-dim"
         >
           <span className="shrink-0">{props.title}</span>
