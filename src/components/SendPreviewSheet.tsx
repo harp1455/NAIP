@@ -5,6 +5,7 @@ import { copyTextWithToast } from '../lib/share'
 import { countPromptTokens, type TokenCounts } from '../lib/tokens'
 import { cx } from '../lib/util'
 import { MODELS } from '../nai/constants'
+import { unresolvedFragments } from '../nai/fragments'
 import { isMediumEffortModel, promptTokenLimit } from '../nai/models'
 import { useCharacters } from '../stores/characters'
 import { useFragments } from '../stores/fragments'
@@ -76,6 +77,9 @@ export function SendPreviewSheet(props: { onClose: () => void }): ReactNode {
       )
     : []
 
+  // 없는(또는 빈) 조각 — 이름이 글자 그대로 보내진다
+  const missing = ready ? unresolvedFragments([...positive, negative, ...charNegatives]) : []
+
   // 토큰 수 (보낼 문장 그대로 센다) — 메인 + 캐릭터 프롬프트 합이 한도와 비교된다
   const [pos, setPos] = useState<TokenCounts | null>(null)
   const [neg, setNeg] = useState<TokenCounts | null>(null)
@@ -132,6 +136,11 @@ export function SendPreviewSheet(props: { onClose: () => void }): ReactNode {
           {pos && pos.total > limit && (
             <p role="alert" className="rounded-md bg-danger/15 px-2.5 py-1.5 text-xs text-danger">
               토큰 한도({limit})를 넘어 뒷부분이 잘립니다 — 지금 {pos.total}
+            </p>
+          )}
+          {missing.length > 0 && (
+            <p role="alert" className="rounded-md bg-danger/15 px-2.5 py-1.5 text-xs text-danger">
+              없는 조각 {missing.length}개: {missing.map((m) => `<${m}>`).join(', ')} — 이름이 글자 그대로 보내집니다
             </p>
           )}
 

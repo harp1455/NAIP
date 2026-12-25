@@ -4,7 +4,8 @@
  * - [...]  : 중첩당 ÷1.05
  * - N::...:: : 수치 가중치 (음수 가능). 내부의 괄호는 곱으로 누적
  */
-import { disabledSpans } from './disabled'
+import { offRanges } from './disabled'
+import { normalizeFragmentPath } from './fragments'
 
 export interface WeightSegment {
   start: number
@@ -71,7 +72,7 @@ export function parseWeights(text: string): WeightSegment[] {
   return segments
 }
 
-export type MarkKind = 'up' | 'down' | 'negative' | 'fragment' | 'comment' | 'off'
+export type MarkKind = 'up' | 'down' | 'negative' | 'fragment' | 'missing' | 'comment' | 'off'
 
 export interface HighlightRange {
   start: number
@@ -90,11 +91,37 @@ function weightMark(weight: number): { kind: MarkKind | null; alpha: number } {
   return { kind: weight > 1 ? 'up' : 'down', alpha: Math.min(0.12 + steps * 0.045, 0.5) }
 }
 
-/** 가중치 + 조각(<...>) + 주석(# 줄) + 꺼 둔 구간(/* … *\/)을 합친 하이라이트 구간. 주석 > 꺼 둠 > 조각 > 가중치 순으로 우선 */
-export function highlightRanges(text: string): HighlightRange[] {
+/**
+ * 조각 참조 `<…>`가 실제로 바뀌는지 — 인라인 `<a|b>`는 늘 바뀌고, `<이름>`·`<*이름>`은 그 조각이 있을 때만 (없으면 글자 그대로 보낸다).
+ * known은 정규화한 경로(normalizeFragmentPath)를 받는다
+ */
+function fragmentFound(ref: string, known: (path: string) => boolean): boolean {
+  const inner = ref.slice(1, -1).trim()
+  if (inner.includes('|')) return inner.split('|').some((o) => o.trim())
+  const path = normalizeFragmentPath(inner.startsWith('*') ? inner.slice(1) : inner)
+  return !!path && known(path)
+}
+
+/** start 순으로 정렬된, 겹치지 않는 구간들에서 pos를 품은 것을 앞으로만 훑어 찾는다 */
+function sweeper<T extends { start: number; end: number }>(list: readonly T[]): (pos: number) => T | undefined {
+  let i = 0
+  return (pos) => {
+    while (i < list.length && list[i].end <= pos) i++
+    const x = list[i]
+    return x && x.start <= pos ? x : undefined
+  }
+}
+
+/**
+ * 가중치 + 조각(<...>) + 주석(# 줄) + 꺼 둔 곳(/* … *\/ 과 함께 빠지는 쉼표)을 합친 하이라이트 구간.
+ * 주석 > 꺼 둠 > 조각 > 가중치 순으로 우선. 가중치는 주석·꺼 둔 곳을 빈칸으로 가린 글로 센다 — 보내지 않는 `1.5::`가
+ * 뒤 글자를 강조된 것처럼 칠하지 않게. known을 주면 없는 조각 이름은 'missing'으로 칠한다
+ */
+export function highlightRanges(text: string, known?: (path: string) => boolean): HighlightRange[] {
   const fragments = [...text.matchAll(/<[^<>\n]+>/g)].map((m) => ({
     start: m.index,
-    end: m.index + m[0].length
+    end: m.index + m[0].length,
+    missing: !!known && !fragmentFound(m[0], known)
   }))
   const comments: { start: number; end: number }[] = []
   let offset = 0
@@ -102,28 +129,37 @@ export function highlightRanges(text: string): HighlightRange[] {
     if (line.trimStart().startsWith('#')) comments.push({ start: offset, end: offset + line.length })
     offset += line.length + 1
   }
-  const within = (list: { start: number; end: number }[], pos: number): boolean =>
-    list.some((x) => x.start <= pos && pos < x.end)
-
-  const off = disabledSpans(text)
-  const weights = parseWeights(text)
+  const off = offRanges(text)
+  // 보내지 않는 곳을 같은 길이의 빈칸으로 가린다 (위치는 그대로)
+  let active = text
+  if (comments.length || off.length) {
+    const chars = text.split('')
+    for (const r of [...comments, ...off]) for (let i = r.start; i < r.end; i++) if (chars[i] !== '\n') chars[i] = ' '
+    active = chars.join('')
+  }
+  const weights = parseWeights(active)
   const bounds = new Set<number>([0, text.length])
   for (const s of [...weights, ...fragments, ...comments, ...off]) {
     bounds.add(s.start)
     bounds.add(s.end)
   }
   const sorted = [...bounds].sort((a, b) => a - b)
+  const inComment = sweeper(comments)
+  const inOff = sweeper(off)
+  const inFragment = sweeper(fragments)
+  const inWeight = sweeper(weights)
   const ranges: HighlightRange[] = []
   for (let i = 0; i < sorted.length - 1; i++) {
     const start = sorted[i]
     const end = sorted[i + 1]
-    const mark = within(comments, start)
+    const fragment = inFragment(start)
+    const mark = inComment(start)
       ? { kind: 'comment' as const, alpha: 0.3 }
-      : within(off, start)
+      : inOff(start)
         ? { kind: 'off' as const, alpha: 0.3 }
-      : within(fragments, start)
-        ? { kind: 'fragment' as const, alpha: 0.3 }
-        : weightMark(weights.find((s) => s.start <= start && start < s.end)?.weight ?? 1)
+        : fragment
+          ? { kind: fragment.missing ? ('missing' as const) : ('fragment' as const), alpha: 0.3 }
+          : weightMark(inWeight(start)?.weight ?? 1)
     const prev = ranges[ranges.length - 1]
     if (prev && prev.kind === mark.kind && prev.alpha === mark.alpha) prev.end = end
     else ranges.push({ start, end, ...mark })

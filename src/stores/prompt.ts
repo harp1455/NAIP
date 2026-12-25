@@ -436,12 +436,13 @@ export function undoPromptReplace(): boolean {
 
 /**
  * 고정·가변·디테일을 ", "로 잇는다 — 칸마다 주석(#) 줄을 먼저 뺀다. 칸의 마지막 줄이 주석이면 뒤 칸이
- * 그 줄 끝에 붙어 주석과 함께 지워지기 때문이다. 보낼 문장·토큰 수·미리보기가 모두 이것을 쓰고,
+ * 그 줄 끝에 붙어 주석과 함께 지워지기 때문이다. 칸 앞뒤의 쉼표·빈칸도 뺀다 — 자동완성은 끝에 ", "를 붙여서
+ * 그대로 이으면 "…, , smile"이 된다. 보낼 문장·토큰 수·미리보기가 모두 이것을 쓰고,
  * 원문(주석 포함)은 칸 그대로 기록(snap)에 남는다
  */
 export function mergePromptParts(parts: { base: string; additional: string; detail: string }): string {
   return [parts.base, parts.additional, parts.detail]
-    .map((p) => removeComments(p ?? ''))
+    .map((p) => removeComments(p ?? '').replace(/^[\s,]+|[\s,]+$/g, ''))
     .filter((p) => p.trim())
     .join(', ')
 }

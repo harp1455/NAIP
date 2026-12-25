@@ -129,10 +129,10 @@ describe('toggleDisabled', () => {
     expect(toggleDisabled('x, /* y */', 6, 6)!.text).toBe('x,  y ')
   })
 
-  it('highlights disabled spans as off', () => {
+  it('highlights disabled spans as off, with the separator that goes with them', () => {
     const t = 'a, /*b*/, c'
     const off = highlightRanges(t).filter((r) => r.kind === 'off')
-    expect(off.map((r) => t.slice(r.start, r.end))).toEqual(['/*b*/'])
+    expect(off.map((r) => t.slice(r.start, r.end))).toEqual(['/*b*/, '])
   })
 })
 
@@ -144,10 +144,12 @@ describe('disabled lines in bulk paste and line ends', () => {
     expect(items.map((i) => [i.label, i.prompt])).toEqual([['수영복', 'swimsuit, /*hat*/']])
     expect(parseValueLines('/*웃음: smile*/\n울음: crying')).toEqual([{ label: '울음', prompt: 'crying' }])
   })
-  it('trims the comma left before a line end', () => {
+  it('trims the comma left before a line end but keeps the line-end comma the user wrote', () => {
     expect(removeComments('a, /*b*/\nc')).toBe('a\nc')
     expect(removeComments('a, /*b*/,')).toBe('a')
-    expect(removeComments('a, /*b*/,\nc')).toBe('a\nc')
+    // "a, b,\nc"에서 b만 지운 것과 같게 — 줄 끝 쉼표는 다음 줄과 나누는 쉼표
+    expect(removeComments('a, /*b*/,\nc')).toBe('a,\nc')
+    expect(removeComments('a,\n/*b*/,\nc')).toBe('a,\n\nc')
     expect(removeComments('a, /*b*/, c\nd')).toBe('a, c\nd')
   })
   it('summary excerpt hides disabled parts', () => {

@@ -2,11 +2,12 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { ArrowDown, ArrowUp, ClipboardPaste, Eraser, Eye, EyeOff, Undo2, X } from 'lucide-react'
 import { readClipboard } from '../lib/native'
-import { adjustEmphasis, detectEmphasis, formatWeight } from '../nai/emphasis'
+import { adjustEmphasis, formatWeight, weighTarget } from '../nai/emphasis'
 import { highlightRanges } from '../nai/weights'
 import { disabledSpans, enableAll, toggleDisabled } from '../nai/disabled'
 import { formatCount, searchTags, type TagCategory, type TagHit, type TagSourceSetting } from '../lib/tags'
 import { cx } from '../lib/util'
+import { fragmentSourceFrom, useFragments } from '../stores/fragments'
 import { useSettings } from '../stores/settings'
 import { boostUsedTags, useTagUsage } from '../stores/tagUsage'
 
@@ -40,17 +41,33 @@ let releaseTimer: ReturnType<typeof setTimeout> | undefined
 
 interface Token {
   start: number
+  /** 고르면 바꿀 범위의 끝 — 치는 중이면 커서, 커서만 옮겨 띄웠으면 그 태그 끝 */
+  end: number
   query: string
   artistOnly: boolean
 }
 
-/** 커서 바로 앞의, 지금 입력 중인 태그 한 개 */
-export function currentToken(text: string, caret: number): Token | null {
+/** 커서 뒤로 이어진 태그의 끝 (다음 구분자 앞, 끝 빈칸 제외) */
+function tokenEnd(text: string, caret: number): number {
+  let end = caret
+  while (end < text.length && !/[,\n{}[\]|<>]/.test(text[end]) && !text.startsWith('::', end)) end++
+  while (end > caret && /\s/.test(text[end - 1])) end--
+  return end
+}
+
+/**
+ * 커서 자리의, 자동완성할 태그 한 개.
+ * whole: 치지 않고 커서만 옮겼다 — 커서 뒤까지 이어진 태그 전체로 찾고 고르면 통째로 바꾼다 ("musc|ular"를 누르고 고르면
+ * "ular"가 남지 않게). 치는 중이면 커서 앞만 (태그 앞에 커서를 두고 새 태그를 치면 뒤 태그를 덮지 않게)
+ */
+export function currentToken(text: string, caret: number, whole = false): Token | null {
   const before = text.slice(0, caret)
   // 조각 <...> 안이나 주석 줄에서는 자동완성하지 않는다
   if (before.lastIndexOf('<') > before.lastIndexOf('>')) return null
   const lineStart = before.lastIndexOf('\n') + 1
   if (before.slice(lineStart).trimStart().startsWith('#')) return null
+  // 꺼 둔 곳 안에서도 (끄기를 누르면 커서가 그 안에 남는다)
+  if (before.includes('/*') && disabledSpans(text).some((s) => s.start < caret && caret < s.end)) return null
   let start = lineStart
   for (const sep of [',', '|', '{', '}', '[', ']']) start = Math.max(start, before.lastIndexOf(sep) + 1)
   const weight = before.lastIndexOf('::')
@@ -58,10 +75,39 @@ export function currentToken(text: string, caret: number): Token | null {
   const raw = before.slice(start)
   const trimmed = raw.trimStart()
   start += raw.length - trimmed.length
-  const artist = /^artist:\s*/i.exec(trimmed)
+  let end = caret
+  if (whole) {
+    // 쉼표 바로 뒤 빈칸(", |long hair")처럼 태그 앞 빈칸에 있으면 태그 위가 아니다
+    if (!trimmed && /\s/.test(text[caret] ?? '')) return null
+    end = tokenEnd(text, caret)
+  }
+  const tag = text.slice(start, end)
+  const artist = /^artist:\s*/i.exec(tag)
   return artist
-    ? { start, query: trimmed.slice(artist[0].length), artistOnly: true }
-    : { start, query: trimmed, artistOnly: false }
+    ? { start, end, query: tag.slice(artist[0].length), artistOnly: true }
+    : { start, end, query: tag, artistOnly: false }
+}
+
+/** 추천 tag로 token 자리를 바꾼다 — 뒤에 이미 구분자나 가중치 닫기가 있으면 쉼표를 덧붙이지 않는다. 바꾼 글과 그 뒤 커서 */
+export function completeTag(value: string, token: Token, tag: string): { text: string; caret: number } {
+  const rest = value.slice(token.end)
+  const tail = /^\s*(,|::|\}|\]|\|)/.test(rest) ? '' : ', '
+  return { text: value.slice(0, token.start) + tag + tail + rest, caret: token.start + tag.length + tail.length }
+}
+
+/**
+ * 한글 등을 조합하는 중에 추천·단추로 값을 바꾼 뒤, IME가 조합하던 글자(data)를 다시 넣은 값인지 —
+ * 맞으면 넣은 자리(value에서 그 글자를 빼면 expected), 아니면 null
+ */
+export function imeReinsertAt(value: string, expected: string, data: string): number | null {
+  if (!data || value.length !== expected.length + data.length) return null
+  let p = 0
+  while (p < expected.length && value[p] === expected[p]) p++
+  // 같은 글자가 이어지면 더 앞에 넣었을 수도 있다
+  for (let at = p; at >= Math.max(0, p - data.length); at--) {
+    if (value.startsWith(data, at) && value.slice(0, at) === expected.slice(0, at) && value.slice(at + data.length) === expected.slice(at)) return at
+  }
+  return null
 }
 
 /** 키보드 바로 위에 뜨는 자동완성 줄 (정확도 순, 가로 스크롤) */
@@ -160,8 +206,16 @@ export function PromptEditor(props: {
   const pendingCaret = useRef<number | null>(null)
   /** 강조·약화 뒤에 다시 고를 범위 (값이 바뀐 뒤에 고른다) */
   const pendingSel = useRef<{ start: number; end: number } | null>(null)
-  /** 고른 글자 (강조·약화 단추는 고른 것이 있을 때만 보인다) */
-  const [sel, setSel] = useState<{ start: number; end: number } | null>(null)
+  /** 마지막으로 글자를 친 뒤의 커서 — 커서가 아직 여기면 치는 중 (커서만 옮긴 것과 구분한다) */
+  const typedAt = useRef<number | null>(null)
+  /** 치는 중 — 자동완성은 커서 앞만 바꾸고, 주석 줄을 치는 동안에는 "강조 안 됨"을 띄우지 않는다 */
+  const [typing, setTyping] = useState(false)
+  /** 강조·약화로 옮긴 커서 — 그 자리에서는 자동완성을 띄우지 않는다 */
+  const quietAt = useRef<number | null>(null)
+  /** IME 조합 중(한글 등)인지와 조합 중인 글자 */
+  const composing = useRef<string | null>(null)
+  /** 조합 중에 값을 바꾼 뒤(추천·강조·끄기) IME가 조합하던 글자를 다시 넣으면 그 글자만 뺀다 */
+  const imeGuard = useRef<{ expected: string; data: string; until: number } | null>(null)
   /** 마지막 커서 위치 — 붙여넣기 버튼은 포커스가 없어도 여기에 넣는다 (없으면 맨 끝) */
   const lastCaret = useRef<number | null>(null)
   /** 비우기 직전 내용 — 값이 그대로 비어 있는 동안 되돌릴 수 있다 */
@@ -170,11 +224,19 @@ export function PromptEditor(props: {
   const source = useSettings((s) => s.tagSource)
   const [focused, setFocused] = useState(false)
   const [token, setToken] = useState<Token | null>(null)
-  const [hits, setHits] = useState<TagHit[] | null>(null)
+  /** 추천과 그 추천을 찾은 태그의 시작 — 커서를 다른 태그로 옮기면 바로 숨기고, 고르지도 않는다 */
+  const [hits, setHits] = useState<{ start: number; list: TagHit[] } | null>(null)
   /** 지금 커서·고른 범위 (끄기·켜기 단추가 무엇을 할지 보이려고) */
   const [caret, setCaret] = useState<{ start: number; end: number } | null>(null)
 
-  const ranges = useMemo(() => highlightRanges(props.value), [props.value])
+  // 없는 조각 이름은 다르게 칠한다 (글자 그대로 보내진다)
+  const fragments = useFragments((f) => f.fragments)
+  const folders = useFragments((f) => f.folders)
+  const known = useMemo(() => {
+    const source = fragmentSourceFrom({ fragments, folders })
+    return (path: string): boolean => !!source.getLines(path)?.length
+  }, [fragments, folders])
+  const ranges = useMemo(() => highlightRanges(props.value, known), [props.value, known])
   const offCount = useMemo(() => disabledSpans(props.value).length, [props.value])
 
   const syncToken = (): void => {
@@ -184,15 +246,13 @@ export function PromptEditor(props: {
       !el ? null : prev?.start === el.selectionStart && prev.end === el.selectionEnd ? prev : { start: el.selectionStart, end: el.selectionEnd }
     )
     const picked = !!el && el.selectionStart !== el.selectionEnd
-    setSel((prev) =>
-      !picked || !el
-        ? null
-        : prev?.start === el.selectionStart && prev.end === el.selectionEnd
-          ? prev
-          : { start: el.selectionStart, end: el.selectionEnd }
-    )
-    if (!el || picked) return setToken(null)
-    setToken(currentToken(el.value, el.selectionStart))
+    // 친 뒤 따라오는 selectionchange는 치는 중으로, 그 밖에 커서가 움직였으면(누르기·손잡이·방향키) 옮긴 것으로
+    const typed = !!el && !picked && el.selectionStart === typedAt.current
+    if (!typed) typedAt.current = null
+    setTyping(typed)
+    if (el && quietAt.current !== null && (picked || el.selectionStart !== quietAt.current)) quietAt.current = null
+    if (!el || picked || quietAt.current !== null) return setToken(null)
+    setToken(currentToken(el.value, el.selectionStart, !typed))
   }
 
   // 손잡이로 고른 범위를 넓히는 것처럼 키·마우스 없이 바뀐 선택도 따라간다 (React onSelect가 놓치는 경우)
@@ -222,33 +282,47 @@ export function PromptEditor(props: {
 
   const query = focused && source !== 'off' ? (token?.query ?? '') : ''
   const artistOnly = token?.artistOnly ?? false
+  const tokenStart = token?.start ?? -1
   useEffect(() => {
     if (!query.trim()) return setHits(null)
     let live = true
     const t = setTimeout(() => {
       void searchTags(query, source, { artistOnly }).then(
-        (r) => live && setHits(boostUsedTags(r, query, source, { artistOnly }))
+        (r) => live && setHits({ start: tokenStart, list: boostUsedTags(r, query, source, { artistOnly }) })
       )
     }, 120)
     return () => {
       live = false
       clearTimeout(t)
     }
-  }, [query, source, artistOnly])
+  }, [query, source, artistOnly, tokenStart])
+  /** 지금 커서 자리의 태그를 찾은 추천만 (다른 태그로 옮겼으면 새 검색이 끝날 때까지 숨긴다) */
+  const shownHits = hits && token && hits.start === token.start ? hits.list : null
 
   const pick = (hit: TagHit): void => {
     const el = area.current
-    if (!el || !token) return
+    if (!el || !hits) return
+    // 고르는 순간의 커서 자리 태그 — 추천을 찾은 태그가 아니면 넣지 않는다 (커서를 옮긴 직후 낡은 추천이 다른 태그를 덮지 않게)
     const caret = el.selectionStart
-    const text = (hit.category === 'a' ? 'artist:' : '') + hit.tag
-    const rest = props.value.slice(caret)
-    // 뒤에 이미 구분자나 가중치 닫기가 있으면 쉼표를 덧붙이지 않는다
-    const tail = /^\s*(,|::|\}|\]|\|)/.test(rest) ? '' : ', '
-    pendingCaret.current = token.start + text.length + tail.length
-    props.onChange(props.value.slice(0, token.start) + text + tail + rest)
+    const live = el.selectionStart === el.selectionEnd ? currentToken(props.value, caret, typedAt.current !== caret) : null
+    if (!live || live.start !== hits.start) return setHits(null)
+    const { text: next, caret: after } = completeTag(props.value, live, (hit.category === 'a' ? 'artist:' : '') + hit.tag)
+    pendingCaret.current = after
+    // 고른 것은 친 것과 같다 — 이어서 칠 자리로 (커서만 옮긴 것으로 보지 않는다)
+    typedAt.current = pendingCaret.current
+    replace(next)
     useTagUsage.getState().record(hit)
     setHits(null)
     el.focus()
+  }
+
+  /**
+   * 단추·추천으로 값을 바꾼다. 한글 등을 조합하는 중이었으면 IME가 조합하던 글자를 곧 다시 넣을 수 있어
+   * 다음 입력 한 번을 살핀다 (onChange — 그 글자만 다시 들어온 것이면 받지 않는다)
+   */
+  const replace = (next: string): void => {
+    imeGuard.current = composing.current ? { expected: next, data: composing.current, until: Date.now() + 1500 } : null
+    props.onChange(next)
   }
 
   const paste = async (): Promise<void> => {
@@ -271,15 +345,24 @@ export function PromptEditor(props: {
     lastCaret.current = 0
     props.onChange('')
   }
-  /** 고른 글자를 한 단계 강조(1)·약화(-1) — 1.1::글자:: (이미 감싼 것은 0.1씩, {}·[]는 한 겹씩) */
+  /** 고른 글자(없으면 커서가 있는 태그)를 한 단계 강조(1)·약화(-1) — 1.1::글자:: (이미 감싼 것은 0.1씩, {}·[]는 한 겹씩) */
   const weigh = (dir: 1 | -1): void => {
     const el = area.current
     if (!el) return
-    const r = adjustEmphasis(props.value, el.selectionStart, el.selectionEnd, dir)
+    const t = weighTarget(props.value, el.selectionStart, el.selectionEnd)
+    if (!t || !('info' in t)) return
+    const r = adjustEmphasis(props.value, t.start, t.end, dir)
     if (!r) return
-    pendingSel.current = { start: r.start, end: r.end }
+    const c = el.selectionStart
+    if (c === el.selectionEnd) {
+      // 커서로 정한 태그 — 고르지 않는다(손잡이·복사 메뉴가 뜨지 않게). 커서는 그 태그 안이면 태그 끝, 뒤(쉼표 뒤)면 같은 자리.
+      // 다시 누르면 같은 태그가 한 단계 더
+      const at = c >= t.end ? c + r.text.length - props.value.length : r.end
+      pendingSel.current = { start: at, end: at }
+      quietAt.current = at
+    } else pendingSel.current = { start: r.start, end: r.end }
     setCleared(null)
-    props.onChange(r.text)
+    replace(r.text)
   }
   /** 고른 글자(없으면 커서 아래 태그)를 끄거나, 꺼 둔 곳에 닿아 있으면 다시 켠다 — `/* … *\/` 표시 */
   const toggle = (): void => {
@@ -290,12 +373,17 @@ export function PromptEditor(props: {
     // 켠 뒤에는 커서만, 끈 뒤에는 감싼 범위 안에 커서를 둔다 — 한 번 더 누르면 되돌아간다
     pendingSel.current = r.disabled ? { start: r.end - 2, end: r.end - 2 } : { start: r.end, end: r.end }
     setCleared(null)
-    props.onChange(r.text)
+    replace(r.text)
   }
   const toggleKind = focused && caret ? toggleDisabled(props.value, caret.start, caret.end) : null
-  const emphasis = focused && sel ? detectEmphasis(props.value, sel.start, sel.end) : null
+  // 강조·약화: 고른 글자, 없으면 커서가 있는 태그 (치는 중에도 — 방금 친 태그를 바로 강조할 수 있게)
+  const target = focused && caret ? weighTarget(props.value, caret.start, caret.end) : null
+  const weighable = target && 'info' in target ? target : null
+  const emphasis = weighable?.info ?? null
+  // 주석 줄을 치는 동안에는 까닭을 띄우지 않는다
+  const reason = target && 'reason' in target && !(typing && caret?.start === caret?.end) ? target.reason : null
   // 더 올리거나 내릴 수 없으면(×5·×0.1) 그 단추는 끈다
-  const canWeigh = (dir: 1 | -1): boolean => !!sel && adjustEmphasis(props.value, sel.start, sel.end, dir) !== null
+  const canWeigh = (dir: 1 | -1): boolean => !!weighable && adjustEmphasis(props.value, weighable.start, weighable.end, dir) !== null
   // 단추를 눌러도 textarea의 포커스·고른 범위를 잃지 않게 한다
   const keepFocus = (e: React.SyntheticEvent): void => e.preventDefault()
   // 보이는 높이는 32px 그대로, 누르는 곳은 위아래 4px씩 넓혀 40px (::before) — 넓힌 곳은 툴바 줄의 위아래 여백(py-1) 안에만 있어
@@ -320,14 +408,18 @@ export function PromptEditor(props: {
         aria-hidden="true"
         className={cx('pointer-events-none absolute inset-0 overflow-hidden text-transparent', text)}
       >
-        {ranges.map((r) => (
+        {ranges.map((r, i) => (
+          // key는 순번 — 시작 위치로 두면 앞에 한 글자만 넣어도 뒤의 span이 모두 새로 만들어진다
           <span
-            key={r.start}
+            key={i}
             className={r.kind ? 'rounded-[3px]' : undefined}
             style={
-              r.kind
-                ? { backgroundColor: `color-mix(in srgb, var(--mark-${r.kind}) ${Math.round(r.alpha * 100)}%, transparent)` }
-                : undefined
+              r.kind === 'missing'
+                ? // 없는 조각 — 글자 그대로 보내진다 (물결 밑줄)
+                  { textDecoration: 'underline wavy', textDecorationColor: 'var(--color-danger)', textDecorationThickness: '1.5px' }
+                : r.kind
+                  ? { backgroundColor: `color-mix(in srgb, var(--mark-${r.kind}) ${Math.round(r.alpha * 100)}%, transparent)` }
+                  : undefined
             }
           >
             {props.value.slice(r.start, r.end)}
@@ -346,18 +438,44 @@ export function PromptEditor(props: {
         autoCorrect="off"
         autoComplete="off"
         onChange={(e) => {
+          const el = e.target
+          const guard = imeGuard.current
+          imeGuard.current = null
+          const junkAt = guard && Date.now() < guard.until ? imeReinsertAt(el.value, guard.expected, guard.data) : null
+          if (junkAt !== null) {
+            // 조합 중에 값을 바꾼 뒤 IME가 조합하던 글자를 다시 넣었다 — 받지 않는다 (React가 칸을 바꾼 뒤의 값으로 되돌린다)
+            requestAnimationFrame(() => area.current?.setSelectionRange(junkAt, junkAt))
+            return
+          }
           setCleared(null)
-          setSel(null)
-          props.onChange(e.target.value)
-          setToken(currentToken(e.target.value, e.target.selectionStart))
-          setCaret({ start: e.target.selectionStart, end: e.target.selectionEnd })
+          quietAt.current = null
+          typedAt.current = el.selectionStart === el.selectionEnd ? el.selectionStart : null
+          setTyping(true)
+          props.onChange(el.value)
+          setToken(currentToken(el.value, el.selectionStart))
+          setCaret({ start: el.selectionStart, end: el.selectionEnd })
         }}
+        onCompositionStart={(e) => {
+          composing.current = e.data ?? ''
+          // 새로 조합을 시작했다 — 사용자가 치는 글자다 (앞서 조합하던 글자를 IME가 다시 넣는 것이 아니다)
+          imeGuard.current = null
+        }}
+        onCompositionUpdate={(e) => (composing.current = e.data ?? '')}
+        onCompositionEnd={() => (composing.current = null)}
         onSelect={syncToken}
+        // 같은 자리를 다시 눌러도(커서가 그대로라 selectionchange가 없다) 커서를 옮긴 것으로 — 자동완성이 그 태그 전체로 찾는다
+        onClick={() => {
+          typedAt.current = null
+          syncToken()
+        }}
         onFocus={() => {
           setFocused(true)
           syncToken()
         }}
-        onBlur={() => setFocused(false)}
+        onBlur={() => {
+          setFocused(false)
+          composing.current = null
+        }}
         onScroll={(e) => {
           if (backdrop.current) backdrop.current.scrollTop = e.currentTarget.scrollTop
           if (overlay.current) overlay.current.scrollTop = e.currentTarget.scrollTop
@@ -375,9 +493,9 @@ export function PromptEditor(props: {
           data-off-overlay=""
           className={cx('pointer-events-none absolute inset-0 overflow-hidden text-transparent', text)}
         >
-          {ranges.map((r) => (
+          {ranges.map((r, i) => (
             <span
-              key={r.start}
+              key={i}
               data-off={r.kind === 'off' ? '' : undefined}
               style={
                 r.kind === 'off'
@@ -398,12 +516,12 @@ export function PromptEditor(props: {
       )}
       </div>
       <div className="relative flex items-center justify-end gap-0.5 border-t border-line/60 px-1 py-1">
-        {emphasis?.kind === 'mixed' ? (
+        {reason ? (
           <span
             className="mr-auto min-w-0 truncate pl-1.5 text-[11px] text-dim"
-            title="고른 범위가 숫자 가중치 묶음(N::…::)의 경계에 걸치거나 묶음을 품고 있어 강조·약화할 수 없습니다. 묶음 안의 태그나 묶음 전체를 고르세요."
+            title="강조·약화할 수 없는 곳입니다. 숫자 가중치 묶음(N::…::)은 묶음 안의 태그나 묶음 전체를, 주석 줄(#)·꺼 둔 곳(/* */) 밖의 태그를 고르세요."
           >
-            가중치 묶음(::) 경계에 걸쳐 있음
+            {reason}
           </span>
         ) : emphasis ? (
           <div className="mr-auto flex min-w-0 items-center gap-0.5" onPointerDown={keepFocus} onMouseDown={keepFocus}>
@@ -500,10 +618,10 @@ export function PromptEditor(props: {
           </button>
         )}
       </div>
-      {focused && hits && hits.length > 0 && (
+      {focused && shownHits && shownHits.length > 0 && (
         <SuggestionBar
           onDismiss={() => setHits(null)}
-          hits={hits}
+          hits={shownHits}
           source={source}
           onPick={pick}
           onCycleSource={() => {
