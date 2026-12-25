@@ -34,7 +34,7 @@ vi.mock('zustand', async () => {
 import { renderToString } from 'react-dom/server'
 import { exportTargets, useExportRun } from '../src/components/project/ExportView'
 import { busyWork, confirmStopWork } from '../src/components/remote/stopWork'
-import { planForProject, projectPrefix, projectProfile, R2ExportPane } from '../src/components/remote/R2Target'
+import { firstUnsafeUpload, planForProject, projectPrefix, projectProfile, R2ExportPane } from '../src/components/remote/R2Target'
 import { ProtocolSheet } from '../src/components/remote/ProtocolSheet'
 import { describeJob, UploadBar } from '../src/components/remote/UploadBar'
 import { createProject } from '../src/project/model'
@@ -83,6 +83,22 @@ describe('R2 export pane', () => {
     // 한글 폴더는 주소에서 %로 바뀐다고 알린다
     expect(html).toContain('%로 바뀝니다')
     expect(html).toContain('채팅용 이미지 프로토콜')
+    // 올리기 단추 바로 위에도 (폴더 이름 칸으로 가는 단추와 함께)
+    const bar = html.slice(html.indexOf('data-testid="r2-url-warning"'))
+    expect(bar).toContain('폴더 이름 정하기')
+    expect(bar.indexOf('폴더 이름 정하기')).toBeLessThan(bar.indexOf('3장 R2에 올리기'))
+    expect(html).toContain('id="r2-folder-names"')
+    // 영문 폴더만이면 경고가 없다
+    const ascii = { ...p, sortRemote: { pathTemplate: '{character}/{code}', folders: { 도윤: 'GM', 재혁: 'JH' } } }
+    expect(renderToString(<R2ExportPane project={ascii} header={null} />)).not.toContain('r2-url-warning')
+  })
+
+  it('asks about Korean addresses only before the first upload with them', () => {
+    const odd = [{ key: 'cast/재혁/01.webp' }, { key: 'cast/GM/01.webp' }]
+    expect(firstUnsafeUpload(odd, null)).toBe(true)
+    expect(firstUnsafeUpload(odd, new Set(['cast/GM/01.webp']))).toBe(true)
+    expect(firstUnsafeUpload(odd, new Set(['cast/재혁/01.webp']))).toBe(false)
+    expect(firstUnsafeUpload([{ key: 'cast/GM/01.webp' }], null)).toBe(false)
   })
 
   it('builds the chat protocol from the planned addresses, with a UTF-16 count', () => {
@@ -341,7 +357,8 @@ describe('upload bar text', () => {
     j.items[1].note = '원격에 다른 파일이 있어 건너뜀'
     j.items[2].note = '다른 프로젝트가 올린 파일이 있어 건너뜀'
     const html = bar(j)
-    expect(html).toContain('원격에 다른 그림이 있어 건너뜀 2장 · 같은 파일이라 건너뜀 1장')
+    expect(html.replace(/<!-- -->/g, '')).toContain('건너뜀 3장 (원격에 다른 그림 2)')
+    expect(bar(job(['skipped', 'done'], { finished: true }))).toContain('같은 파일이라 건너뜀 1장')
     expect(html).toContain('text-tag-meta')
   })
 })

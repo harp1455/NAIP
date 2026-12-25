@@ -77,6 +77,11 @@ function outputOf(preset: PlatformPreset | null, strip: boolean, sourceMime: str
 
 const UNSAFE_URL = /[^A-Za-z0-9\-._~/]/
 
+/** 주소에서 %로 바뀌는 글자(한글·공백 …)가 있는 키 */
+export function urlUnsafeKey(key: string): boolean {
+  return UNSAFE_URL.test(key)
+}
+
 /** 같은 주소·잘못된 주소를 찾고, 주소에서 바뀌는 글자를 알린다 */
 function finish(entries: UploadEntry[], errors: string[]): RemotePlan {
   const warnings: string[] = []
@@ -88,7 +93,7 @@ function finish(entries: UploadEntry[], errors: string[]): RemotePlan {
     if (seen.has(k)) errors.push(`같은 주소에 두 장이 갑니다: ${e.key} (${seen.get(k)}, ${e.label})`)
     else seen.set(k, e.label)
   }
-  const odd = entries.filter((e) => UNSAFE_URL.test(e.key))
+  const odd = entries.filter((e) => urlUnsafeKey(e.key))
   if (odd.length) {
     warnings.push(
       `${odd.length}장의 주소에 한글·공백 같은 글자가 있어 %로 바뀝니다 (예: ${odd[0].key}). 채팅 플랫폼에 따라 깨질 수 있어 폴더 이름을 영문·숫자로 정하면 안전합니다.`

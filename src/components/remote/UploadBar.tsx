@@ -75,8 +75,7 @@ export function UploadBar(props: {
               <span className="flex-1">
                 {[
                   failed.length ? `실패 ${failed.length}장` : '',
-                  warned.length ? `원격에 다른 그림이 있어 건너뜀 ${warned.length}장` : '',
-                  skipped.length > warned.length ? `같은 파일이라 건너뜀 ${skipped.length - warned.length}장` : '',
+                  warned.length ? `건너뜀 ${skipped.length}장 (원격에 다른 그림 ${warned.length})` : skipped.length ? `같은 파일이라 건너뜀 ${skipped.length}장` : '',
                   job.checks.length ? `공개 주소 확인 실패 ${job.checks.length}장` : ''
                 ]
                   .filter(Boolean)
