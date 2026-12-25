@@ -7,6 +7,7 @@ import { useLongPress } from '../lib/longpress'
 import { haptic } from '../lib/native'
 import { quickSaveOrOpen, useQuickSaveReady } from '../lib/save'
 import { copyImage, shareHistoryImages } from '../lib/share'
+import { SCROLL_FADE, useScrollFade } from '../lib/scrollFade'
 import { cx } from '../lib/util'
 import { useScrollReset, useVirtualGrid } from '../lib/virtual'
 import { useGeneration } from '../stores/generation'
@@ -348,6 +349,7 @@ export function HistoryPane(): ReactNode {
     return () => clearTimeout(t)
   }, [notice])
   // 보이는 줄만 그린다 (수만 장이어도 칸 수십 개). 끝 근처까지 내려오면 다음 페이지를 읽는다
+  const chipsFade = useScrollFade()
   const grid = useVirtualGrid(items.length, { min: 104, gap: 6 })
   useScrollReset(grid.ref, filter)
   useEffect(() => {
@@ -493,10 +495,14 @@ export function HistoryPane(): ReactNode {
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <div className="flex h-12 shrink-0 items-center gap-1 border-b border-line pl-3 pr-1">
+      {/* 선택 중에는 단추 7개가 붙어 서서 장수 칸을 넓힌다 — 360px에서 "3장 선택"이 "3장..."으로 잘렸다 */}
+      <div className={cx('flex h-12 shrink-0 items-center border-b border-line pr-1', selected ? 'pl-2' : 'gap-1 pl-3')}>
         {selected ? (
           <>
-            <span className="min-w-0 flex-1 truncate text-sm">{selected.size}장 선택</span>
+            <span className="min-w-0 flex-1 truncate text-sm" data-testid="selected-count">
+              <span className="font-mono font-semibold tabular-nums">{selected.size.toLocaleString('ko-KR')}</span>장
+              <span className="max-[379px]:hidden"> 선택</span>
+            </span>
             <IconButton label="모두 선택" disabled={busy} onClick={() => void selectAll()}>
               <CheckSquare size={18} />
             </IconButton>
@@ -539,7 +545,7 @@ export function HistoryPane(): ReactNode {
                 {matchCount !== null ? `${matchCount}/${total}` : total}
               </span>
             </span>
-            <div className="scroll-thin flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto px-2">
+            <div ref={chipsFade} className={cx('scroll-thin flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto px-2', SCROLL_FADE)}>
               <button
                 type="button"
                 aria-pressed={!!filter && 'fav' in filter}
