@@ -12,6 +12,7 @@ import { ResolutionListSheet } from './ResolutionListSheet'
 import { V5Gauge } from './V5Gauge'
 import { StorageGroup } from './StorageSettings'
 import { R2Settings } from './remote/R2Settings'
+import { confirmStopWork } from './remote/stopWork'
 import { Button, IconButton, Row, Select, SliderRow, TextInput, Toggle } from './ui'
 
 // ── Phase 4: 백업·복원 화면은 열 때만 불러온다 (src/backup 이 첫 화면 번들에 들어가지 않게)
@@ -436,7 +437,7 @@ export function SettingsPane(): ReactNode {
               variant="danger"
               disabled={!history.total}
               onClick={() => {
-                if (window.confirm(`히스토리의 이미지 ${history.total}장을 모두 삭제할까요? 되돌릴 수 없습니다.`))
+                if (window.confirm(`히스토리의 이미지 ${history.total}장을 모두 삭제할까요? 되돌릴 수 없습니다.`) && confirmStopWork(null))
                   void history.clear()
               }}
             >

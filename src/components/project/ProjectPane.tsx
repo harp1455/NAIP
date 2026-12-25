@@ -23,6 +23,7 @@ import { useGeneration } from '../../stores/generation'
 import { usePrompt } from '../../stores/prompt'
 import { useSettings } from '../../stores/settings'
 import { Button, Empty, IconButton, Sheet, TextInput } from '../ui'
+import { confirmStopWork } from '../remote/stopWork'
 import { formatDate, ProgressBar, Segmented, useKept } from './common'
 import { GuideIntro } from './Guide'
 import { MatrixView } from './MatrixView'
@@ -176,6 +177,7 @@ function ProjectCardActions(props: { project: Project; onRename: () => void }): 
           // 대기·생성 중인 장이 있으면 함께 취소할지 묻는다 — 그대로 두면 지운 프로젝트의 그림이 계속 생성(과금)된다
           const busy = Object.values(p.items).reduce((n, i) => n + i.queued + i.generating, 0)
           if (!window.confirm(deleteProjectQuestion(p.name, busy, useSettings.getState().historyLimit))) return
+          if (!confirmStopWork(p.id)) return
           if (busy && window.confirm(`대기·생성 중인 ${busy}장도 취소할까요?\n취소하지 않으면 계속 생성(과금)되어 히스토리에만 남습니다.`)) {
             useGeneration.getState().cancelProject(p.id)
           }

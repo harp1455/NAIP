@@ -32,7 +32,8 @@ vi.mock('zustand', async () => {
 })
 
 import { renderToString } from 'react-dom/server'
-import { exportTargets } from '../src/components/project/ExportView'
+import { exportTargets, useExportRun } from '../src/components/project/ExportView'
+import { busyWork, confirmStopWork } from '../src/components/remote/stopWork'
 import { planForProject, projectPrefix, projectProfile, R2ExportPane } from '../src/components/remote/R2Target'
 import { ProtocolSheet } from '../src/components/remote/ProtocolSheet'
 import { describeJob, UploadBar } from '../src/components/remote/UploadBar'
@@ -158,6 +159,61 @@ describe('resuming a stopped upload after the list changed', () => {
     const items = old.map((e, idx) => ({ idx, key: e.key, state: 'pending' as const, sig: sourceSig(e) }))
     expect(staleCount(items, planned!)).toBe(2)
     expect(staleCount(items.map((x) => ({ ...x, state: 'done' as const })), planned!)).toBe(0)
+  })
+})
+
+describe('deleting while an upload or export is running', () => {
+  const running = (projectId: string, pending: number): JobView => ({
+    id: 1,
+    profileId: 'r1',
+    label: '헬스장',
+    projectId,
+    policy: 'skip',
+    items: Array.from({ length: pending + 1 }, (_, idx) => ({ idx, key: `k${idx}`, label: `l${idx}`, state: idx ? 'pending' : 'done', error: null, bytes: 0 })),
+    checks: [],
+    bytesSent: 0,
+    activeMs: 0,
+    runningSince: null,
+    running: true,
+    paused: false,
+    error: null,
+    finished: false,
+    cancelled: false
+  })
+
+  it('asks first, then cancels the upload and aborts the export, or deletes nothing', () => {
+    const cancel = useUploads.getState().cancel
+    const spy = vi.fn(async () => {})
+    const asked: string[] = []
+    let answer = false
+    vi.stubGlobal('confirm', (q: string) => (asked.push(q), answer))
+    try {
+      useUploads.setState({ job: running('p1', 3), cancel: spy })
+      const controller = new AbortController()
+      useExportRun.setState({ running: { projectId: 'p1', projectName: '헬스장', controller, progress: { done: 2, total: 9, label: '' } } })
+      // 다른 프로젝트를 지울 때는 묻지 않는다
+      expect(busyWork('p2')).toEqual([])
+      expect(confirmStopWork('p2')).toBe(true)
+      expect(asked).toEqual([])
+      expect(busyWork(null)).toEqual(['R2 올리기 "헬스장" — 남은 3장', '내보내기 "헬스장" — 2/9'])
+      // 멈추지 않으면 지우지 않는다
+      expect(confirmStopWork(null)).toBe(false)
+      expect(asked[0]).toContain('멈추고 지울까요?')
+      expect(spy).not.toHaveBeenCalled()
+      expect(controller.signal.aborted).toBe(false)
+      answer = true
+      expect(confirmStopWork('p1')).toBe(true)
+      expect(spy).toHaveBeenCalledTimes(1)
+      expect(controller.signal.aborted).toBe(true)
+      // 끝난 올리기는 묻지 않는다
+      useExportRun.setState({ running: null })
+      useUploads.setState({ job: { ...running('p1', 0), running: false, finished: true } })
+      expect(busyWork(null)).toEqual([])
+    } finally {
+      vi.unstubAllGlobals()
+      useUploads.setState({ cancel })
+      useExportRun.setState({ running: null })
+    }
   })
 })
 
