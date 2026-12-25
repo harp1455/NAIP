@@ -37,6 +37,8 @@ jobs:
           cache: gradle
       # 설치 스크립트가 있는 의존성은 fsevents(macOS 전용)뿐이라 돌리지 않는다
       - run: npm ci --ignore-scripts
+      # 훅 규칙·버려지는 Promise (eslint.config.js)
+      - run: npm run lint
       - run: npm test
       - run: npm run build
       - run: npx cap sync android

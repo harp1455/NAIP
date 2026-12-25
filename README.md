@@ -91,6 +91,7 @@ fine-grained 토큰을 넣어야 확인·다운로드가 됩니다.
 npm install
 npm run dev        # 브라우저에서 UI 개발 (NAI API는 CORS를 허용하므로 그대로 호출됨)
 npm test           # 단위 테스트
+npm run lint       # 훅 규칙·버려지는 Promise 검사 (eslint.config.js, CI에서도 돌림)
 npm run apk        # 웹 빌드 → cap sync → android/app/build/outputs/apk/debug/app-debug.apk
 ```
 

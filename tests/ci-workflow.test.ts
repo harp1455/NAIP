@@ -27,6 +27,7 @@ describe('CI 권한', () => {
   it('build 작업은 토큰을 남기지 않고 설치 스크립트를 돌리지 않으며, 토큰을 쓰는 단계가 없다', () => {
     expect(build).toMatch(/actions\/checkout@v\d+\n {8}with:\n {10}persist-credentials: false/)
     expect(build).toContain('npm ci --ignore-scripts')
+    expect(build).toContain('npm run lint')
     expect(build).not.toMatch(/github\.token|GITHUB_TOKEN|secrets\./)
     expect(build).not.toMatch(/gh release/)
   })
