@@ -184,7 +184,23 @@ describe('cast: slots', () => {
 
   it('sequential skips a candidate already on screen when duplicates are forbidden', () => {
     const p = plan([slot({ mode: 'fixed', charId: 1 }), slot({ mode: 'sequential', candidates: [cand(1), cand(2), cand(3)] })], LIB)
-    expect(drawMany(p, 3).map((d) => d[1])).toEqual(['B', 'B', 'C'])
+    // 건너뛴 만큼 차례도 넘긴다 — 다음 장이 B를 또 쓰지 않는다
+    expect(drawMany(p, 5).map((d) => d[1])).toEqual(['B', 'C', 'B', 'C', 'B'])
+    const D = char(4, 'D')
+    const four = plan([slot({ mode: 'fixed', charId: 1 }), slot({ mode: 'sequential', candidates: [cand(1), cand(2), cand(3), cand(4)] })], [...LIB, D])
+    expect(drawMany(four, 6).map((d) => d.join('+'))).toEqual(['A+B', 'A+C', 'A+D', 'A+B', 'A+C', 'A+D'])
+  })
+
+  it('sequential without wrap ends when the remaining candidates are on screen instead of starting over', () => {
+    const D = char(4, 'D')
+    const p = plan(
+      [slot({ mode: 'fixed', charId: 4 }), slot({ mode: 'sequential', wrap: false, candidates: [cand(1), cand(2), cand(3), cand(4)] })],
+      [...LIB, D]
+    )
+    const state = createDrawState()
+    const draws = Array.from({ length: 6 }, () => resolveCast(p, state))
+    expect(draws.map((r) => r.chars.map((c) => c.name).join('+'))).toEqual(['D+A', 'D+B', 'D+C', 'D', 'D', 'D'])
+    expect(draws[3].notes.join()).toContain('순서가 끝나')
   })
 
   it('probability slots appear about as often as their chance', () => {

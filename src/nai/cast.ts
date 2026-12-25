@@ -430,9 +430,9 @@ function drawSlot(
     // 배치의 첫 뽑기는 지난 배치들이 넘긴 자리에서 시작한다 (배치에 한 번이면 배치마다 한 번만 여기에 온다).
     // 장마다 + 한 바퀴만은 배치마다 첫 후보부터
     const n = state.seq[key] ?? (slotCarriesOver(slot, plan.options) ? cursorAt(state.cursors, key) : 0)
-    if (!slot.wrap && n >= list.length) {
+    const ended = (): null => {
       // 끝난 자리에 머문다 — 넘기면 나중에 더한 후보를 비운 배치 수만큼 건너뛴다
-      state.seq[key] = n
+      state.seq[key] = Math.max(n, list.length)
       note(
         plan.options.scope === 'batch'
           ? `${label}: 순서가 끝나 비웠습니다 (뽑기 설정 → 순서 처음부터)`
@@ -440,11 +440,17 @@ function drawSlot(
       )
       return null
     }
+    if (!slot.wrap && n >= list.length) return ended()
     state.seq[key] = n + 1
-    // 차례인 캐릭터가 다른 슬롯에 나와 있으면 그다음 사람으로
+    // 차례인 캐릭터가 다른 슬롯에 나와 있으면 그다음 사람으로 — 건너뛴 만큼 차례도 넘긴다 (다음 장이 같은 사람을 또 쓰지 않게).
+    // 한 바퀴만이면 끝을 넘어 첫 후보로 돌아가지 않는다
     for (let k = 0; k < list.length; k++) {
+      if (!slot.wrap && n + k >= list.length) return ended()
       const c = list[(n + k) % list.length]
-      if (!blocked(c)) return c
+      if (!blocked(c)) {
+        state.seq[key] = n + k + 1
+        return c
+      }
     }
     note(`${label}: 후보가 모두 다른 슬롯에 나와 비웠습니다`)
     return null
