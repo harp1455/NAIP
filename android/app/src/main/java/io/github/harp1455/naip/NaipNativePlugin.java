@@ -51,7 +51,6 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 
 /**
  * 웹뷰에서 할 수 없는 일을 맡는다 (src/lib/native.ts 와 짝):
@@ -88,9 +87,10 @@ public class NaipNativePlugin extends Plugin {
 
     /**
      * 갤러리 저장·클립보드 복사는 여기서 한 줄로 한다 — Capacitor 플러그인 스레드(모든 플러그인이 함께 씀)에서 base64를 풀고
-     * 파일을 쓰면 그동안 다른 플러그인 호출(DB 조회·알림 갱신)이 밀린다. 한 줄이라 저장 순서(덮어쓰기·이름 겹침)는 그대로다
+     * 파일을 쓰면 그동안 다른 플러그인 호출(DB 조회·알림 갱신)이 밀린다. 한 줄이라 저장 순서(덮어쓰기·이름 겹침)는 그대로다.
+     * 일이 없으면 스레드를 놓는다 — 액티비티가 다시 만들어질 때마다 옛 플러그인의 스레드가 남지 않게 (NativeHelpers.idlePool, 닫지 않는다)
      */
-    private final ExecutorService io = Executors.newSingleThreadExecutor();
+    private final ExecutorService io = NativeHelpers.idlePool(1, 30_000);
 
     /**
      * 생성 서비스를 띄우고 내리는 결정은 GenerationJob 이 한 잠금 안에서 한다 (플러그인 스레드의 startJob/stopJob 과

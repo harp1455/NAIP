@@ -90,4 +90,10 @@ describe('저장소 플러그인의 스레드 풀', () => {
     expect(storage).not.toContain('Executors.new')
     expect(storage).not.toMatch(/Executor\.shutdown\(\)/)
   })
+  it('네이티브 플러그인의 저장·복사 줄(io)도 쉬면 스레드를 놓고, 닫지 않는다', () => {
+    const native = read(`${JAVA}NaipNativePlugin.java`)
+    expect(native).toContain('io = NativeHelpers.idlePool(1, ')
+    expect(native).not.toContain('Executors.new')
+    expect(native).not.toContain('io.shutdown()')
+  })
 })
