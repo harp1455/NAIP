@@ -95,6 +95,43 @@ describe('group news', () => {
     expect(groupNews(next, lib(after))).toEqual([])
   })
 
+  it('a name another character already brought in is still new for this character (shared outfit names)', () => {
+    // 도윤 · 복장 [정장, 작업복], 태호 · 복장 [교복] 을 "그 캐릭터 조합만"으로 가져온 뒤 태호 그룹에 정장을 더한다
+    const taeho = (items: [string, string][]): CastCharacter => ({ ...lib(before)[0], id: 502, name: '태호', variations: [{ ...outfit(items), id: 8 }] })
+    let p = project()
+    p.characters = [p.characters[0], { ...p.characters[1], libraryId: 502 }]
+    const start = [...lib(before), taeho([['교복', 'school uniform']])]
+    for (const src of groupSources(p, start)) p = applyAxisTemplate(p, groupTemplate(src), { onlyOwner: true }).project
+    expect(groupNews(p, start)).toEqual([])
+    const later = [...lib(before), taeho([['교복', 'school uniform'], ['정장', 'navy suit']])]
+    const news = groupNews(p, later)
+    expect(news.map((n) => [n.template.title, n.labels])).toEqual([['태호 · 복장', ['정장']]])
+    expect(expandMatrix(p).combos.map((c) => c.label)).not.toContain('태호 · 정장')
+    // 넣기는 축 추가와 같은 길 — 태호 태그를 적고 "도윤 조합만"으로 빠졌던 태호 × 정장을 푼다
+    const next = applyAxisTemplate(p, news[0].template, { perCharacter: 'all', onlyOwner: true }).project
+    expect(expandMatrix(next).combos.map((c) => c.label)).toContain('태호 · 정장')
+    expect(next.axes[0].values.find((v) => v.label === '정장')?.perCharacter).toEqual({ c1: 'black suit', c2: 'navy suit' })
+    expect(groupNews(next, later)).toEqual([])
+    // 사용자가 태호 × 정장을 직접 뺐으면 알리지 않는다
+    const axis = p.axes[0]
+    const ruled = { ...p, exclusions: [...p.exclusions, { id: 'u', when: { character: ['c2'], [axis.id]: [axis.values.find((v) => v.label === '정장')!.id] } }] }
+    expect(groupNews(ruled, later)).toEqual([])
+  })
+
+  it('a renamed item (same tags) is not offered as a new value, and 넣기 puts in only what the line names', () => {
+    const p = imported()
+    // 라이브러리에서 정장을 슈트로 이름만 바꿈 — 넣으면 도윤 · 정장과 같은 그림을 한 번 더 만든다
+    expect(groupNews(p, lib([['슈트', 'black suit'], ['작업복', 'overalls']]))).toEqual([])
+    const both = lib([['슈트', 'black  Suit'], ['작업복', 'overalls'], ['수영복', 'swim trunks']])
+    const news = groupNews(p, both)
+    expect(news.map((n) => n.labels)).toEqual([['수영복']])
+    const next = applyAxisTemplate(p, news[0].template, { onlyOwner: true }).project
+    expect(expandMatrix(next).combos.map((c) => c.label)).toEqual(['도윤 · 정장', '도윤 · 작업복', '도윤 · 수영복', '태호 · 기본 복장'])
+    // 프로젝트에서 축 값 이름을 바꿔도 그룹의 정장을 새 값으로 보지 않는다
+    const renamed = { ...p, axes: p.axes.map((a) => ({ ...a, values: a.values.map((v) => (v.label === '정장' ? { ...v, label: '검은 정장' } : v)) })) }
+    expect(groupNews(renamed, lib(before))).toEqual([])
+  })
+
   it('the matrix shows one line with 넣기, and a closed line stays closed for those values', () => {
     const p = imported()
     const html = renderToString(<GroupNewsCard project={p} />).replace(/<!-- -->/g, '')

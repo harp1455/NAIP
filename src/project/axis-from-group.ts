@@ -6,9 +6,9 @@
  * 순수 함수 (저장소·화면과 무관).
  */
 import { variationGroupLabel, type CastCharacter, type VariationGroup, type VariationKind } from '../nai/cast'
-import { missingTemplateValues, templateTarget, type AxisTemplate, type AxisTemplateValue } from './axis-templates'
+import { missingTemplateValues, pairExcluded, perCharacterUpdates, templateTarget, type AxisTemplate, type AxisTemplateValue } from './axis-templates'
 import { splitLabelSlug } from './model'
-import type { AxisKind, Project } from './types'
+import type { AxisKind, AxisValue, Project } from './types'
 
 /**
  * 변형 그룹 종류 → 축 종류 (자세·행동은 동작, 액세서리·사용자 정의는 사용자 정의).
@@ -132,24 +132,57 @@ export function groupTemplate(src: GroupSource): AxisTemplate {
 
 /** 전에 가져온 변형 그룹에 그 뒤 생긴 항목 (행렬 위 알림 "도윤 · 복장에 새 값 1개 — 넣기") */
 export interface GroupNews {
+  /** 알린 항목만 담은 그룹 세트 (넣기가 이것만 넣는다 — 이름만 바뀐 항목 등이 덤으로 들어가지 않게) */
   template: AxisTemplate
   axisName: string
-  /** 축에 없는 항목 이름 */
+  /** 이 캐릭터에게 새 항목 이름 */
   labels: string[]
 }
 
+/** 태그 비교용 (띄어쓰기·대소문자 무시) */
+const normTags = (s: string | undefined): string => (s ?? '').trim().replace(/\s+/g, ' ').toLowerCase()
+
+/** 이 캐릭터 조합에 들어가는 태그 (전용이 있으면 전용, 없으면 공용) */
+const tagsFor = (v: AxisValue, who: string): string => (v.perCharacter?.[who]?.trim() ? v.perCharacter[who] : (v.prompt ?? ''))
+
 /**
  * 가져온 축 값은 그룹을 복사한 것이라 라이브러리 그룹에 항목을 더해도 행렬에는 들어가지 않는다 — 그 축에 그 캐릭터 그룹이 적은
- * 태그(groupTags)가 있는 값이 하나라도 있으면 가져온 그룹으로 보고, 축에 없는 항목을 알린다 (넣기는 축 추가와 같은 길)
+ * 태그(groupTags)가 있는 값이 하나라도 있으면 가져온 그룹으로 보고, 이 캐릭터에게 새 항목을 알린다 (넣기는 축 추가와 같은 길):
+ * 축에 없는 항목, 그리고 같은 이름의 값은 있지만 이 캐릭터의 태그가 없는 항목 (정장·잠옷처럼 다른 캐릭터의 그룹에서 온 값 —
+ * 공용 태그가 비었거나 "그 캐릭터 조합만"으로 이 캐릭터 조합이 빠져 있다. 사용자가 적은 전용 태그·제외 규칙이 있으면 알리지 않는다).
+ * 이 캐릭터에게 같은 태그를 주는 값이 이미 있으면 새 항목이 아니다 — 그룹이나 축에서 이름만 바꾼 것 (넣으면 같은 그림을 두 번 만든다)
  */
-export function groupNews(project: Pick<Project, 'characters' | 'axes'>, library: readonly CastCharacter[]): GroupNews[] {
+export function groupNews(project: Pick<Project, 'characters' | 'axes' | 'exclusions'>, library: readonly CastCharacter[]): GroupNews[] {
   const out: GroupNews[] = []
+  const userRules = { exclusions: project.exclusions.filter((r) => !r.ownerOnly) }
   for (const src of groupSources(project, library)) {
     const t = groupTemplate(src)
+    const who = src.characterId
     const axis = templateTarget(project, t)
-    if (!axis?.values.some((v) => v.groupTags?.[src.characterId] !== undefined)) continue
-    const missing = missingTemplateValues(axis, t)
-    if (missing.length) out.push({ template: t, axisName: axis.name, labels: missing.map((v) => v.label) })
+    if (!axis?.values.some((v) => v.groupTags?.[who] !== undefined)) continue
+    const missing = new Set(missingTemplateValues(axis, t))
+    const untagged = new Set(
+      perCharacterUpdates(axis, t)
+        .filter((u) => {
+          const x = axis.values.find((v) => v.id === u.valueId)
+          return (
+            !!x &&
+            x.enabled !== false &&
+            !u.replace &&
+            !u.group &&
+            x.groupTags?.[who] === undefined &&
+            (!u.before.trim() || pairExcluded(project, axis.id, who, x.id, true)) &&
+            !pairExcluded(userRules, axis.id, who, x.id)
+          )
+        })
+        .map((u) => (u.from ?? u.label).trim().toLowerCase())
+    )
+    const values = t.values.filter((v) => {
+      if (!missing.has(v) && !untagged.has(v.label.trim().toLowerCase())) return false
+      const tags = normTags(v.prompt)
+      return !tags || !axis.values.some((x) => normTags(tagsFor(x, who)) === tags || normTags(x.groupTags?.[who]) === tags)
+    })
+    if (values.length) out.push({ template: { ...t, values }, axisName: axis.name, labels: values.map((v) => v.label) })
   }
   return out
 }
