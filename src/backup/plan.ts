@@ -20,6 +20,7 @@
  *   빈 숨김을 백업 것으로 채우면 고르는 칸이 백업의 내 해상도 없이 줄어들었다.
  * - (0.14) keepCurrent 의 값(앱 설정의 바로 저장 이름 saveBase)은 합치기에서 비어 있어도 백업 것으로 채우지 않는다.
  */
+import { normalizeFragmentPath } from '../nai/fragments'
 import { MAX_USER_RESOLUTIONS, normalizeHiddenResolutions, normalizeUserResolutions, sizeKey } from '../nai/resolutionList'
 import { countSection } from './format'
 import { DATA_SECTION_IDS, SECTION_LABELS, type BackupData, type DataSectionId, type SectionId } from './types'
@@ -49,6 +50,12 @@ export interface CollectionSchema {
    * 다음 생성에서 다시 인코딩해 2 Anlas 를 쓴다
    */
   unionOnSame?: string[]
+  /**
+   * 프롬프트에서 <폴더/이름>·<이름> 으로 부르는 목록 (조각). folders = 같은 섹션의 폴더 목록 키.
+   * 찾는 규칙(stores/fragments.ts fragmentSourceFrom)은 대소문자를 가리지 않고, 맨 이름으로도 찾는다 —
+   * 합치기는 지금 항목이 찾히는 이름과 겹치는 백업 항목의 이름을 바꿔, 지금 <이름> 이 백업 조각으로 바뀌지 않게 한다
+   */
+  promptNames?: { folders: string }
 }
 
 export interface SectionSchema {
@@ -63,7 +70,7 @@ export interface SectionSchema {
    * id(문자열도 됨)로만 합치는 배열 — 지금 없는 id 의 항목만 더하고 같은 id 는 지금 것을 유지한다
    * (새 id·이름 바꾸기 없음). 에셋 프로젝트처럼 id 가 다른 데이터에 박혀 있어 바꿀 수 없는 것용 — Phase 4 UI
    */
-  addMissing?: { key: string; nameField?: string }[]
+  addMissing?: { key: string; nameField?: string; keptWhenMissing?: boolean }[]
   /**
    * 짝으로 합치는 크기 목록 — 앱 설정의 내 해상도(sizes)와 숨긴 기본 해상도(hidden). 합치기에서 내 해상도는 크기(가로×세로)로
    * 합집합(지금 것 먼저, 50개까지)이고, 숨김은 지금 것을 그대로 둔다 — 백업의 숨김이 지금 보이는 기본 해상도를 가리지 않는다.
@@ -113,7 +120,8 @@ const ORDER: DataSectionId[] = [
 export const RESTORE_SCHEMA: { sections: Record<DataSectionId, SectionSchema>; refs: RefSchema[] } = {
   sections: {
     settings: { sizeList: { sizes: 'resolutions', hidden: 'hiddenResolutions' }, keepCurrent: ['saveBase'] },
-    prompt: {},
+    // 활성 프리셋의 null 은 "프리셋 없이 쓰는 중" — 비었다고 백업 것으로 채우면 지금 프롬프트에 백업 프리셋이 붙는다
+    prompt: { keepCurrent: ['activePresetId'] },
     presets: { collections: [{ key: 'presets', nameField: 'name' }] },
     characters: {
       collections: [
@@ -132,7 +140,7 @@ export const RESTORE_SCHEMA: { sections: Record<DataSectionId, SectionSchema>; r
     fragments: {
       collections: [
         { key: 'folders', nameField: 'name' },
-        { key: 'fragments', nameField: 'name', scopeField: 'folderId' }
+        { key: 'fragments', nameField: 'name', scopeField: 'folderId', promptNames: { folders: 'folders' } }
       ]
     },
     vibes: { collections: [{ key: 'vibes', nameField: 'name', ignore: ['enabled', 'encodings', 'thumb'], unionOnSame: ['encodings'] }] },
@@ -143,7 +151,14 @@ export const RESTORE_SCHEMA: { sections: Record<DataSectionId, SectionSchema>; r
     collections: { mergeable: false },
     exportTemplates: { mergeable: false },
     // ── Phase 4 UI
-    projects: { addMissing: [{ key: 'projects', nameField: 'name' }, { key: 'presets', nameField: 'name' }] }
+    // 변환·프로토콜 프리셋이 없는 예전 백업은 덮어써도 지금 것을 그대로 둔다 (stores.ts applyProjects)
+    projects: {
+      addMissing: [
+        { key: 'projects', nameField: 'name' },
+        { key: 'presets', nameField: 'name', keptWhenMissing: true },
+        { key: 'protocolPresets', nameField: 'name', keptWhenMissing: true }
+      ]
+    }
   },
   refs: [
     { section: 'characters', path: 'characters[].folderId', target: { section: 'characters', key: 'folders' } },
@@ -359,6 +374,35 @@ function withoutFields(item: Obj, fields: readonly string[] | undefined): Obj {
   return out
 }
 
+/** 프롬프트의 <폴더/이름>·<이름> 이 찾는 열쇠 — stores/fragments.ts fragmentSourceFrom 과 같은 규칙 (대소문자·'/' 둘레 공백 무시) */
+function promptKey(folder: string | null, name: string): string {
+  return normalizeFragmentPath(folder ? `${folder}/${name}` : name)
+}
+
+/** 폴더 id → 이름 */
+function folderNamer(folders: unknown): (id: unknown) => string | null {
+  const names = new Map(itemsOf(folders).map((f) => [f.id, typeof f.name === 'string' ? f.name : null]))
+  return (id) => names.get(id) ?? null
+}
+
+/**
+ * 열쇠 → 그 열쇠로 찾히는 항목의 내용과 백업에 쓰인 모양. fragmentSourceFrom 처럼 전체 경로는 뒤에 온 것이,
+ * 맨 이름은 먼저 온 것이 차지한다
+ */
+function promptResolution(items: unknown, folders: unknown, nameField: string): Map<string, { content: unknown; label: string }> {
+  const folderOf = folderNamer(folders)
+  const map = new Map<string, { content: unknown; label: string }>()
+  for (const x of itemsOf(items)) {
+    const name = x[nameField]
+    if (typeof name !== 'string') continue
+    const folder = folderOf(x.folderId)
+    map.set(promptKey(folder, name), { content: x.content, label: folder ? `${folder}/${name}` : name })
+    const bare = promptKey(null, name)
+    if (!map.has(bare)) map.set(bare, { content: x.content, label: name })
+  }
+  return map
+}
+
 /** 씬 예약 장수의 합 */
 function reserveTotal(scenes: unknown): number {
   return itemsOf(scenes).reduce((n, s) => n + (typeof s.reserve === 'number' && s.reserve > 0 ? s.reserve : 0), 0)
@@ -423,6 +467,8 @@ export function planRestore(current: BackupData, incoming: BackupData, opts: Pla
     const schema = RESTORE_SCHEMA.sections[id]
     const curObj: Obj = isObj(cur[id]) ? (cur[id] as Obj) : {}
     let incObj: Obj = isObj(inc[id]) ? (inc[id] as Obj) : {}
+    /** 참조를 고치기 전의 백업 섹션 (조각 이름이 백업에서 무엇을 가리켰는지 보려고) */
+    const incOriginal = incObj
     const stats = emptyStats()
     const changes: PlanChange[] = []
     const notes: string[] = []
@@ -477,7 +523,7 @@ export function planRestore(current: BackupData, incoming: BackupData, opts: Pla
       result = incObj
       for (const c of [...(schema.collections ?? []), ...(schema.addMissing ?? [])]) {
         // 백업에 없는 칸이라 지금 것을 그대로 두는 목록 — 바뀌는 것이 없다
-        if ('keptWhenMissing' in c && c.keptWhenMissing && !Array.isArray(incObj[c.key])) continue
+        if (c.keptWhenMissing && !Array.isArray(incObj[c.key])) continue
         const before = new Map(itemsOf(curObj[c.key]).map((x) => [keyOf(x), x]))
         const after = itemsOf(incObj[c.key])
         const afterIds = new Set(after.map(keyOf))
@@ -527,6 +573,15 @@ export function planRestore(current: BackupData, incoming: BackupData, opts: Pla
       const names = new Set(
         nameField ? existing.flatMap((x) => (typeof x[nameField] === 'string' ? [nameKey(x, x[nameField] as string)] : [])) : []
       )
+      // 프롬프트에서 부르는 이름(조각): 지금 항목이 찾히는 열쇠(<폴더/이름>·<이름>, 대소문자 무시)를 백업 항목이 가져가지 않게
+      const folderOf = c.promptNames ? folderNamer(result[c.promptNames.folders] ?? curObj[c.promptNames.folders]) : null
+      const promptTaken = new Set<string>(
+        folderOf && nameField
+          ? existing.flatMap((x) => (typeof x[nameField] === 'string' ? [promptKey(folderOf(x.folderId), x[nameField] as string), promptKey(null, x[nameField] as string)] : []))
+          : []
+      )
+      const nameTaken = (item: Obj, name: string): boolean =>
+        names.has(nameKey(item, name)) || (!!folderOf && promptTaken.has(promptKey(folderOf(item.folderId), name)))
       const map = new Map<number, number>()
       const out: Obj[] = [...existing]
       for (const item of items) {
@@ -561,7 +616,7 @@ export function planRestore(current: BackupData, incoming: BackupData, opts: Pla
         }
         if (nameField && name !== undefined) {
           let candidate = name
-          for (let n = 2; names.has(nameKey(next, candidate)); n++) candidate = `${name.trim()} (${n})`
+          for (let n = 2; nameTaken(next, candidate); n++) candidate = `${name.trim()} (${n})`
           if (candidate !== name) {
             next[nameField] = candidate
             stats.renamed++
@@ -576,6 +631,21 @@ export function planRestore(current: BackupData, incoming: BackupData, opts: Pla
       result[c.key] = out
       idMaps.set(`${id}.${c.key}`, map)
       finalIds.set(`${id}.${c.key}`, new Set(out.flatMap((x) => (idOf(x) === null ? [] : [idOf(x)!]))))
+      if (c.promptNames && nameField) {
+        // 백업 프롬프트의 <이름> 이 합친 뒤에는 다른 조각을 찾거나 아무것도 못 찾는지
+        const before = promptResolution(incOriginal[c.key], incOriginal[c.promptNames.folders], nameField)
+        const after = promptResolution(out, result[c.promptNames.folders] ?? curObj[c.promptNames.folders], nameField)
+        const other: string[] = []
+        const lost: string[] = []
+        for (const [k, b] of before) {
+          const a = after.get(k)
+          if (!a) lost.push(b.label)
+          else if (!deepEqual(a.content, b.content)) other.push(b.label)
+        }
+        const list = (xs: string[]): string => `${xs.slice(0, 5).map((x) => `<${x}>`).join('·')}${xs.length > 5 ? ` 외 ${xs.length - 5}개` : ''}`
+        if (other.length) notes.push(`${SECTION_LABELS[id]}: 합친 뒤 백업 프롬프트의 ${list(other)} 는 지금 기기의 다른 조각으로 치환됩니다`)
+        if (lost.length) notes.push(`${SECTION_LABELS[id]}: 합친 뒤 백업 프롬프트의 ${list(lost)} 는 찾을 수 없어 치환되지 않습니다`)
+      }
     }
     applyRefs((k) => !collectionKeys.has(k))
 
@@ -728,16 +798,25 @@ export function planRestore(current: BackupData, incoming: BackupData, opts: Pla
     }
   }
 
-  // 복원하지 않고 남겨 둔 지금 데이터가, 덮어쓴 섹션에서 사라지는 항목을 가리키는지
+  // 지금 데이터 중 복원 뒤에도 남는 것(복원하지 않는 섹션, 합친 섹션에서 지금 것을 유지한 항목)이
+  // 덮어쓴 섹션에서 사라지는 항목을 가리키는지. 복원 전에도 없는 대상을 가리키던 연결은 세지 않는다
+  const dangling = new Map<string, number>()
   for (const r of RESTORE_SCHEMA.refs) {
-    if (planned.has(r.section) || !planned.has(r.target.section)) continue
+    if (!planned.has(r.target.section)) continue
+    const sp = plan.sections[r.section]
+    // 덮어쓴 섹션은 백업 것으로 바뀌고 그 참조는 위에서 고쳤다
+    if (sp?.action === 'overwrite') continue
     const ids = idsOfTarget(r.target)
-    const missing = collectRefs(cur[r.section], parsePath(r.path), r.when).filter((x) => !ids.has(x)).length
-    if (missing) {
-      plan.warnings.push(
-        `지금 ${SECTION_LABELS[r.section]} 중 ${missing}곳이 복원 뒤에는 없는 ${SECTION_LABELS[r.target.section]} 항목을 가리킵니다 (그 연결은 무시됩니다)`
-      )
-    }
+    const now = cur[r.target.section]
+    const before = new Set(itemsOf(isObj(now) ? now[r.target.key] : undefined).flatMap((x) => (idOf(x) === null ? [] : [idOf(x)!])))
+    const missing = collectRefs(sp ? sp.result : cur[r.section], parsePath(r.path), r.when).filter((x) => before.has(x) && !ids.has(x)).length
+    if (!missing) continue
+    const k = `${r.section}\u0000${r.target.section}`
+    dangling.set(k, (dangling.get(k) ?? 0) + missing)
+  }
+  for (const [k, missing] of dangling) {
+    const [section, target] = k.split('\u0000') as [DataSectionId, DataSectionId]
+    plan.warnings.push(`지금 ${SECTION_LABELS[section]} 중 ${missing}곳이 복원 뒤에는 없는 ${SECTION_LABELS[target]} 항목을 가리킵니다 (그 연결은 무시됩니다)`)
   }
 
   if (opts.hasHistory) {

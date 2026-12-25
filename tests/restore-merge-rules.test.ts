@@ -1,6 +1,7 @@
 /// <reference types="node" />
 /**
- * 합치기 복원의 규칙 — 같은 항목 알아보기(실행 상태·모양만 다른 값, 같은 .nais 두 번).
+ * 합치기 복원의 규칙 — 같은 항목 알아보기(실행 상태·모양만 다른 값, 같은 .nais 두 번), 조각 이름(<이름> 이 찾는 것),
+ * 활성 프리셋·프로토콜 프리셋, 덮어쓰기+합치기에서 끊기는 연결 경고.
  */
 import 'fake-indexeddb/auto'
 import { readFileSync } from 'node:fs'
@@ -29,6 +30,8 @@ import { applyRestorePlan, collectStoreData, normalizeBackupData, normalizeChara
 import { createSqlJsDriver } from '../src/storage/sqljs'
 import { memoryFileStore } from '../src/storage/files'
 import { useCharacters } from '../src/stores/characters'
+import { fragmentSourceFrom, type FragFolder, type Fragment } from '../src/stores/fragments'
+import { useProjects } from '../src/project/store'
 
 type Obj = Record<string, unknown>
 const list = (plan: ReturnType<typeof planRestore>, section: DataSectionId, key: string): Obj[] => plan.sections[section]!.result[key] as Obj[]
@@ -107,6 +110,105 @@ describe('합치기: 같은 .nais 를 두 번 가져와도 두 배가 되지 않
       expect(twice.sections[id]!.result).toEqual(current[id])
     }
     expect(twice.warnings).toEqual([])
+  })
+})
+
+describe('합치기: 조각 이름 — 지금 <이름> 이 백업 조각으로 바뀌지 않는다', () => {
+  const lines = (plan: ReturnType<typeof planRestore>, path: string): string[] | null =>
+    fragmentSourceFrom({ folders: list(plan, 'fragments', 'folders') as unknown as FragFolder[], fragments: list(plan, 'fragments', 'fragments') as unknown as Fragment[] }).getLines(path)
+
+  it('다른 폴더에 같은 이름이 있으면 백업의 맨 조각 이름을 바꾸고 알린다', () => {
+    const plan = planRestore(
+      { fragments: { folders: [{ id: 1, name: 'A' }], fragments: [{ id: 10, name: 'hair', folderId: 1, content: 'black hair' }] } },
+      { fragments: { folders: [], fragments: [{ id: 20, name: 'hair', folderId: null, content: 'blonde hair' }] } },
+      { mode: 'merge' }
+    )
+    expect(list(plan, 'fragments', 'fragments').map((f) => f.name)).toEqual(['hair', 'hair (2)'])
+    expect(lines(plan, 'hair')).toEqual(['black hair'])
+    expect(lines(plan, 'a/hair')).toEqual(['black hair'])
+    expect(lines(plan, 'hair (2)')).toEqual(['blonde hair'])
+    expect(plan.sections.fragments!.notes.join('\n')).toContain('<hair> 는 지금 기기의 다른 조각으로 치환됩니다')
+  })
+
+  it('대소문자만 다른 이름도 겹친 것으로 본다', () => {
+    const plan = planRestore(
+      { fragments: { folders: [], fragments: [{ id: 10, name: 'Hair', folderId: null, content: 'black hair' }] } },
+      { fragments: { folders: [], fragments: [{ id: 20, name: 'hair', folderId: null, content: 'blonde hair' }] } },
+      { mode: 'merge' }
+    )
+    expect(list(plan, 'fragments', 'fragments').map((f) => f.name)).toEqual(['Hair', 'hair (2)'])
+    expect(lines(plan, 'hair')).toEqual(['black hair'])
+    expect(plan.sections.fragments!.stats.renamed).toBe(1)
+  })
+
+  it('빈 기기에 합치면 백업 그대로 (백업 안에서 겹치는 이름은 바꾸지 않는다)', () => {
+    const backup = {
+      folders: [{ id: 1, name: 'A' }],
+      fragments: [
+        { id: 10, name: 'hair', folderId: 1, content: 'black hair' },
+        { id: 11, name: 'hair', folderId: null, content: 'blonde hair' }
+      ]
+    }
+    const plan = planRestore({}, { fragments: backup }, { mode: 'merge' })
+    expect(plan.sections.fragments!.result).toEqual(backup)
+    expect(plan.sections.fragments!.notes).toEqual([])
+  })
+})
+
+describe('합치기: 프롬프트·에셋 프로젝트의 그 밖의 값', () => {
+  it('활성 프리셋이 없던(null) 지금 프롬프트에 백업의 활성 프리셋을 붙이지 않는다', () => {
+    const plan = planRestore(
+      { prompt: { base: 'mine, 1boy', activePresetId: null }, presets: { presets: [{ id: 7, name: '내 것', base: 'mine' }] } },
+      { prompt: { base: 'theirs', activePresetId: 50 }, presets: { presets: [{ id: 50, name: 'Theirs', base: 'theirs' }] } },
+      { mode: 'merge' }
+    )
+    expect(plan.sections.prompt!.result).toMatchObject({ base: 'mine, 1boy', activePresetId: null })
+    // 덮어쓰기는 백업 것 그대로
+    const over = planRestore({ prompt: { activePresetId: null }, presets: { presets: [] } }, { prompt: { activePresetId: 50 }, presets: { presets: [{ id: 50, name: 'Theirs' }] } }, { mode: 'overwrite' })
+    expect(over.sections.prompt!.result.activePresetId).toBe(50)
+  })
+
+  it('백업의 프로토콜 프리셋도 더한다 (같은 id 는 지금 것)', () => {
+    const preset = (id: string, name: string): Record<string, unknown> => ({ id, name, settings: {} })
+    const plan = planRestore(
+      { projects: { projects: [], protocolPresets: [preset('mine', '내 것')] } },
+      { projects: { projects: [], protocolPresets: [preset('a', '크랙용'), preset('b', '바베용'), { ...preset('mine', '바뀐 이름') }] } },
+      { mode: 'merge' }
+    )
+    expect(list(plan, 'projects', 'protocolPresets').map((p) => p.name)).toEqual(['내 것', '크랙용', '바베용'])
+    useProjects.setState({ protocolPresets: [] })
+    applyRestorePlan(plan)
+    expect(useProjects.getState().protocolPresets.map((p) => p.name)).toEqual(['내 것', '크랙용', '바베용'])
+    // 프로토콜 프리셋이 없는 예전 백업을 덮어써도 지금 것은 그대로라 "사라지는 것"으로 세지 않는다
+    const old = planRestore({ projects: { projects: [], protocolPresets: [preset('mine', '내 것')] } }, { projects: { projects: [] } }, { mode: 'overwrite' })
+    expect(old.sections.projects!.stats.removed).toBe(0)
+  })
+})
+
+describe('일부 덮어쓰기 + 일부 합치기: 끊기는 연결 경고', () => {
+  const current = (): BackupData => ({
+    characters: { folders: [], characters: [{ id: 1, name: 'A', folderId: null }] },
+    // 999 는 복원 전에도 없는 캐릭터 — 복원 때문에 끊기는 것이 아니라 세지 않는다
+    scenes: { folders: [], scenes: [{ ...scene(5, '씬', 0), cast: [1, 999] }] },
+    projects: { projects: [{ id: 'p', name: '프로젝트', characters: [{ id: 'pc', libraryId: 1 }] }] }
+  })
+  const incoming = (): BackupData => ({
+    characters: { folders: [], characters: [{ id: 2, name: 'B', folderId: null }] },
+    scenes: { folders: [], scenes: [] },
+    projects: { projects: [] }
+  })
+
+  it('합친 섹션에 남는 지금 항목이 덮어쓴 섹션에서 사라지는 것을 가리키면 알린다', () => {
+    const merged = planRestore(current(), incoming(), { mode: 'selective', sections: { characters: 'overwrite', scenes: 'merge', projects: 'merge' } })
+    const skipped = planRestore(current(), incoming(), { mode: 'selective', sections: { characters: 'overwrite' } })
+    expect(merged.warnings).toEqual(skipped.warnings)
+    expect(merged.warnings).toHaveLength(2)
+    expect(merged.warnings[0]).toContain('지금 씬 중 1곳이')
+    expect(merged.warnings[1]).toContain('지금 에셋 프로젝트 중 1곳이')
+  })
+
+  it('모두 합치면 경고가 없다 (복원 전부터 없던 대상을 가리키는 연결도 세지 않는다)', () => {
+    expect(planRestore(current(), incoming(), { mode: 'merge' }).warnings).toEqual([])
   })
 })
 
