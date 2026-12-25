@@ -3,6 +3,7 @@ import { ENDPOINTS } from './endpoints'
 import { buildGenerateImagePayload, type BuildOptions } from './payload'
 import { readImageStream, StreamInterruptedError } from './stream'
 import { parseSubscriptionResponse, type NaiSubscriptionResponse } from './subscription'
+import { httpErrorMessage } from './http-errors'
 import type { GenerationRequest, SubscriptionInfo } from './types'
 
 /**
@@ -14,7 +15,9 @@ export class NaiHttpError extends Error {
   constructor(
     message: string,
     readonly status: number,
-    readonly retryAfterMs?: number
+    readonly retryAfterMs?: number,
+    /** 서버가 보낸 문구 (영어) — 풀이를 덧붙여 다시 쓸 때 (httpErrorMessage) */
+    readonly detail = ''
   ) {
     super(message)
     this.name = 'NaiHttpError'
@@ -46,7 +49,7 @@ async function fail(label: string, res: Response): Promise<never> {
   } catch {
     /* 본문이 JSON이 아니면 그대로 */
   }
-  throw new NaiHttpError(`${label} (${res.status}) ${detail}`, res.status, parseRetryAfterMs(res))
+  throw new NaiHttpError(httpErrorMessage(label, res.status, detail), res.status, parseRetryAfterMs(res), detail)
 }
 
 export async function fetchSubscription(token: string): Promise<SubscriptionInfo> {

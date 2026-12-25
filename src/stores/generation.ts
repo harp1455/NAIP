@@ -1,5 +1,6 @@
 import { create } from 'zustand'
 import { encodeVibe, generateImage, generateImageStream, NaiHttpError } from '../nai/client'
+import { httpErrorMessage } from '../nai/http-errors'
 import { StreamInterruptedError } from '../nai/stream'
 import { estimateAnlas, type AnlasEstimate } from '../nai/anlas'
 import {
@@ -153,6 +154,31 @@ export interface QueuedBatch {
 }
 
 const MAX_RETRIES = 3
+/** 생성을 빠르게 다시 보내는 HTTP 상태 (NAIS3 RETRYABLE_STATUS) — 500·502·504는 예전처럼 빠른 재시도만 */
+const RETRYABLE_STATUS = new Set([408, 429, 500, 502, 503, 504])
+/**
+ * 서버가 처리하지 않고 거절한 상태 — 요청을 다 받지 못했다(408), 바쁘다·다른 기기의 생성 잠금(429), 잠시 받지 않는다(503).
+ * 다시 보내도 과금되지 않으므로 빠른 재시도(3·6·12초) 뒤에도 같은 장을 더 오래 기다렸다 다시 보내고(LONG_RETRY_MS),
+ * 바이브 인코딩도 다시 보낸다. 500·502·504는 서버가 이미 처리했는지 알 수 없어 더 늘리지 않는다
+ */
+const REFUSED_STATUS = new Set([408, 429, 503])
+/** 거절이 길어질 때(잠금·장애) 장마다 실패로 넘어가 배치가 "실패"로 채워지지 않게. 서버가 기다릴 시간(Retry-After)을 알려 주면 그것을 따른다 */
+const LONG_RETRY_MS = [60_000, 120_000, 300_000]
+/** 그림 없이 끝난 장이 연달아 이만큼이면 배치를 멈춘다 — 서버·통신이 계속 안 되는데 남은 장을 다 실패로 넘기지 않게 */
+const MAX_FAIL_STREAK = 3
+
+/**
+ * 같은 요청을 다시 보내기 전에 기다릴 시간(ms), 다시 보내면 안 되면 null. refusedOnly: 거절(REFUSED_STATUS)만 다시 보낸다.
+ * 상태 번호가 없는 오류(응답 전에 통신이 끊겼다)는 서버가 이미 받아 그렸을(과금했을) 수 있어 다시 보내지 않는다
+ */
+function retryDelay(e: unknown, attempt: number, refusedOnly = false): number | null {
+  if (!(e instanceof NaiHttpError)) return null
+  const refused = REFUSED_STATUS.has(e.status)
+  if (!refused && (refusedOnly || !RETRYABLE_STATUS.has(e.status))) return null
+  if (attempt < MAX_RETRIES) return Math.min(e.retryAfterMs ?? 3000 * 2 ** attempt, 60_000)
+  const long = refused ? LONG_RETRY_MS[attempt - MAX_RETRIES] : undefined
+  return long === undefined ? null : Math.min(e.retryAfterMs ?? long, long)
+}
 
 /**
  * 받은(과금한) 그림을 히스토리에 넣는다 — 넣지 못하면(저장 공간 등) 버리지 않고 메모리에 들고 있다가 생성 막대의 "다시 저장"으로
@@ -165,6 +191,36 @@ async function addReceived(meta: HistoryMeta, image: Blob, landed: () => void): 
     holdUnsaved(meta, image, landed)
     throw new Error(unsavedMessage(e))
   }
+}
+
+/** 재시도를 기다리는 동안 막대에 띄울 말 */
+function retryNote(e: NaiHttpError, attempt: number, ms: number): string {
+  const when = ms >= 60_000 ? `${Math.round(ms / 60_000)}분 뒤 ` : ''
+  const total = MAX_RETRIES + (REFUSED_STATUS.has(e.status) ? LONG_RETRY_MS.length : 0)
+  return `${e.message} — ${when}재시도 ${attempt + 1}/${total}`
+}
+
+/** 기기가 인터넷에 연결돼 있지 않다 (모르면 연결된 것으로 본다) */
+function offline(): boolean {
+  return typeof navigator !== 'undefined' && navigator.onLine === false
+}
+
+/** Anlas 부족(402)에 덧붙일 말 — 남은 Anlas(마지막으로 읽은 값)와 이 배치 1장 값 (무료 조건을 벗어났다고 보고 유료 값으로) */
+function anlasNote(request: GenerationRequest, model: string, refs: { charRefs: number; vibes: number; strength: number }): string {
+  const sub = useSettings.getState().subscription
+  const cost = estimateAnlas({
+    model,
+    width: request.width,
+    height: request.height,
+    steps: request.steps,
+    strength: refs.strength,
+    charRefCount: refs.charRefs,
+    isOpus: false,
+    batchCount: 1,
+    vibeCount: refs.vibes
+  }).total
+  const left = sub ? `남은 Anlas ${(sub.anlasFixed + sub.anlasPurchased).toLocaleString('ko-KR')} · ` : ''
+  return `${left}1장당 약 ${cost.toLocaleString('ko-KR')}`
 }
 
 /** 중간 미리보기를 그리는 최소 간격 — 매 단계 디코딩하면 발열·배터리 소모가 크다 */
@@ -700,6 +756,14 @@ export const useGeneration = create<GenerationState>()((set, get) => {
     await wait(Math.round(left), signal)
   }
 
+  /** 기기가 오프라인이면 연결될 때까지 보내지 않고 기다린다 — 보내기 전이라 과금 걱정 없이 미룬다 (끊긴 채 보내면 실패한 장이 된다) */
+  const untilOnline = async (signal: AbortSignal): Promise<void> => {
+    if (!offline()) return
+    set({ phase: 'waiting', error: '인터넷 연결을 기다리는 중 — 연결되면 이어서 보냅니다' })
+    while (offline()) await wait(3000, signal)
+    set({ error: null })
+  }
+
   /** 보내기 전 확인 중 표시 (preparingFresh와 같이 바꾼다) */
   const setPreparing = (on: boolean): void => {
     preparingFresh = on
@@ -918,13 +982,26 @@ export const useGeneration = create<GenerationState>()((set, get) => {
         const key = vibeKey(base.model, snapshotVibe.infoExtracted)
         let encoded = v.encodings[key]
         if (!encoded) {
-          if (!v.image) throw new Error(`"${v.name}" 바이브에 ${base.model} 인코딩이 없습니다`)
-          await pace(signal)
-          try {
-            encoded = await encodeVibe(token, v.image, snapshotVibe.infoExtracted, base.model, signal)
-          } finally {
-            lastResponseAt = performance.now()
+          const image = v.image
+          if (!image) throw new Error(`"${v.name}" 바이브에 ${base.model} 인코딩이 없습니다`)
+          // 서버가 처리하지 않고 거절했으면(408·429·503) 생성처럼 기다렸다 다시 보낸다 — 거절한 요청은 과금되지 않았다.
+          // 처리했는지 모르는 오류(통신 끊김·500·502·504)와 그 밖의 4xx는 예전처럼 배치를 멈춘다
+          let attempt = 0
+          while (!encoded) {
+            await pace(signal)
+            try {
+              encoded = await encodeVibe(token, image, snapshotVibe.infoExtracted, base.model, signal)
+              lastResponseAt = performance.now()
+            } catch (e) {
+              lastResponseAt = performance.now()
+              const delay = isAbort(e) ? null : retryDelay(e, attempt, true)
+              if (delay === null) throw e
+              set({ phase: 'retrying', error: retryNote(e as NaiHttpError, attempt, delay) })
+              await wait(delay, signal)
+              attempt++
+            }
           }
+          if (attempt) set({ phase: 'preparing', error: null })
           const done = encoded
           keepGoing(() => useRefs.getState().setVibeEncoding(v.id, key, done))
         }
@@ -968,6 +1045,8 @@ export const useGeneration = create<GenerationState>()((set, get) => {
 
       // ── 1장씩 count번 요청 (요청당 n_samples: 1)
       loopStarted = performance.now()
+      /** 그림 없이 끝난 장이 연달아 몇 장인지 (MAX_FAIL_STREAK) */
+      let failStreak = 0
       for (let i = 0; i < count; i++) {
         const item = plan[i]
         // 진행 기록의 열쇠 (이어서 돌리는 배치는 원래 위치)
@@ -1011,6 +1090,7 @@ export const useGeneration = create<GenerationState>()((set, get) => {
         let result: Awaited<ReturnType<typeof generateImage>> | null = null
         let resultSeq = 0
         for (let attempt = 0; ; attempt++) {
+          await untilOnline(signal)
           set({ phase: attempt === 0 ? 'generating' : 'retrying' })
           try {
             // 보내기 전에 "보냄"을 먼저 남긴다 — 응답 전에 앱이 죽으면 이 장은 다시 보내지 않고 확인을 받는다
@@ -1048,45 +1128,57 @@ export const useGeneration = create<GenerationState>()((set, get) => {
             lastResponseAt = performance.now()
             // "보냄"을 남기지 못했으면 보내지 않았다 — 기록 없이 보내지 않고 배치를 멈춘다 (이 장은 보내지 못한 장으로 남는다)
             if (isAbort(e) || e instanceof QueueRecordError) throw e
-            if (e instanceof StreamInterruptedError) {
-              // 생성이 시작된 뒤 끊겼다 — 서버가 이미 그렸을(과금했을) 수 있어 같은 장을 다시 요청하지 않는다
+            if (e instanceof StreamInterruptedError || !(e instanceof NaiHttpError)) {
+              // 생성이 시작된 뒤 끊겼거나(스트림) 응답을 받기 전에 통신이 끊겼다 — 서버가 이미 그렸을(과금했을) 수 있어
+              // 같은 장을 다시 요청하지 않는다 (zip 방식은 서버가 다 그린 뒤에야 응답 헤더를 보낸다)
               queueStore.failed(batch.id, key, reqId)
               failedAt.set(i, { seed, draw: retryDraw, interrupted: true })
+              // fetch는 통신 오류를 TypeError로 던진다 — 그 밖의 알 수 없는 오류도 보냈는지 모르니 다시 보내지 않는다
+              const what =
+                e instanceof StreamInterruptedError
+                  ? e.message
+                  : `${e instanceof TypeError ? '통신이 끊겼습니다' : '생성 실패'} (${e instanceof Error ? e.message : String(e)})`
               set((s) => ({
                 failed: s.failed + 1,
-                error: `${e.message} — 이미 과금됐을 수 있어 이 장은 다시 요청하지 않았습니다`
+                error: `${what} — 이미 과금됐을 수 있어 이 장은 다시 요청하지 않았습니다`
               }))
               clearPreview(previewSeq)
               projectItemFailed(item) // ── Phase 5
               break
             }
-            const status = e instanceof NaiHttpError ? e.status : 0
-            // 429·5xx·네트워크 오류는 전이성 → 백오프 후 재시도. 그 외 4xx는 영구 오류
-            const transient = status === 0 || status === 429 || status >= 500
-            if (transient && attempt < MAX_RETRIES) {
-              const backoff =
-                (e instanceof NaiHttpError ? e.retryAfterMs : undefined) ?? 3000 * 2 ** attempt
+            const status = e.status
+            // 408·429·5xx는 기다렸다 같은 장을 다시 보낸다 (retryDelay — 거절이 이어지면 더 오래). 그 밖의 4xx는 영구 오류
+            const delay = retryDelay(e, attempt)
+            if (delay !== null) {
               // 서버가 알려 준 대기(Retry-After)가 짧아도(0, 지난 시각) 설정한 요청 간격보다 빨리 다시 보내지 않는다
               const { delayMin, delayMax } = useSettings.getState()
               const gap = Math.round((delayMin + Math.random() * (delayMax - delayMin)) * 1000)
-              set({
-                phase: 'retrying',
-                error: `${(e as Error).message} — 재시도 ${attempt + 1}/${MAX_RETRIES}`
-              })
-              await wait(Math.max(Math.min(backoff, 60000), gap), signal)
+              set({ phase: 'retrying', error: retryNote(e, attempt, delay) })
+              await wait(Math.max(delay, gap), signal)
               continue
             }
-            set((s) => ({ failed: s.failed + 1, error: (e as Error).message }))
+            const short =
+              status === 402
+                ? anlasNote(request, model, { charRefs: characterReferences.length, vibes: vibes.length, strength: i2iBase ? source.strength : 1 })
+                : null
+            set((s) => ({ failed: s.failed + 1, error: short ? httpErrorMessage('생성 실패', status, e.detail, short) : e.message }))
             queueStore.failed(batch.id, key, reqId)
             failedAt.set(i, { seed, draw: retryDraw, status })
             projectItemFailed(item) // ── Phase 5
             // 영구 오류(토큰·Anlas 부족·잘못된 요청)는 남은 장과 대기열도 같은 이유로 실패하므로 모두 멈춘다
-            if (!transient) {
+            if (status < 500 && !RETRYABLE_STATUS.has(status)) {
               outcome = 'fatal'
               return outcome
             }
             break
           }
+        }
+        // 그림 없이 끝난 장이 연달아 이어지면(서버·통신이 계속 안 된다) 남은 장·대기열을 다 실패로 넘기지 않고 멈춘다
+        if (result) failStreak = 0
+        else if (++failStreak >= MAX_FAIL_STREAK && (i < count - 1 || pendingBatches.length > 0)) {
+          set((s) => ({ error: `${MAX_FAIL_STREAK}장 연달아 실패해 멈췄습니다 — ${s.error ?? '생성 실패'}` }))
+          outcome = 'fatal'
+          return outcome
         }
 
         // 결과 저장은 다음 장을 기다리는 간격과 겹쳐서 한다 — 저장이 끝난 뒤에야 간격을 세면 그만큼 느려진다
@@ -1294,13 +1386,13 @@ export const useGeneration = create<GenerationState>()((set, get) => {
       if (last === 'fatal') useRetry.getState().note({ batch: rest, items: failedItemsOf(rest.plan, new Set(), new Map(), true) })
     }
     syncQueue()
-    const error = get().error
     set({ running: false, phase: 'idle', currentLabel: '' })
     setKeepAwake(false)
     const stopped = last === 'stopped'
+    // 멈췄는지는 결과로만 정한다 — 마지막 장만 실패했거나 늦게 온 갤러리 저장 오류가 막대에 남아 있어도 끝까지 돌았다
     const summary =
-      last === 'fatal' || error
-        ? `오류로 중단 — ${totalDone}장 완료`
+      last === 'fatal'
+        ? `오류로 중단 — ${totalDone}장 완료${totalFailed ? ` · 실패 ${totalFailed}장` : ''}`
         : `${totalDone}장 생성 완료${batches > 1 ? ` (배치 ${batches}개)` : ''}${totalFailed ? ` · 실패 ${totalFailed}장` : ''}`
     job.stop(stopped ? undefined : summary, settings.vibrate && !stopped && totalDone + totalFailed > 1)
     refreshBalance()
