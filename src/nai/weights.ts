@@ -4,7 +4,7 @@
  * - [...]  : 중첩당 ÷1.05
  * - N::...:: : 수치 가중치 (음수 가능). 내부의 괄호는 곱으로 누적
  */
-import { disabledSpans } from './disabled'
+import { offRanges } from './disabled'
 
 export interface WeightSegment {
   start: number
@@ -90,7 +90,7 @@ function weightMark(weight: number): { kind: MarkKind | null; alpha: number } {
   return { kind: weight > 1 ? 'up' : 'down', alpha: Math.min(0.12 + steps * 0.045, 0.5) }
 }
 
-/** 가중치 + 조각(<...>) + 주석(# 줄) + 꺼 둔 구간(/* … *\/)을 합친 하이라이트 구간. 주석 > 꺼 둠 > 조각 > 가중치 순으로 우선 */
+/** 가중치 + 조각(<...>) + 주석(# 줄) + 꺼 둔 곳(/* … *\/ 과 함께 빠지는 쉼표)을 합친 하이라이트 구간. 주석 > 꺼 둠 > 조각 > 가중치 순으로 우선 */
 export function highlightRanges(text: string): HighlightRange[] {
   const fragments = [...text.matchAll(/<[^<>\n]+>/g)].map((m) => ({
     start: m.index,
@@ -105,7 +105,7 @@ export function highlightRanges(text: string): HighlightRange[] {
   const within = (list: { start: number; end: number }[], pos: number): boolean =>
     list.some((x) => x.start <= pos && pos < x.end)
 
-  const off = disabledSpans(text)
+  const off = offRanges(text)
   const weights = parseWeights(text)
   const bounds = new Set<number>([0, text.length])
   for (const s of [...weights, ...fragments, ...comments, ...off]) {
