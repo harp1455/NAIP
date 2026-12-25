@@ -1085,6 +1085,9 @@ export default function BackupSheet(props: { onClose: () => void; initialMode?: 
               ))}
             </ul>
             {r.skippedOriginals > 0 && <p className="pt-1.5 text-xs text-danger">원본 파일이 없어 기록만 담은 그림 {r.skippedOriginals}장</p>}
+            {r.removedDuringBackup > 0 && (
+              <p className="pt-1.5 text-xs text-dim">백업하는 동안 지워진 그림 {r.removedDuringBackup}장(보관 한도 정리 등)은 담지 않았습니다.</p>
+            )}
             {step.unavailable.length > 0 && <p className="pt-1.5 text-xs text-danger">{unavailableText(step.unavailable)} — 이 백업에는 넣지 않았습니다.</p>}
             <p className="pt-1.5 text-xs text-dim">토큰은 들어가지 않았습니다. 생성 대기열은 담지 않습니다.</p>
           </Group>

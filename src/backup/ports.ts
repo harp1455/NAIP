@@ -84,6 +84,9 @@ export function historyExportPort(s: HistoryStore): HistoryExportPort {
       if (!path) return null
       const blob = await s.files.read(path).catch(() => null)
       return blob ? blobBytes(blob) : null
+    },
+    async exists(id) {
+      return (await s.driver.query<{ id: number }>('SELECT id FROM images WHERE id = ?', [id])).length > 0
     }
   }
 }

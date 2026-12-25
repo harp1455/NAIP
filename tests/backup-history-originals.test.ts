@@ -127,3 +127,37 @@ describe('history merge fills originals the current records are missing', () => 
     expect(dst.files.files.has(`images/${H + 1}.png`)).toBe(false)
   })
 })
+
+describe('backup while the history limit cleanup removes pictures', () => {
+  it('leaves out a picture removed after its page was read instead of keeping it as a record without original', async () => {
+    const src = await seeded(5)
+    const port = historyExportPort(src)
+    const original = port.original.bind(port)
+    let first = true
+    // 첫 원본을 읽는 순간 같은 페이지의 3번을 정리가 지운다
+    port.original = async (record) => {
+      if (first) {
+        first = false
+        await src.repo.remove([H + 3])
+      }
+      return original(record)
+    }
+    const sink = memorySink()
+    const r = await writeNaipBackup({}, sink, { mode: 'full', appVersion: '0.18.0', history: port, historyPageSize: 500 })
+    expect(r).toMatchObject({ skippedOriginals: 0, removedDuringBackup: 1 })
+    expect(r.manifest.counts).toMatchObject({ history: 4, historyOriginals: 4 })
+    const reader = await openNaipBackup(bytesSource(sink.bytes()))
+    const ids: number[] = []
+    for await (const page of reader.historyPages()) ids.push(...page.map((l) => l.record.id))
+    expect(ids).toEqual([H + 1, H + 2, H + 4, H + 5])
+  })
+
+  it('still keeps the record of a picture whose original file alone is missing', async () => {
+    const src = await seeded(2)
+    await src.files.remove([`images/${H + 2}.png`])
+    const sink = memorySink()
+    const r = await writeNaipBackup({}, sink, { mode: 'full', appVersion: '0.18.0', history: historyExportPort(src) })
+    expect(r).toMatchObject({ skippedOriginals: 1, removedDuringBackup: 0 })
+    expect(r.manifest.counts.history).toBe(2)
+  })
+})

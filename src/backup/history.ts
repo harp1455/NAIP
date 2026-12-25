@@ -17,6 +17,11 @@ export interface HistoryExportPort {
   pages(pageSize: number): AsyncIterable<HistoryRecord[]>
   /** 원본 바이트. 파일이 사라졌으면 null (백업은 기록만 남기고 건너뛴 것으로 센다) */
   original(record: HistoryRecord): Promise<Uint8Array | null>
+  /**
+   * 기록이 아직 있는지 — 원본이 null 일 때 본다. 페이지를 읽은 뒤 지워진 그림(보관 한도 정리 등)은 기록도 담지 않는다
+   * (담으면 복원한 기기에 열리지 않는 그림으로 되살아난다). 없는 포트는 모두 있는 것으로 본다
+   */
+  exists?(id: number): Promise<boolean>
 }
 
 export interface HistoryImportPort {
