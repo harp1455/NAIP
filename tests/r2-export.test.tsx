@@ -44,7 +44,7 @@ import { sourceSig, type RemoteStatus, type UploadEntry } from '../src/project/r
 import { addPicks, assignPickCodes, patchPick, renumberPickCodes } from '../src/project/sort'
 import { useProjects } from '../src/project/store'
 import type { Project } from '../src/project/types'
-import { compareWithRemote, entriesToSend, statusCounts } from '../src/remote/compare'
+import { compareFolders, compareWithRemote, entriesToSend, statusCounts } from '../src/remote/compare'
 import { DEFAULT_PROTOCOL } from '../src/project/protocol'
 import type { RemoteRecord } from '../src/storage/remote-repo'
 import { BLANK_PROFILE, useR2, type R2Profile } from '../src/remote/profiles'
@@ -275,22 +275,41 @@ describe('deleting while an upload or export is running', () => {
 const entry = (key: string): UploadEntry => ({ key, imageId: 1, sourceMime: 'image/png', mime: 'image/webp', convert: null, strip: false, label: key, projectId: 'p', ref: 'pick:1' })
 
 describe('compare with remote', () => {
-  it('lists the common folder once and falls back to records when the listing is cut off', async () => {
+  it('lists each planned folder, not the shared one, and falls back to records only for a folder that is cut off', async () => {
     const listed: string[] = []
+    const remote = ['cast/GM/01.webp', 'cast/JH/01.webp', 'cast/JH/02.webp', 'cast/other-bot/01.webp', 'cast/other-bot/02.webp']
     const deps = {
       records: async () => new Map(),
-      list: async (prefix: string) => {
+      // 진짜 listAll처럼 limit개까지만 준다
+      list: async (prefix: string, limit: number) => {
         listed.push(prefix)
-        return [{ key: 'cast/GM/01.webp', size: 1, etag: 'x', lastModified: 0 }]
+        return remote
+          .filter((k) => k.startsWith(prefix))
+          .slice(0, limit)
+          .map((key) => ({ key, size: 1, etag: 'x', lastModified: 0 }))
       }
     }
-    const r = await compareWithRemote([entry('cast/GM/01.webp'), entry('cast/GM/02.webp')], deps)
-    expect(listed).toEqual(['cast/GM/'])
-    expect([...r.status.values()]).toEqual(['conflict', 'new'])
-    const cut = await compareWithRemote([entry('cast/GM/01.webp')], deps, 1)
+    const r = await compareWithRemote([entry('cast/GM/01.webp'), entry('cast/GM/02.webp'), entry('cast/JH/03.webp')], deps)
+    // 다른 봇 폴더(cast/other-bot/)까지 읽는 공용 폴더 cast/를 나열하지 않는다
+    expect(listed.sort()).toEqual(['cast/GM/', 'cast/JH/'])
+    expect([...r.status.values()]).toEqual(['conflict', 'new', 'new'])
+    expect(r.listed).toBe(true)
+    // 딱 한도만큼 있는 폴더는 다 읽은 것
+    expect((await compareWithRemote([entry('cast/JH/03.webp')], deps, 2)).listed).toBe(true)
+    // 한 폴더만 한도를 넘으면 그 폴더만 기록으로 본다
+    const cut = await compareWithRemote([entry('cast/GM/01.webp'), entry('cast/JH/01.webp')], deps, 1)
     expect(cut.listed).toBe(false)
-    expect(cut.error).toMatch(/넘어/)
-    expect(cut.status.get('cast/GM/01.webp')).toBe('new')
+    expect(cut.error).toMatch(/cast\/JH\/에 파일이 1개를 넘어/)
+    expect(cut.status.get('cast/GM/01.webp')).toBe('conflict')
+    expect(cut.status.get('cast/JH/01.webp')).toBe('new')
+  })
+
+  it('groups many folders into their parents so a comparison stays a few requests', () => {
+    expect(compareFolders(['cast/GM/01.webp', 'cast/GM/02.webp', 'cast/JH/01.webp'])).toEqual(['cast/GM/', 'cast/JH/'])
+    expect(compareFolders(['a.webp', 'cast/GM/01.webp'])).toEqual([''])
+    const many = Array.from({ length: 10 }, (_, i) => `cast/c${i}/01.webp`)
+    expect(compareFolders(many)).toEqual(['cast/'])
+    expect(compareFolders(['cast/GM/a/1.webp', 'cast/GM/b/1.webp', 'cast/JH/1.webp'], 2)).toEqual(['cast/GM/', 'cast/JH/'])
   })
 
   it('finds files this project uploaded earlier that are no longer planned, and only those', async () => {
@@ -318,6 +337,29 @@ describe('compare with remote', () => {
       'p'
     )
     expect(r.orphans.map((o) => o.key)).toEqual(['cast/GM/02.webp'])
+  })
+
+  it('also lists the folder of an old file this project left elsewhere', async () => {
+    const listed: string[] = []
+    const r = await compareWithRemote(
+      [entry('cast/GM/01.webp')],
+      {
+        records: async () => new Map(),
+        list: async (prefix) => {
+          listed.push(prefix)
+          return [{ key: 'cast/GM/01.webp', size: 1, etag: 'a', lastModified: 0 }, { key: 'cast/OLD/01.webp', size: 1, etag: 'o', lastModified: 0 }].filter((o) =>
+            o.key.startsWith(prefix)
+          )
+        },
+        prefixRecords: async () => [
+          { profileId: 'r1', key: 'cast/OLD/01.webp', etag: 'o', sha256: '', bytes: 1, mime: 'image/webp', imageId: 1, sourceSig: '', projectId: 'p', ref: '', uploadedAt: 1, checkStatus: null, checkedAt: null }
+        ]
+      },
+      undefined,
+      'p'
+    )
+    expect(listed.sort()).toEqual(['cast/GM/', 'cast/OLD/'])
+    expect(r.orphans.map((o) => o.key)).toEqual(['cast/OLD/01.webp'])
   })
 
   it('reports a listing error but still classifies from records', async () => {

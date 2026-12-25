@@ -36,6 +36,13 @@ describe('s3 client', () => {
     expect(sent[0].headers.host).toBeUndefined()
   })
 
+  it('lists pages up to the limit and asks only for what is left on the last page', async () => {
+    const { s3, sent } = fake(() => ({ status: 200, headers: {}, body: LIST }))
+    const all = await s3.listAll('cast/', 3)
+    expect(all).toHaveLength(3)
+    expect(sent.map((r) => new URL(r.url).searchParams.get('max-keys'))).toEqual(['3', '1'])
+  })
+
   it('puts with signed content type, cache control, metadata and no-overwrite', async () => {
     const { s3, sent } = fake(() => ({ status: 200, headers: { etag: '"e1"' }, body: '' }))
     const r = await s3.put('cast/도윤/01.webp', new Uint8Array([1, 2, 3]), {

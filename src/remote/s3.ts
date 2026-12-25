@@ -141,16 +141,16 @@ export function createS3(cfg: S3Config, transport: Transport, now: () => Date = 
       return { objects: objects.filter((o) => o.key), prefixes, next: truncated ? xmlText(rest, 'NextContinuationToken') : null }
     },
 
-    /** 모든 쪽을 이어 받는다 (최대 limit개) */
+    /** 모든 쪽을 이어 받는다 (최대 limit개 — 마지막 쪽은 남은 수만큼만 청한다) */
     async listAll(prefix: string, limit = 20000): Promise<RemoteObject[]> {
       const all: RemoteObject[] = []
       let token: string | null = null
       do {
-        const page: ListResult = await this.listObjects({ prefix, token, maxKeys: 1000 })
+        const page: ListResult = await this.listObjects({ prefix, token, maxKeys: Math.max(1, Math.min(1000, limit - all.length)) })
         all.push(...page.objects)
         token = page.next
       } while (token && all.length < limit)
-      return all
+      return all.length > limit ? all.slice(0, limit) : all
     },
 
     /** 버킷 목록 — 버킷 하나에만 권한을 준 키는 AccessDenied (그때는 이름을 직접 적는다) */
