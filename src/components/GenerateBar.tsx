@@ -1,12 +1,13 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { cx } from '../lib/util'
-import { Lock, ListPlus, LoaderCircle, RotateCcw, SlidersHorizontal, Square, X } from 'lucide-react'
+import { Lock, ListPlus, LoaderCircle, RotateCcw, Square, X } from 'lucide-react'
 import { useGeneration, type QueueBatch } from '../stores/generation'
 import { usePrompt } from '../stores/prompt'
 import { retryFailed, retryLabel, safeRetryCount, useRetry } from '../stores/retry'
 import { useSettings } from '../stores/settings'
 import { toast } from '../stores/toast'
 import { uid } from '../lib/util'
+import { ParamsButton } from './ParamsSheet'
 import { Button, Empty, IconButton, Sheet, Stepper } from './ui'
 
 const PHASE_LABEL = {
@@ -198,9 +199,7 @@ export function GenerateBar(props: {
       )}
       <SeedChip />
       <div className="flex items-center gap-2">
-        <IconButton label="생성 설정" onClick={props.openParams} className="h-11 w-11">
-          <SlidersHorizontal size={18} />
-        </IconButton>
+        <ParamsButton onClick={props.openParams} />
         {!scene && (
           <Stepper label="장수" value={count} min={1} max={999} onChange={(v) => setPrompt({ count: v })} />
         )}
