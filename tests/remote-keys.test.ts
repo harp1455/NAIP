@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { baseName, encodeKeyPath, joinKey, normalizeKey, parentPrefix, publicUrl, validateKey } from '../src/remote/keys'
+import { baseName, dotSegmentKey, encodeKeyPath, joinKey, normalizeKey, parentPrefix, publicUrl, validateKey } from '../src/remote/keys'
 
 describe('object keys', () => {
   it('builds public URLs with percent-encoded segments', () => {
@@ -29,6 +29,14 @@ describe('object keys', () => {
     expect(validateKey('./a')).not.toBeNull()
     expect(validateKey('x'.repeat(1025))).toMatch(/1024/)
     expect(validateKey('cast/GM/01.webp')).toBeNull()
+  })
+
+  it('spots keys whose . or .. segments an URL would resolve away', () => {
+    expect(dotSegmentKey('old/../GM/01.webp')).toBe(true)
+    expect(dotSegmentKey('./a.webp')).toBe(true)
+    expect(dotSegmentKey('old/..')).toBe(true)
+    expect(dotSegmentKey('cast/.naip-check/a.png')).toBe(false)
+    expect(dotSegmentKey('a/...b/c..png')).toBe(false)
   })
 
   it('joins prefixes and names', () => {

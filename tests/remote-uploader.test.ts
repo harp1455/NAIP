@@ -23,7 +23,7 @@ import { PrepareError } from '../src/remote/prepare'
 import { BLANK_PROFILE, type R2Profile } from '../src/remote/profiles'
 import { S3Error, type RemoteHead } from '../src/remote/s3'
 import { NetworkError } from '../src/remote/transport'
-import { jobCounts, RETRY_DELAYS, runJob, setUploadEnvForTests, useUploads, type RunDeps, type RunItem, type RunJob } from '../src/remote/uploader'
+import { BIG_BODY_BYTES, jobCounts, RETRY_DELAYS, runJob, setUploadEnvForTests, useUploads, warnSkip, type RunDeps, type RunItem, type RunJob } from '../src/remote/uploader'
 import { createRemoteRepo, type RemoteRepo } from '../src/storage/remote-repo'
 import { migrate } from '../src/storage/schema'
 import { createSqlJsDriver } from '../src/storage/sqljs'
@@ -110,6 +110,30 @@ describe('runJob', () => {
     expect(f.puts.every((p) => p.ifNoneMatch)).toBe(true)
   })
 
+  it('sends big bodies one at a time and small ones side by side', async () => {
+    const inFlight = async (size: number): Promise<number> => {
+      let now = 0
+      let most = 0
+      const s3: RunDeps['s3'] = {
+        head: async () => null,
+        put: async () => {
+          most = Math.max(most, ++now)
+          await new Promise((r) => setTimeout(r, 5))
+          now--
+          return { etag: 'e' }
+        }
+      }
+      const { deps, items } = await setup(3, s3, {
+        prepare: async (e) => ({ bytes: new Uint8Array(size), mime: 'image/webp', sha256: `sha${e.imageId}`, warnings: [] })
+      })
+      expect((await run(deps, items, { concurrency: 3 })).stopped).toBe('done')
+      return most
+    }
+    // 변환하지 않은 큰 원본은 한 장씩 (본문 전체가 base64 글자로 네이티브에 넘어가 메모리를 크게 쓴다)
+    expect(await inFlight(BIG_BODY_BYTES + 1)).toBe(1)
+    expect(await inFlight(1024)).toBe(3)
+  })
+
   it('gives up after three retries', async () => {
     const f = fakeS3(() => new S3Error(503, 'ServiceUnavailable'))
     const { repo, deps, items, sleeps } = await setup(1, f.s3)
@@ -157,6 +181,19 @@ describe('runJob', () => {
     expect((await again.repo.jobItems(1))[0].state).toBe('done')
   })
 
+  it('under skip, leaves a file another project uploaded to the same address alone', async () => {
+    const f = fakeS3()
+    f.objects.set('cast/GM/01.webp', { etag: 'a-etag', sha: 'a' })
+    const { repo, deps, items } = await setup(1, f.s3)
+    await repo.putObject({ profileId: 'r', key: 'cast/GM/01.webp', imageId: 9, projectId: 'botA', ref: 'pick:9', sourceSig: 'old', sha256: 'a', bytes: 3, mime: 'image/webp', etag: 'a-etag', uploadedAt: 1, checkStatus: null, checkedAt: null })
+    const notes: (string | undefined)[] = []
+    await runJob(deps, JOB, items, { control: () => 'run', onItem: (u) => void (u.state === 'skipped' && notes.push(u.note)) })
+    expect(f.puts).toEqual([])
+    expect((await repo.jobItems(1))[0].state).toBe('skipped')
+    expect(notes).toEqual(['다른 프로젝트가 올린 파일이 있어 건너뜀'])
+    expect((await repo.getObjects('r', ['cast/GM/01.webp'])).get('cast/GM/01.webp')?.projectId).toBe('botA')
+  })
+
   it('handles a file created between HEAD and PUT', async () => {
     const f = fakeS3((key, n) => {
       if (n === 1) f.objects.set(key, { etag: 'race', sha: 'z' })
@@ -195,6 +232,20 @@ describe('runJob', () => {
     expect(rows.map((x) => x.state)).toEqual(['failed', 'failed', 'done'])
     expect(rows[0].error).toMatch(/원본/)
     expect(rows[1].error).toMatch(/image\/webp로 만들지 못했습니다/)
+  })
+
+  it('skips a picture the project no longer sends to that address, right before uploading it', async () => {
+    const f = fakeS3()
+    const { repo, deps, items } = await setup(2, f.s3, { stale: (e) => (e.imageId === 2 ? '그사이 이 주소에 갈 그림이 바뀌어 건너뜀' : null) })
+    const notes: (string | undefined)[] = []
+    await runJob(deps, JOB, items, { control: () => 'run', onItem: (u) => void (u.state === 'skipped' && notes.push(u.note)) })
+    expect(f.puts.map((p) => p.key)).toEqual(['cast/GM/01.webp'])
+    expect(f.heads()).toBe(1)
+    expect((await repo.jobItems(1)).map((x) => [x.state, x.error])).toEqual([
+      ['done', null],
+      ['skipped', '그사이 이 주소에 갈 그림이 바뀌어 건너뜀']
+    ])
+    expect(notes).toEqual(['그사이 이 주소에 갈 그림이 바뀌어 건너뜀'])
   })
 
   it('checks the public address after upload when asked', async () => {
@@ -284,6 +335,64 @@ describe('useUploads', () => {
     await expect(useUploads.getState().start(profile, 'x', null, [entry(1)], 'skip')).rejects.toThrow(/키가 저장돼 있지 않습니다/)
     expect(await repo.openJobs()).toEqual([])
     expect(useUploads.getState().job).toBeNull()
+  })
+
+  it('starts only one job when tapped twice quickly', async () => {
+    const slow: RemoteRepo = { ...repo, createJob: async (...a) => (await new Promise((r) => setTimeout(r, 40)), repo.createJob(...a)) }
+    setUploadEnvForTests({
+      repo: async () => slow,
+      profile: (id) => (id === 'r' ? profile : null),
+      deps: async (_p, r) => ({ s3: f.s3, repo: r, prepare: async (e) => prepared(e), check: null, sleep: async () => {}, now: () => 1 })
+    })
+    const first = useUploads.getState().start(profile, '헬스장', 'proj', [entry(1), entry(2)], 'skip')
+    expect(useUploads.getState().starting).toBe(true)
+    await new Promise((r) => setTimeout(r, 5))
+    await expect(useUploads.getState().start(profile, '헬스장', 'proj', [entry(1), entry(2)], 'skip')).rejects.toThrow(/시작하는 중/)
+    await first
+    await settle()
+    expect(useUploads.getState().starting).toBe(false)
+    expect(f.heads()).toBe(2)
+    expect(f.puts.length).toBe(2)
+    expect(useUploads.getState().job?.id).toBe(await first)
+    expect(jobCounts(useUploads.getState().job!)).toMatchObject({ total: 2, done: 2 })
+  })
+
+  it('keeps why a picture was skipped, also after a restart', async () => {
+    f = fakeS3((key) => (key.endsWith('03.webp') ? new S3Error(400, 'InvalidRequest') : undefined))
+    f.objects.set('cast/GM/01.webp', { etag: 'theirs', sha: 'x' })
+    f.objects.set('cast/GM/02.webp', { etag: 'same', sha: 'sha2' })
+    await useUploads.getState().start(profile, '헬스장', 'proj', [entry(1), entry(2), entry(3)], 'skip')
+    await settle()
+    expect(useUploads.getState().job!.items.map((x) => [x.state, x.note])).toEqual([
+      ['skipped', '원격에 다른 파일이 있어 건너뜀'],
+      ['skipped', '이미 같은 파일이 있음'],
+      ['failed', undefined]
+    ])
+    expect(useUploads.getState().job!.items.filter(warnSkip).map((x) => x.key)).toEqual(['cast/GM/01.webp'])
+    // 앱을 다시 켜도 이유가 남는다
+    useUploads.setState({ job: null })
+    await useUploads.getState().resumeOpen()
+    expect(useUploads.getState().job!.items.map((x) => [x.state, x.note ?? null, x.error])).toEqual([
+      ['skipped', '원격에 다른 파일이 있어 건너뜀', null],
+      ['skipped', '이미 같은 파일이 있음', null],
+      ['failed', null, 'InvalidRequest (400)']
+    ])
+  })
+
+  it('lets a new upload replace a finished job or one with only failures left, but not one with pictures left', async () => {
+    f = fakeS3((key) => (key.endsWith('02.webp') ? new S3Error(400, 'InvalidRequest') : undefined))
+    const firstId = await useUploads.getState().start(profile, '봇A', 'a', [entry(1), entry(2)], 'skip')
+    await settle()
+    expect(useUploads.getState().job?.finished).toBe(false)
+    const second = await useUploads.getState().start(profile, '봇B', 'b', [entry(3)], 'skip')
+    await settle()
+    expect(useUploads.getState().job?.id).toBe(second)
+    expect((await repo.job(firstId))?.state).toBe('cancelled')
+    // 남은 장이 있으면 막는다
+    await repo.createJob({ id: 1, profileId: 'r', label: 'x', projectId: 'a', policy: 'skip', created: 1 }, [entry(4)].map((e) => ({ key: e.key, entry: JSON.stringify(e) })))
+    useUploads.setState({ job: null })
+    await useUploads.getState().resumeOpen()
+    await expect(useUploads.getState().start(profile, '봇B', 'b', [entry(3)], 'skip')).rejects.toThrow(/끝나지 않은 올리기/)
   })
 
   it('cancels the rest when paused', async () => {

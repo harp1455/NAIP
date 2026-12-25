@@ -3,6 +3,8 @@
  * 내보내기 "저장할 곳 R2" — 정리 방식 프로젝트의 주소 미리보기(코드·폴더 이름), 원격과 비교, 올리기 줄 문구.
  */
 import 'fake-indexeddb/auto'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 vi.hoisted(() => {
@@ -32,22 +34,23 @@ vi.mock('zustand', async () => {
 })
 
 import { renderToString } from 'react-dom/server'
-import { exportTargets } from '../src/components/project/ExportView'
-import { planForProject, projectPrefix, projectProfile, R2ExportPane } from '../src/components/remote/R2Target'
+import { exportTargets, useExportRun } from '../src/components/project/ExportView'
+import { busyWork, confirmStopWork } from '../src/components/remote/stopWork'
+import { firstUnsafeUpload, overwriteQuestion, planForProject, projectPrefix, projectProfile, R2ExportPane } from '../src/components/remote/R2Target'
 import { ProtocolSheet } from '../src/components/remote/ProtocolSheet'
-import { describeJob } from '../src/components/remote/UploadBar'
+import { describeJob, UploadBar } from '../src/components/remote/UploadBar'
 import { addImage, emptyItem, setMarks } from '../src/project/curation'
 import { expandMatrix } from '../src/project/matrix'
 import { createProject } from '../src/project/model'
-import type { RemoteStatus, UploadEntry } from '../src/project/remote-plan'
-import { addPicks, assignPickCodes, patchPick } from '../src/project/sort'
+import { sourceSig, type RemoteStatus, type UploadEntry } from '../src/project/remote-plan'
+import { addPicks, assignPickCodes, patchPick, renumberPickCodes } from '../src/project/sort'
 import { useProjects } from '../src/project/store'
 import type { Project } from '../src/project/types'
-import { compareWithRemote, entriesToSend } from '../src/remote/compare'
+import { compareFolders, compareWithRemote, entriesToSend, statusCounts } from '../src/remote/compare'
 import { DEFAULT_PROTOCOL } from '../src/project/protocol'
 import type { RemoteRecord } from '../src/storage/remote-repo'
 import { BLANK_PROFILE, useR2, type R2Profile } from '../src/remote/profiles'
-import { useUploads, type JobView } from '../src/remote/uploader'
+import { plannedEntries, staleCount, staleReason, useUploads, type JobView } from '../src/remote/uploader'
 
 const profile: R2Profile = { ...BLANK_PROFILE, id: 'r1', name: '개인 R2', accountId: 'a'.repeat(32), bucket: 'naip-assets', publicBase: 'https://img.example.com', prefix: 'cast/' }
 
@@ -84,6 +87,22 @@ describe('R2 export pane', () => {
     // 한글 폴더는 주소에서 %로 바뀐다고 알린다
     expect(html).toContain('%로 바뀝니다')
     expect(html).toContain('채팅용 이미지 프로토콜')
+    // 올리기 단추 바로 위에도 (폴더 이름 칸으로 가는 단추와 함께)
+    const bar = html.slice(html.indexOf('data-testid="r2-url-warning"'))
+    expect(bar).toContain('폴더 이름 정하기')
+    expect(bar.indexOf('폴더 이름 정하기')).toBeLessThan(bar.indexOf('3장 R2에 올리기'))
+    expect(html).toContain('id="r2-folder-names"')
+    // 영문 폴더만이면 경고가 없다
+    const ascii = { ...p, sortRemote: { pathTemplate: '{character}/{code}', folders: { 도윤: 'GM', 재혁: 'JH' } } }
+    expect(renderToString(<R2ExportPane project={ascii} header={null} />)).not.toContain('r2-url-warning')
+  })
+
+  it('asks about Korean addresses only before the first upload with them', () => {
+    const odd = [{ key: 'cast/재혁/01.webp' }, { key: 'cast/GM/01.webp' }]
+    expect(firstUnsafeUpload(odd, null)).toBe(true)
+    expect(firstUnsafeUpload(odd, new Set(['cast/GM/01.webp']))).toBe(true)
+    expect(firstUnsafeUpload(odd, new Set(['cast/재혁/01.webp']))).toBe(false)
+    expect(firstUnsafeUpload([{ key: 'cast/GM/01.webp' }], null)).toBe(false)
   })
 
   it('a generate project picks the address rule — project/character/code by default, the export naming on request', () => {
@@ -156,25 +175,163 @@ describe('R2 export pane', () => {
   })
 })
 
+describe('before overwriting', () => {
+  const counts = (pairs: [string, RemoteStatus][]): ReturnType<typeof statusCounts> =>
+    statusCounts(
+      pairs.map(([k]) => entry(k)),
+      new Map(pairs)
+    )
+
+  it('counts files changed elsewhere along with conflicts and other projects', () => {
+    const q = overwriteQuestion(counts([['a', 'remote-changed'], ['b', 'conflict'], ['c', 'other-project'], ['d', 'new']]), { listed: true })
+    expect(q).toContain('다른 파일 3개를 덮어씁니다')
+    expect(q).toContain('다른 곳에서 바뀐 파일 1개')
+    expect(q).toContain('기록 없는 파일·충돌 1개')
+    expect(q).toContain('다른 프로젝트가 쓰는 주소 1개')
+    // 밖에서 바뀐 파일만 있어도 묻는다
+    expect(overwriteQuestion(counts([['a', 'remote-changed']]), { listed: true })).toContain('다른 파일 1개')
+    // 이 앱이 올린 그대로인 자리만 바꾸면 묻지 않는다
+    expect(overwriteQuestion(counts([['a', 'new'], ['b', 'local-changed'], ['c', 'remote-deleted']]), { listed: true })).toBeNull()
+  })
+
+  it('asks when it cannot know, before the comparison or without the remote listing', () => {
+    expect(overwriteQuestion(counts([]), null)).toMatch(/^원격과 비교하기 전이라 덮어쓸 파일 수를 모릅니다/)
+    const q = overwriteQuestion(counts([['a', 'new'], ['b', 'remote-changed']]), { listed: false })
+    expect(q).toMatch(/^원격 목록을 다 읽지 못해/)
+    expect(q).toContain('지금 아는 것만 (다른 곳에서 바뀐 파일 1개)')
+  })
+})
+
+describe('preview rows', () => {
+  it('show the last upload failure and its reason, like the status chips', () => {
+    const src = readFileSync(join(__dirname, '../src/components/remote/R2Target.tsx'), 'utf8')
+    const row = src.slice(src.indexOf('<EntryRow'), src.indexOf('/>', src.indexOf('<EntryRow')))
+    // 칩·거르기와 같은 상태(지난 실패를 덮은 것)를 줄에도 넘긴다 — 비교 결과만 넘기면 "업로드 실패"와 이유가 안 보인다
+    expect(row).toContain('status={status?.get(e.key)}')
+    expect(row).toContain('error={failed.get(e.key)}')
+  })
+})
+
+describe('resuming a stopped upload after the list changed', () => {
+  const presets = [{ id: 'w', name: '채팅용', format: 'webp' as const, quality: 0.85, maxWidth: 1024 }]
+
+  it('rebuilds the list the same way the R2 screen does', () => {
+    const p = sortProject()
+    useProjects.setState({ projects: [p], presets })
+    const screen = planForProject(p, presets, projectPrefix(p, profile)).entries
+    expect([...plannedEntries(p.id, profile)!.values()]).toEqual(screen)
+    expect(plannedEntries('gone', profile)).toBeNull()
+  })
+
+  it('finds pictures whose address now needs another picture, or is gone', () => {
+    const p = sortProject()
+    useProjects.setState({ projects: [p], presets })
+    const old = planForProject(p, presets, 'cast/').entries
+    expect(old.map((e) => e.key)).toEqual(['cast/GM/01.webp', 'cast/GM/02.webp', 'cast/재혁/01.webp'])
+    // 도윤 01(평상시)을 빼고 번호를 다시 매기면 02였던 미소가 01이 된다
+    const after = renumberPickCodes(patchPick(p, 1, { mark: 'dropped' }))
+    useProjects.setState({ projects: [after], presets })
+    const planned = plannedEntries(p.id, profile)
+    expect(old.map((e) => staleReason(e, planned))).toEqual(['그사이 이 주소에 갈 그림이 바뀌어 건너뜀', '그사이 올릴 목록에서 빠져 건너뜀', null])
+    const items = old.map((e, idx) => ({ idx, key: e.key, state: 'pending' as const, sig: sourceSig(e) }))
+    expect(staleCount(items, planned!)).toBe(2)
+    expect(staleCount(items.map((x) => ({ ...x, state: 'done' as const })), planned!)).toBe(0)
+  })
+})
+
+describe('deleting while an upload or export is running', () => {
+  const running = (projectId: string, pending: number): JobView => ({
+    id: 1,
+    profileId: 'r1',
+    label: '헬스장',
+    projectId,
+    policy: 'skip',
+    items: Array.from({ length: pending + 1 }, (_, idx) => ({ idx, key: `k${idx}`, label: `l${idx}`, state: idx ? 'pending' : 'done', error: null, bytes: 0 })),
+    checks: [],
+    bytesSent: 0,
+    activeMs: 0,
+    runningSince: null,
+    running: true,
+    paused: false,
+    error: null,
+    finished: false,
+    cancelled: false
+  })
+
+  it('asks first, then cancels the upload and aborts the export, or deletes nothing', () => {
+    const cancel = useUploads.getState().cancel
+    const spy = vi.fn(async () => {})
+    const asked: string[] = []
+    let answer = false
+    vi.stubGlobal('confirm', (q: string) => (asked.push(q), answer))
+    try {
+      useUploads.setState({ job: running('p1', 3), cancel: spy })
+      const controller = new AbortController()
+      useExportRun.setState({ running: { projectId: 'p1', projectName: '헬스장', controller, progress: { done: 2, total: 9, label: '' } } })
+      // 다른 프로젝트를 지울 때는 묻지 않는다
+      expect(busyWork('p2')).toEqual([])
+      expect(confirmStopWork('p2')).toBe(true)
+      expect(asked).toEqual([])
+      expect(busyWork(null)).toEqual(['R2 올리기 "헬스장" — 남은 3장', '내보내기 "헬스장" — 2/9'])
+      // 멈추지 않으면 지우지 않는다
+      expect(confirmStopWork(null)).toBe(false)
+      expect(asked[0]).toContain('멈추고 지울까요?')
+      expect(spy).not.toHaveBeenCalled()
+      expect(controller.signal.aborted).toBe(false)
+      answer = true
+      expect(confirmStopWork('p1')).toBe(true)
+      expect(spy).toHaveBeenCalledTimes(1)
+      expect(controller.signal.aborted).toBe(true)
+      // 끝난 올리기는 묻지 않는다
+      useExportRun.setState({ running: null })
+      useUploads.setState({ job: { ...running('p1', 0), running: false, finished: true } })
+      expect(busyWork(null)).toEqual([])
+    } finally {
+      vi.unstubAllGlobals()
+      useUploads.setState({ cancel })
+      useExportRun.setState({ running: null })
+    }
+  })
+})
+
 const entry = (key: string): UploadEntry => ({ key, imageId: 1, sourceMime: 'image/png', mime: 'image/webp', convert: null, strip: false, label: key, projectId: 'p', ref: 'pick:1' })
 
 describe('compare with remote', () => {
-  it('lists the common folder once and falls back to records when the listing is cut off', async () => {
+  it('lists each planned folder, not the shared one, and falls back to records only for a folder that is cut off', async () => {
     const listed: string[] = []
+    const remote = ['cast/GM/01.webp', 'cast/JH/01.webp', 'cast/JH/02.webp', 'cast/other-bot/01.webp', 'cast/other-bot/02.webp']
     const deps = {
       records: async () => new Map(),
-      list: async (prefix: string) => {
+      // 진짜 listAll처럼 limit개까지만 준다
+      list: async (prefix: string, limit: number) => {
         listed.push(prefix)
-        return [{ key: 'cast/GM/01.webp', size: 1, etag: 'x', lastModified: 0 }]
+        return remote
+          .filter((k) => k.startsWith(prefix))
+          .slice(0, limit)
+          .map((key) => ({ key, size: 1, etag: 'x', lastModified: 0 }))
       }
     }
-    const r = await compareWithRemote([entry('cast/GM/01.webp'), entry('cast/GM/02.webp')], deps)
-    expect(listed).toEqual(['cast/GM/'])
-    expect([...r.status.values()]).toEqual(['conflict', 'new'])
-    const cut = await compareWithRemote([entry('cast/GM/01.webp')], deps, 1)
+    const r = await compareWithRemote([entry('cast/GM/01.webp'), entry('cast/GM/02.webp'), entry('cast/JH/03.webp')], deps)
+    // 다른 봇 폴더(cast/other-bot/)까지 읽는 공용 폴더 cast/를 나열하지 않는다
+    expect(listed.sort()).toEqual(['cast/GM/', 'cast/JH/'])
+    expect([...r.status.values()]).toEqual(['conflict', 'new', 'new'])
+    expect(r.listed).toBe(true)
+    // 딱 한도만큼 있는 폴더는 다 읽은 것
+    expect((await compareWithRemote([entry('cast/JH/03.webp')], deps, 2)).listed).toBe(true)
+    // 한 폴더만 한도를 넘으면 그 폴더만 기록으로 본다
+    const cut = await compareWithRemote([entry('cast/GM/01.webp'), entry('cast/JH/01.webp')], deps, 1)
     expect(cut.listed).toBe(false)
-    expect(cut.error).toMatch(/넘어/)
-    expect(cut.status.get('cast/GM/01.webp')).toBe('new')
+    expect(cut.error).toMatch(/cast\/JH\/에 파일이 1개를 넘어/)
+    expect(cut.status.get('cast/GM/01.webp')).toBe('conflict')
+    expect(cut.status.get('cast/JH/01.webp')).toBe('new')
+  })
+
+  it('groups many folders into their parents so a comparison stays a few requests', () => {
+    expect(compareFolders(['cast/GM/01.webp', 'cast/GM/02.webp', 'cast/JH/01.webp'])).toEqual(['cast/GM/', 'cast/JH/'])
+    expect(compareFolders(['a.webp', 'cast/GM/01.webp'])).toEqual([''])
+    const many = Array.from({ length: 10 }, (_, i) => `cast/c${i}/01.webp`)
+    expect(compareFolders(many)).toEqual(['cast/'])
+    expect(compareFolders(['cast/GM/a/1.webp', 'cast/GM/b/1.webp', 'cast/JH/1.webp'], 2)).toEqual(['cast/GM/', 'cast/JH/'])
   })
 
   it('finds files this project uploaded earlier that are no longer planned, and only those', async () => {
@@ -202,6 +359,29 @@ describe('compare with remote', () => {
       'p'
     )
     expect(r.orphans.map((o) => o.key)).toEqual(['cast/GM/02.webp'])
+  })
+
+  it('also lists the folder of an old file this project left elsewhere', async () => {
+    const listed: string[] = []
+    const r = await compareWithRemote(
+      [entry('cast/GM/01.webp')],
+      {
+        records: async () => new Map(),
+        list: async (prefix) => {
+          listed.push(prefix)
+          return [{ key: 'cast/GM/01.webp', size: 1, etag: 'a', lastModified: 0 }, { key: 'cast/OLD/01.webp', size: 1, etag: 'o', lastModified: 0 }].filter((o) =>
+            o.key.startsWith(prefix)
+          )
+        },
+        prefixRecords: async () => [
+          { profileId: 'r1', key: 'cast/OLD/01.webp', etag: 'o', sha256: '', bytes: 1, mime: 'image/webp', imageId: 1, sourceSig: '', projectId: 'p', ref: '', uploadedAt: 1, checkStatus: null, checkedAt: null }
+        ]
+      },
+      undefined,
+      'p'
+    )
+    expect(listed.sort()).toEqual(['cast/GM/', 'cast/OLD/'])
+    expect(r.orphans.map((o) => o.key)).toEqual(['cast/OLD/01.webp'])
   })
 
   it('reports a listing error but still classifies from records', async () => {
@@ -246,5 +426,42 @@ describe('upload bar text', () => {
     expect(describeJob(job(['done', 'pending', 'failed']))).toBe('멈춤 2/3 · 실패 1')
     expect(describeJob(job(['done', 'failed']))).toBe('2장 중 실패 1 · 올림 1')
     expect(describeJob(job(['done', 'skipped'], { finished: true }))).toBe('1장 올림 · 건너뜀 1')
+  })
+
+  const bar = (j: JobView | null): string => {
+    useUploads.setState({ job: j })
+    return renderToString(<UploadBar projectId="p" action={<button type="button">올리기 단추</button>} />)
+  }
+
+  it('shows the upload button next to a finished job or one with only failures left, of any project', () => {
+    expect(bar(null)).toContain('올리기 단추')
+    const done = bar(job(['done', 'skipped'], { finished: true }))
+    expect(done).toContain('올리기 단추')
+    expect(done).toContain('1장 올림 · 건너뜀 1')
+    expect(done).toContain('올리기 결과 닫기')
+    const failedOther = bar(job(['done', 'failed'], { projectId: 'other' }))
+    expect(failedOther).toContain('올리기 단추')
+    expect(failedOther.replace(/<!-- -->/g, '')).toContain('&quot;헬스장&quot; 2장 중 실패 1')
+    expect(failedOther).toContain('실패만 다시')
+    // 남은 장이 있는 작업만 막는다
+    const paused = bar(job(['done', 'pending'], { projectId: 'other', paused: true }))
+    expect(paused).not.toContain('올리기 단추')
+    expect(paused).toContain('이어 올리기')
+    expect(paused).toContain('다른 프로젝트의 올리기가 끝나거나 취소하면')
+    expect(paused).not.toContain('목록이 바뀐 장')
+    useUploads.setState({ job: job(['done', 'pending'], { paused: true }) })
+    const changed = renderToString(<UploadBar projectId="p" action={null} stale={1} onRestart={() => {}} />)
+    expect(changed).toContain('멈춘 사이 올릴 목록이 바뀐 장 <!-- -->1')
+  })
+
+  it('tells harmless skips from skips that leave another picture at the address', () => {
+    const j = job(['skipped', 'skipped', 'skipped', 'done'], { finished: true })
+    j.items[0].note = '이미 같은 파일이 있음'
+    j.items[1].note = '원격에 다른 파일이 있어 건너뜀'
+    j.items[2].note = '다른 프로젝트가 올린 파일이 있어 건너뜀'
+    const html = bar(j)
+    expect(html.replace(/<!-- -->/g, '')).toContain('건너뜀 3장 (원격에 다른 그림 2)')
+    expect(bar(job(['skipped', 'done'], { finished: true }))).toContain('같은 파일이라 건너뜀 1장')
+    expect(html).toContain('text-tag-meta')
   })
 })

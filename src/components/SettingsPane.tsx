@@ -15,6 +15,7 @@ import { LicenseNotice } from './LicenseNotice'
 import { StorageGroup } from './StorageSettings'
 import { R2Settings } from './remote/R2Settings'
 import { askNotifications, NotifyRow } from './NotifyRow'
+import { confirmStopWork } from './remote/stopWork'
 import { Button, IconButton, Row, Select, SliderRow, TextInput, Toggle } from './ui'
 import { useDeleteImages } from './DeleteImagesDialog'
 
@@ -482,8 +483,9 @@ export function SettingsPane(): ReactNode {
             <Button
               variant="danger"
               disabled={!history.total}
-              // 프로젝트에 든 그림이 있으면 무엇이 함께 사라지는지 알리고, 남기고 지우기를 기본으로 묻는다
-              onClick={() => void del.askClear()}
+              // 프로젝트에 든 그림이 있으면 무엇이 함께 사라지는지 알리고, 남기고 지우기를 기본으로 묻는다.
+              // 모두 지우기로 정하면 그 뒤에 진행 중인 R2 올리기·내보내기를 묻고 멈춘다 (Z16)
+              onClick={() => void del.askClear(() => confirmStopWork(null))}
             >
               모두 삭제
             </Button>

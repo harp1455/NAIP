@@ -105,8 +105,11 @@ async function removeInParts(ids: readonly number[]): Promise<void> {
 export function useDeleteImages(): {
   /** question: 프로젝트 그림이 없을 때의 확인 글, subject: 창 제목·글의 주어 (예: "선택한 3장"), onDone: 지운 id로 */
   ask: (ids: number[], opts: { question: string; subject: string; onDone?: (removed: number[]) => void }) => void
-  /** 히스토리 비우기 — 프로젝트 그림이 있으면 남기는 것을 기본으로 묻는다 */
-  askClear: () => Promise<void>
+  /**
+   * 히스토리 비우기 — 프로젝트 그림이 있으면 남기는 것을 기본으로 묻는다.
+   * beforeClear: 모두 지우기로 정한 뒤 실제로 비우기 직전에 (false면 지우지 않는다 — 진행 중인 올리기·내보내기 확인)
+   */
+  askClear: (beforeClear?: () => boolean) => Promise<void>
   dialog: ReactNode
 } {
   const [asking, setAsking] = useState<Asking | null>(null)
@@ -125,7 +128,7 @@ export function useDeleteImages(): {
     }
     setAsking({ title: `${opts.subject} 삭제`, message: q.message, keep: q.keep, all: ids, run })
   }
-  const askClear = async (): Promise<void> => {
+  const askClear = async (beforeClear?: () => boolean): Promise<void> => {
     const h = useHistory.getState()
     const total = h.total
     let ids: number[]
@@ -137,7 +140,8 @@ export function useDeleteImages(): {
     }
     const q = clearHistoryAsk(ids)
     if (!q) {
-      if (window.confirm(`히스토리의 이미지 ${total.toLocaleString('ko-KR')}장을 모두 삭제할까요? 되돌릴 수 없습니다.`)) void h.clear().catch(fail)
+      if (window.confirm(`히스토리의 이미지 ${total.toLocaleString('ko-KR')}장을 모두 삭제할까요? 되돌릴 수 없습니다.`) && (beforeClear?.() ?? true))
+        void h.clear().catch(fail)
       return
     }
     setAsking({
@@ -146,9 +150,11 @@ export function useDeleteImages(): {
       keep: q.keep,
       all: ids,
       run: async (list) => {
-        // 모두 지우기는 한꺼번에 비운다 (그사이 새로 들어온 그림까지)
-        if (list.length === ids.length) await useHistory.getState().clear()
-        else await removeInParts(list)
+        // 모두 지우기는 한꺼번에 비운다 (그사이 새로 들어온 그림까지). 프로젝트 그림을 남기는 쪽은 올리기·내보내기의 원본이 남으니 묻지 않는다
+        if (list.length === ids.length) {
+          if (beforeClear && !beforeClear()) return
+          await useHistory.getState().clear()
+        } else await removeInParts(list)
       }
     })
   }

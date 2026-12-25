@@ -24,11 +24,19 @@ export function normalizeKey(raw: string): string {
   return parts.join('/') + (trailing && parts.length ? '/' : '')
 }
 
+/**
+ * . 이나 .. 인 조각이 있는 키 (다른 도구로만 생김) — 주소에서 풀려(a/../b → b, %2E로 바꿔도 같음) 다른 파일을 가리키므로
+ * 이 앱은 이런 키로 요청하지 않는다
+ */
+export function dotSegmentKey(key: string): boolean {
+  return key.split('/').some((p) => p === '.' || p === '..')
+}
+
 /** 쓸 수 없는 키면 이유, 괜찮으면 null */
 export function validateKey(key: string): string | null {
   if (!key || key === '/') return '키(경로)가 비었습니다'
   if (enc.encode(key).length > 1024) return '경로가 너무 깁니다 (1024바이트까지)'
-  if (key.split('/').some((p) => p === '.' || p === '..')) return '. 이나 .. 는 폴더 이름으로 쓸 수 없습니다'
+  if (dotSegmentKey(key)) return '. 이나 .. 는 폴더 이름으로 쓸 수 없습니다'
   if (key.startsWith('/')) return '경로는 / 로 시작할 수 없습니다'
   return null
 }

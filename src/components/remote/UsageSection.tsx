@@ -1,21 +1,34 @@
 /**
- * 연결 편집 창의 "사용량·비용" — 이번 달 이 앱이 보낸 요청(Class A·B), 버킷 크기 재기, 한 달 예상 요금.
+ * 연결 편집 창의 "사용량·비용" — 이번 달 이 앱이 보낸 요청(Class A·B), 버킷 크기 재기, 이번 달 지금까지 요금 (무료 한도는 같은 계정 연결을 더해 한 번).
  * 이 앱이 보낸 요청만 센다 (채팅에서 그림을 볼 때 생기는 읽기와 다른 도구의 요청은 모른다).
  */
 import { useState, type ReactNode } from 'react'
-import { readR2Keys, s3For, type R2Profile } from '../../remote/profiles'
+import { readR2Keys, s3For, useR2, type R2Profile } from '../../remote/profiles'
 import { describeS3Error } from '../../remote/s3'
-import { estimateMonthlyCost, formatBytes, formatUsd, measureBucket, R2_PRICING, usageThisMonth, useR2Usage, type BucketSize } from '../../remote/usage'
+import {
+  accountUsageThisMonth,
+  estimateMonthlyCost,
+  formatBytes,
+  formatUsd,
+  measureBucket,
+  R2_PRICING,
+  usageThisMonth,
+  useR2Usage,
+  type BucketSize
+} from '../../remote/usage'
 import { Button } from '../ui'
 
 export function UsageSection(props: { profile: R2Profile }): ReactNode {
   // 선택자는 저장된 값 그대로 (새 객체를 만들면 매번 다시 그린다)
-  const stored = useR2Usage((s) => s.usage[props.profile.id])
-  const month = usageThisMonth(stored ? { [props.profile.id]: stored } : {}, props.profile.id)
+  const usage = useR2Usage((s) => s.usage)
+  const profiles = useR2((s) => s.profiles)
+  const month = usageThisMonth(usage, props.profile.id)
+  // 무료 한도는 계정에 한 번 — 같은 계정(Account ID)의 다른 연결 요청도 더해서 뺀다
+  const account = accountUsageThisMonth(usage, profiles.some((x) => x.id === props.profile.id) ? profiles : [...profiles, props.profile], props.profile.accountId)
   const [size, setSize] = useState<BucketSize | null>(null)
   const [measuring, setMeasuring] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const cost = estimateMonthlyCost({ storageBytes: size?.bytes ?? 0, classA: month.a, classB: month.b })
+  const cost = estimateMonthlyCost({ storageBytes: size?.bytes ?? 0, classA: account.a, classB: account.b })
   const P = R2_PRICING
 
   const measure = async (): Promise<void> => {
@@ -44,11 +57,19 @@ export function UsageSection(props: { profile: R2Profile }): ReactNode {
         <dd className="text-right font-mono tabular-nums" data-testid="usage-requests">
           A {month.a.toLocaleString()} · B {month.b.toLocaleString()}
         </dd>
+        {account.profiles > 1 && (
+          <>
+            <dt className="text-dim">같은 계정 연결 {account.profiles}개 합계</dt>
+            <dd className="text-right font-mono tabular-nums" data-testid="usage-account">
+              A {account.a.toLocaleString()} · B {account.b.toLocaleString()}
+            </dd>
+          </>
+        )}
         <dt className="text-dim">버킷 크기</dt>
         <dd className="text-right font-mono tabular-nums">
           {size ? `${formatBytes(size.bytes)} · ${size.objects.toLocaleString()}개${size.truncated ? ' 이상' : ''}` : '재 보지 않음'}
         </dd>
-        <dt className="text-dim">한 달 예상</dt>
+        <dt className="text-dim">이번 달 지금까지 요금</dt>
         <dd className="text-right font-mono tabular-nums">
           {formatUsd(cost.total)}
           {cost.free && <span className="ml-1 font-sans text-ok">무료 한도 안</span>}
@@ -56,7 +77,7 @@ export function UsageSection(props: { profile: R2Profile }): ReactNode {
       </dl>
       {error && <p className="mt-1 text-xs text-danger">{error}</p>}
       <p className="mt-1.5 text-[11px] leading-relaxed text-dim">
-        이 앱이 보낸 요청만 셉니다 (올리기·복사·목록 = Class A, 받기·확인 = Class B, 지우기는 무료). 채팅에서 그림을 볼 때 생기는 읽기와 다른 도구의 요청은 세지 못하니 정확한
+        이 앱이 보낸 요청만 셉니다 (올리기·복사·목록 = Class A, 받기·확인 = Class B, 지우기와 키·권한으로 거절된 요청은 무료). 채팅에서 그림을 볼 때 생기는 읽기와 다른 도구의 요청은 세지 못하니 정확한
         값은 Cloudflare 대시보드 → R2 → 지표에서 보세요. 버킷 크기를 재면 파일 1,000개마다 Class A 요청 1번이 듭니다.
       </p>
       <p className="mt-1 text-[11px] leading-relaxed text-dim">

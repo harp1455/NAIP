@@ -96,6 +96,19 @@ describe('R2 file operations', () => {
     await expect(moveFolder(b.deps, 'chars/', 'chars/sub/')).rejects.toThrow(/자기 안/)
   })
 
+  it('moves empty subfolder markers along when renaming a folder, leaving nothing behind', async () => {
+    const b = bucket({ 'chars/': 0, 'chars/GM/': 0, 'chars/GM/01.webp': 3, 'chars/도윤 사진/02.webp': 4, 'chars/빈 폴더/': 0 })
+    const r = await moveFolder(b.deps, 'chars/', 'people')
+    expect(r.failed).toEqual([])
+    expect(r.ok.sort()).toEqual(['people/', 'people/GM/', 'people/GM/01.webp', 'people/도윤 사진/02.webp', 'people/빈 폴더/'])
+    expect([...b.objects.keys()].sort()).toEqual(['people/', 'people/GM/', 'people/GM/01.webp', 'people/도윤 사진/02.webp', 'people/빈 폴더/'])
+    // 고른 것 옮기기에 폴더 표시 파일이 섞여도 같은 규칙으로
+    const c = bucket({ 'a/': 0, 'a/x.webp': 1 })
+    const m = await moveObjects(c.deps, ['a/', 'a/x.webp'], 'b/')
+    expect(m.failed).toEqual([])
+    expect([...c.objects.keys()].sort()).toEqual(['b/a/', 'b/x.webp'])
+  })
+
   it('makes an empty folder marker once', async () => {
     const b = bucket({})
     expect(await makeFolder(b.deps, '/new folder')).toBe('new folder/')

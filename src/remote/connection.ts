@@ -8,6 +8,7 @@ import type { R2Keys, R2Profile } from './profiles'
 import { s3For } from './profiles'
 import { describeS3Error } from './s3'
 import type { Transport } from './transport'
+import { countingTransport } from './usage'
 
 export interface StepResult {
   ok: boolean
@@ -62,7 +63,8 @@ export async function runConnectionTest(
   if (!profile.publicBase) {
     put(2, { ok: false, skipped: true, message: '공개 주소가 비어 있어 검사하지 않았습니다 — 채팅에 넣을 주소를 만들려면 공개 주소가 필요합니다' })
   } else {
-    const c = await checkPublicUrl(publicUrl(profile.publicBase, key), { size: TEST_PNG.length, contentType: 'image/png' }, transport)
+    // 공개 주소로 받기도 Class B 요청으로 센다
+    const c = await checkPublicUrl(publicUrl(profile.publicBase, key), { size: TEST_PNG.length, contentType: 'image/png' }, countingTransport(profile.id, transport, () => 'B'))
     put(2, { ok: c.ok, message: c.ok ? `${c.status} · ${c.contentType ?? ''} · 크기 같음` : c.message })
   }
 

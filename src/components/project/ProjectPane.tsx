@@ -28,6 +28,7 @@ import { toast } from '../../stores/toast'
 import { usePrompt } from '../../stores/prompt'
 import { useSettings } from '../../stores/settings'
 import { Button, Empty, IconButton, Row, Sheet, TextInput, Toggle } from '../ui'
+import { confirmStopWork } from '../remote/stopWork'
 import { formatDate, ProgressBar, Segmented, useKept } from './common'
 import { GuideIntro } from './Guide'
 import { MatrixView } from './MatrixView'
@@ -200,6 +201,7 @@ function ProjectCardActions(props: { project: Project; onRename: () => void }): 
           const busy = Object.values(p.items).reduce((n, i) => n + i.queued + i.generating, 0)
           const loss = projectImageUse(projectImageIdSet([p]), [p])[0]
           if (!window.confirm(deleteProjectQuestion(p.name, busy, useSettings.getState().historyLimit, loss))) return
+          if (!confirmStopWork(p.id)) return
           let cancelled = false
           if (busy && window.confirm(`대기·생성 중인 ${busy}장도 취소할까요?\n취소하지 않으면 계속 생성(과금)되어 히스토리에만 남습니다.`)) {
             useGeneration.getState().cancelProject(p.id)

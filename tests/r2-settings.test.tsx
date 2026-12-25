@@ -4,6 +4,8 @@
  * 저장 규칙(새 연결은 키 필수, 고칠 때는 적은 경우에만 바꿈)과 연결 테스트 표시를 본다.
  */
 import 'fake-indexeddb/auto'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 vi.hoisted(() => {
@@ -114,6 +116,13 @@ describe('R2 settings screens', () => {
     useR2Usage.getState().note(id, 'B')
     useR2Usage.getState().note(id, 'B')
     expect(renderToString(<ProfileSheet id={id} onClose={() => {}} />).replace(/<!-- -->/g, '')).toContain('A 1 · B 2')
+    // 같은 계정의 다른 연결이 있으면 합계도 (무료 한도는 계정에 한 번)
+    const other = await saveProfile(null, { ...fields, bucket: 'naip-other' }, { accessKeyId: 'A1', secretAccessKey: 'B1' })
+    useR2Usage.getState().note(other, 'A')
+    const html = renderToString(<ProfileSheet id={id} onClose={() => {}} />).replace(/<!-- -->/g, '')
+    expect(html).toContain('같은 계정 연결 2개 합계')
+    expect(html).toContain('A 2 · B 2')
+    expect(html).toContain('이번 달 지금까지 요금')
   })
 
   it('warns about r2.dev addresses', async () => {
@@ -137,6 +146,15 @@ describe('R2 settings screens', () => {
     for (const s of ['키 확인', '시험 파일 올리기', '공개 주소로 다시 받기', '시험 파일 지우기', '403']) expect(html).toContain(s)
   })
 
+  it('tests with the trimmed keys and notes the result only for the values it saved', () => {
+    const src = readFileSync(join(__dirname, '../src/components/remote/ProfileSheet.tsx'), 'utf8')
+    expect(src).toContain('const typed = typedKeys(keyId, secret)')
+    expect(src).not.toMatch(/accessKeyId: keyId,/)
+    // 저장하지 않은 값으로 한 테스트는 지금 연결에 적지 않는다
+    expect(src).toContain('t.values === testedValues(existing, stored)')
+    expect(src).toContain('tested.values === testedValues(f, savedKeys)')
+  })
+
   it('sums up a test run', () => {
     expect(testVerdict([{ ok: true }, { ok: true }, { ok: true }, { ok: true }])).toBe('ok')
     expect(testVerdict([{ ok: true }, { ok: true }, { ok: false, skipped: true }, { ok: true }])).toBe('partial')
@@ -154,6 +172,15 @@ describe('R2 browser', () => {
     expect(html).toContain('새 폴더')
     expect(html).toContain('기기에서 올리기')
     expect(renderToString(<R2Browser profileId={id} initialPrefix="" onClose={() => {}} />)).not.toContain('>cast<')
+  })
+
+  it('clears the upload progress when the connection fails before uploading', () => {
+    const src = readFileSync(join(__dirname, '../src/components/remote/R2Browser.tsx'), 'utf8')
+    const start = src.indexOf('const uploadFiles')
+    const fn = src.slice(start, src.indexOf('if (!profile) {', start))
+    // 키를 못 읽으면(ops가 거부) 진행 표시째 멈추지 않고 지운 뒤 알린다
+    expect(fn).toMatch(/try \{\s*d = await ops\(\)\s*\} catch \(e\) \{[^}]*setBusy\(null\)[\s\S]{0,120}return\s*\}/)
+    expect(fn).not.toMatch(/const d = await ops\(\)/)
   })
 
   it('says so when there is no connection', () => {
