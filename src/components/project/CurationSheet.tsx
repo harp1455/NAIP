@@ -173,7 +173,7 @@ export function CurationSheet(props: {
                 className="h-11 px-3"
                 onClick={() => {
                   // 라이브러리에서 지운 캐릭터·빈 캐릭터는 넣기 전에 묻는다 (생성 계획과 같은 경고)
-                  const warn = characterWarnings(p.characters, [buildJob(p, combo, more)], useCharacters.getState().characters)
+                  const warn = characterWarnings(p.characters, [buildJob(p, combo, more)], useCharacters.getState().characters).filter((w) => w.level !== 'info')
                   if (warn.length && !window.confirm(`${warn.map((w) => `• ${w.message}`).join('\n')}\n\n그래도 ${more}장을 생성할까요?`)) return
                   const r = enqueueCombo(p, key, more)
                   toast(typeof r === 'string' ? r : `${r.images}장을 대기열에 넣었습니다`, typeof r === 'string')
