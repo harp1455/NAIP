@@ -16,6 +16,7 @@
  *   안쪽 목록(출연 슬롯 후보·예전 cast·폴더, 프로젝트 조합 항목)의 그런 항목은 migrateCharacters·normalizeProject 가
  *   읽으면서 뺀다 — 백업을 열거나 적용하다 멈추지 않게 (따로 세어 알리지는 않는다).
  */
+import { emptyItem } from '../project/curation'
 import * as projectModel from '../project/model'
 import { useProjects } from '../project/store'
 import { normalizeProtocolPresets } from '../project/protocol'
@@ -301,13 +302,35 @@ export function withoutInvalidSections(data: BackupData): { data: BackupData; in
 
 // ── 스토어에 넣기 ──────────────────────────────────────────────────────
 
+/**
+ * 대기·생성 중 장수는 이 기기의 대기열 것이다 (백업하지 않는다) — 같은 id 프로젝트는 지금 스토어의 값을 조합마다 옮겨 담는다.
+ * 0으로 두면 저장된 대기열(이어서 할지 아직 고르지 않은 배치)이나 지금 도는 배치의 장을 "부족분만"이 또 넣어 두 번 생성(과금)한다.
+ * 복원한 프로젝트에 그 조합 항목이 없으면 빈 항목을 만들어 담는다
+ */
+function keepRuntime(p: Project, now: Project | undefined): Project {
+  if (!now) return p
+  let items: Project['items'] | null = null
+  for (const [key, cur] of Object.entries(now.items)) {
+    if (!cur.queued && !cur.generating) continue
+    items ??= { ...p.items }
+    items[key] = { ...(items[key] ?? emptyItem(key)), queued: cur.queued, generating: cur.generating }
+  }
+  return items ? { ...p, items } : p
+}
+
 function applyProjects(r: Obj): void {
+  const state = useProjects.getState()
+  const now = new Map(state.projects.map((p) => [p.id, p]))
   const projects = (Array.isArray(r.projects) ? r.projects : [])
     .filter((p): p is Obj => isObj(p) && typeof p.id === 'string')
-    // 스토어가 앱을 열 때 하는 것과 같게: 빠진 칸 채우기 + 대기·생성 중 장수 0 (대기열은 백업하지 않는다)
-    .map((p) => projectModel.resetRuntime(projectModel.normalizeProject({ ...(p as unknown as Project), name: typeof p.name === 'string' ? p.name : '프로젝트' })))
+    // 스토어가 앱을 열 때 하는 것과 같게: 빠진 칸 채우기 + 대기·생성 중 장수 0 (대기열은 백업하지 않는다) — 같은 id 는 지금 값을 옮긴다
+    .map((p) =>
+      keepRuntime(
+        projectModel.resetRuntime(projectModel.normalizeProject({ ...(p as unknown as Project), name: typeof p.name === 'string' ? p.name : '프로젝트' })),
+        now.get(p.id as string)
+      )
+    )
   const activeId = typeof r.activeId === 'string' && projects.some((p) => p.id === r.activeId) ? r.activeId : null
-  const state = useProjects.getState()
   // 프로토콜 프리셋도 모양이 맞는 것만 (예전 백업에는 없어 지금 것을 그대로 둔다)
   const extra = 'protocolPresets' in r ? { protocolPresets: normalizeProtocolPresets(r.protocolPresets) } : {}
   useProjects.setState(safePatch(state, { ...r, projects, activeId, ...extra }) as never)
