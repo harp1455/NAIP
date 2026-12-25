@@ -121,6 +121,30 @@ describe('s3 client', () => {
     await expect(s3.copy('a', 'b')).rejects.toMatchObject({ code: 'InternalError' })
   })
 
+  it('never sends a key with . or .. segments, which the URL would turn into another file', async () => {
+    const { s3, sent } = fake(() => ({ status: 204, headers: {}, body: '' }))
+    // 주소 /b/old/../GM/01.webp 는 /b/GM/01.webp 로 풀려 GM/01.webp가 지워진다
+    for (const run of [
+      () => s3.remove('old/../GM/01.webp'),
+      () => s3.head('./a.webp'),
+      () => s3.put('a/../b.png', new Uint8Array([1]), { contentType: 'image/png' }),
+      () => s3.copy('old/../GM/01.webp', 'safe.webp'),
+      () => s3.copy('a.webp', 'x/../GM/01.webp')
+    ]) {
+      const e = await run().then(
+        () => null,
+        (x: unknown) => x
+      )
+      expect(e).toMatchObject({ code: 'DotSegmentKey' })
+      expect(isRetryable(e) || isAuthError(e)).toBe(false)
+      expect(describeS3Error(e)).toMatch(/다룰 수 없습니다/)
+    }
+    expect(sent).toEqual([])
+    // .naip-check 같은 점으로 시작하는 이름은 괜찮다
+    await s3.remove('cast/.naip-check/a.png')
+    expect(sent[0].url).toBe('https://acc123.r2.cloudflarestorage.com/naip-assets/cast/.naip-check/a.png')
+  })
+
   it('classifies retryable failures', () => {
     expect(isRetryable(new NetworkError('Network'))).toBe(true)
     expect(isRetryable(new S3Error(503, 'SlowDown'))).toBe(true)

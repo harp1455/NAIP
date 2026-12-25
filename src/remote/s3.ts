@@ -3,7 +3,7 @@
  * 경로식 주소(https://endpoint/bucket/key)를 쓴다 — 버킷 이름에 점이 있어도 인증서 문제가 없다.
  * 서명은 sigv4.ts, 요청은 transport.ts. 화면과 무관한 순수 통신 계층이다.
  */
-import { encodeKeyPath } from './keys'
+import { dotSegmentKey, encodeKeyPath } from './keys'
 import { sha256Hex, signRequest, uriEncode } from './sigv4'
 import type { HttpMethod, HttpResponse, Transport } from './transport'
 import { xmlBlocks, xmlText, xmlWithout } from './xml'
@@ -78,7 +78,12 @@ function errorOf(res: HttpResponse, fallback: string): S3Error {
 export function createS3(cfg: S3Config, transport: Transport, now: () => Date = () => new Date()) {
   const base = cfg.endpoint.trim().replace(/\/+$/, '')
   const bucketPath = `${base}/${uriEncode(cfg.bucket, false)}`
-  const objectUrl = (key: string): string => `${bucketPath}/${encodeKeyPath(key)}`
+  /** 주소에 넣을 키 — . 이나 .. 조각은 주소에서 풀려 다른 파일에 요청이 가므로 보내지 않는다 */
+  const objectPath = (key: string): string => {
+    if (dotSegmentKey(key)) throw new S3Error(0, 'DotSegmentKey')
+    return encodeKeyPath(key)
+  }
+  const objectUrl = (key: string): string => `${bucketPath}/${objectPath(key)}`
 
   async function send(method: HttpMethod, url: string, headers: Record<string, string> = {}, body?: Uint8Array): Promise<HttpResponse> {
     const payloadHash = await sha256Hex(body ?? new Uint8Array())
@@ -191,7 +196,7 @@ export function createS3(cfg: S3Config, transport: Transport, now: () => Date = 
 
     /** 같은 버킷 안 복사 (메타데이터·Cache-Control도 그대로). ifMatch: 원본이 그 ETag일 때만 */
     async copy(src: string, dst: string, opts: { ifMatch?: string } = {}): Promise<{ etag: string }> {
-      const headers: Record<string, string> = { 'x-amz-copy-source': `/${uriEncode(cfg.bucket, false)}/${encodeKeyPath(src)}` }
+      const headers: Record<string, string> = { 'x-amz-copy-source': `/${uriEncode(cfg.bucket, false)}/${objectPath(src)}` }
       if (opts.ifMatch) headers['x-amz-copy-source-if-match'] = `"${opts.ifMatch}"`
       const res = await send('PUT', objectUrl(dst), headers)
       // CopyObject는 200이어도 본문이 <Error>일 수 있다
@@ -229,6 +234,8 @@ export function describeS3Error(e: unknown): string {
       case 'NoSuchKey':
       case 'NotFound':
         return '파일이 없습니다'
+      case 'DotSegmentKey':
+        return '이름에 . 이나 .. 폴더가 있어 이 앱에서 다룰 수 없습니다 — 다른 도구로 옮기거나 지워 주세요'
       default:
         // HEAD는 본문이 없어 오류 종류를 모른다 — 상태 코드로만 말한다
         if (e.status === 401 || e.status === 403) return `권한이 없거나 키가 맞지 않습니다 (${e.status}) — 키와 버킷 권한을 확인해 주세요`
