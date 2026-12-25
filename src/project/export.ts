@@ -220,14 +220,18 @@ export function planExport(project: Project, opts: ExportPlanOptions = {}): Expo
   })
   const preview = previewPaths(
     withVars.map(({ candidate, vars }) => {
-      const previousPath = previousExportPath(project, candidate.key, candidate.image, opts.device)
+      const own = previousExportPath(project, candidate.key, candidate.image, opts.device)
+      // 갤러리에 쓴 적 없이 ZIP으로만 받은 그림은 ZIP 때 이름을 이어 쓰되, 같은 경로의 기기 파일은 제 것으로 보지 않는다
+      const zipName = opts.device && own === undefined ? previousExportPath(project, candidate.key, candidate.image) : undefined
+      const previousPath = own ?? zipName
       return {
         id: candidate.image.id,
         vars,
         ext: opts.ext ?? extOf(candidate.image.mime),
         characterKey: candidate.character?.id ?? '',
         comboKey: candidate.key,
-        ...(previousPath ? { previousPath } : {})
+        ...(previousPath ? { previousPath } : {}),
+        ...(zipName ? { previousNameOnly: true } : {})
       }
     }),
     project.naming,

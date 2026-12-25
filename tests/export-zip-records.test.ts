@@ -45,7 +45,10 @@ describe('ZIP-only export records', () => {
   it('a gallery export does not take a same-path device file for its own (no overwrite)', () => {
     const { p, key } = project()
     const q: Project = { ...p, items: { [key]: markExported(p.items[key], 1, '봄/민지.png', 5, undefined, true) } }
-    // 기기에 같은 경로의 파일이 있다 (다른 프로젝트·복제본의 것일 수 있다)
+    // 기기에 같은 경로의 파일이 없으면 ZIP 때 이름 그대로 (ZIP과 갤러리의 이름이 어긋나지 않게)
+    const renamed: Project = { ...p, items: { [key]: markExported(p.items[key], 1, '봄/민지_zip.png', 5, undefined, true) } }
+    expect(planExport(renamed, { existing: [], device: true }).entries[0].path).toMatchObject({ path: '봄/민지_zip.png', status: 'ok' })
+    // 기기에 같은 경로의 파일이 있다 (다른 프로젝트·복제본의 것일 수 있다) — 덮어쓰지 않고 번호를 붙인다
     const gallery = planExport(q, { existing: ['봄/민지.png'], device: true })
     expect(gallery.entries[0].path.status).toBe('renamed')
     expect(gallery.entries[0].path.path).toBe('봄/민지_2.png')
