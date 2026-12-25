@@ -106,16 +106,22 @@ export interface AppHistoryImportPort extends HistoryImportPort {
 const str = (v: unknown): string => (typeof v === 'string' ? v : '')
 const num = (v: unknown, d: number): number => (typeof v === 'number' && Number.isFinite(v) ? v : d)
 
+/**
+ * 원본의 형식 — 내용으로 본 PNG·WebP·JPEG을 따르고, 모르면 기록의 WebP·JPEG, 그 밖은 PNG.
+ * 분류로 가져온 JPEG도 그대로 JPEG으로 남긴다 (저장·공유 이름이 .jpg가 되게 — 원본 경로는 extOf 규칙대로 .png)
+ */
+function keptMime(sniffed: string | undefined, recorded: unknown): string {
+  if (sniffed === 'image/png' || sniffed === 'image/webp' || sniffed === 'image/jpeg') return sniffed
+  return recorded === 'image/webp' || recorded === 'image/jpeg' ? recorded : 'image/png'
+}
+
 /** 백업의 기록(믿을 수 없는 JSON) → 저장소가 받는 HistoryMeta. 모르는 필드는 extra 열로 그대로 간다 */
 export function recordToMeta(record: HistoryRecord, original: Uint8Array | null): HistoryMeta {
   const r = record as Record<string, unknown>
   const id = r.id
   if (typeof id !== 'number' || !Number.isSafeInteger(id) || id <= 0) throw new Error(`기록 id 가 잘못됐습니다: ${String(id)}`)
   // 원본이 있으면 내용으로 형식을 정한다 (파일 이름 확장자가 여기에 따라 정해진다)
-  const sniffed = original ? sniffImage(original)?.mime : undefined
-  // 분류로 가져온 JPEG도 그대로 JPEG으로 남긴다 (저장·공유 이름이 .jpg가 되게 — 원본 경로는 extOf 규칙대로 .png)
-  const known = (v: unknown): v is string => v === 'image/png' || v === 'image/webp' || v === 'image/jpeg'
-  const mime = known(sniffed) ? sniffed : r.mime === 'image/webp' || r.mime === 'image/jpeg' ? r.mime : 'image/png'
+  const mime = keptMime(original ? sniffImage(original)?.mime : undefined, r.mime)
   return {
     ...(r as object),
     id,
@@ -192,8 +198,8 @@ export function historyImportPort(s: HistoryStore, opts: HistoryImportOptions = 
       const prev = await repo.row(id)
       // 그 사이 지워진 기록이면 원본도 넣지 않는다
       if (!prev) return
-      const sniffed = sniffImage(original)?.mime
-      const mime = sniffed === 'image/png' || sniffed === 'image/webp' ? sniffed : prev.mime === 'image/webp' ? 'image/webp' : 'image/png'
+      // 기록만 넣을 때(recordToMeta)와 같은 규칙 — JPEG 기록을 PNG로 바꿔 적지 않게
+      const mime = keptMime(sniffImage(original)?.mime, prev.mime)
       const path = originalPath(id, mime)
       const blob = new Blob([original as BlobPart], { type: mime })
       const written = await s.files.write(path, blob)

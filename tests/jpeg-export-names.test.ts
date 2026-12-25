@@ -22,7 +22,12 @@ vi.hoisted(() => {
 })
 
 const flags = vi.hoisted(() => ({ native: true }))
-const gallery = vi.hoisted(() => ({ stored: [] as { mime: string; fileName: string }[], web: [] as { type: string; fileName: string }[] }))
+const gallery = vi.hoisted(() => ({
+  stored: [] as { mime: string; fileName: string }[],
+  web: [] as { type: string; fileName: string }[],
+  shared: [] as { mime: string; fileName: string }[],
+  copied: [] as string[]
+}))
 vi.mock('../src/lib/native', async (orig) => {
   const m = await orig<typeof import('../src/lib/native')>()
   return {
@@ -30,20 +35,25 @@ vi.mock('../src/lib/native', async (orig) => {
     get isNative() {
       return flags.native
     },
-    saveToGallery: vi.fn(async (blob: Blob, fileName: string) => void gallery.web.push({ type: blob.type, fileName }))
+    saveToGallery: vi.fn(async (blob: Blob, fileName: string) => void gallery.web.push({ type: blob.type, fileName })),
+    shareImages: vi.fn(async (files: { blob: Blob; fileName: string }[]) => void files.forEach((f) => gallery.shared.push({ mime: f.blob.type, fileName: f.fileName })))
   }
 })
 vi.mock('../src/storage/export', async (orig) => ({
   ...(await orig<typeof import('../src/storage/export')>()),
-  saveStoredToGallery: vi.fn(async (_id: number, mime: string, fileName: string) => void gallery.stored.push({ mime, fileName }))
+  saveStoredToGallery: vi.fn(async (_id: number, mime: string, fileName: string) => void gallery.stored.push({ mime, fileName })),
+  shareStoredImages: vi.fn(async (items: { mime: string; fileName: string }[]) => void items.forEach((i) => gallery.shared.push({ mime: i.mime, fileName: i.fileName }))),
+  copyStoredImage: vi.fn(async (_id: number, mime: string) => void gallery.copied.push(mime))
 }))
 
 import type { HistoryMeta } from '../src/lib/db'
 import * as db from '../src/lib/db'
 import { fileNameFor, imageExt } from '../src/lib/native'
 import { saveImages, type SaveOptions } from '../src/lib/save'
+import { copyImage, shareHistoryImages } from '../src/lib/share'
 import { startPlan } from '../src/lib/saveNames'
-import { recordToMeta } from '../src/backup/ports'
+import { historyImportPort, recordToMeta } from '../src/backup/ports'
+import { checkStorage, recoverOrphans } from '../src/storage/check'
 import { originalPath } from '../src/storage/history-repo'
 import { setStorageForTests } from '../src/storage'
 import { memoryFileStore } from '../src/storage/files'
@@ -82,6 +92,8 @@ async function fresh(): Promise<void> {
 beforeEach(() => {
   gallery.stored.length = 0
   gallery.web.length = 0
+  gallery.shared.length = 0
+  gallery.copied.length = 0
   flags.native = true
 })
 
@@ -117,6 +129,23 @@ describe('내보내는 이름의 확장자', () => {
     await saveImages([1], opts, startPlan(opts, {}, 1), done, { load: (ids) => db.getMetas(ids) })
     expect(gallery.web).toEqual([{ type: 'image/jpeg', fileName: '민호_01.jpg' }])
   })
+
+  it('메타데이터를 남기고 공유하면 JPEG은 .jpg 이름으로, 복사도 image/jpeg로', async () => {
+    await fresh()
+    const metas = await db.getMetas([1, 2])
+    useSettings.setState({ shareStripMeta: false })
+    await shareHistoryImages(metas)
+    flags.native = false
+    await shareHistoryImages(metas.slice(0, 1))
+    expect(gallery.shared.map((x) => [x.mime, x.fileName.split('.').pop()])).toEqual([
+      ['image/jpeg', 'jpg'],
+      ['image/png', 'png'],
+      ['image/jpeg', 'jpg']
+    ])
+    flags.native = true
+    await copyImage(metas[0])
+    expect(gallery.copied).toEqual(['image/jpeg'])
+  })
 })
 
 describe('백업 복원의 형식', () => {
@@ -125,5 +154,41 @@ describe('백업 복원의 형식', () => {
     expect(recordToMeta({ id: 5, mime: 'image/jpeg' }, PNG).mime).toBe('image/png')
     expect(recordToMeta({ id: 5, mime: 'image/jpeg' }, null).mime).toBe('image/jpeg')
     expect(recordToMeta({ id: 5, mime: 'text/html' }, null).mime).toBe('image/png')
+  })
+
+  it('합치기가 원본 없는 JPEG 기록에 원본을 채워도 JPEG으로 남김', async () => {
+    const s = await setStorageForTests(await createSqlJsDriver(), memoryFileStore())
+    const port = historyImportPort(s)
+    const row = async (id: number) =>
+      (await s.driver.query<{ mime: string; file: string | null }>('SELECT mime, file FROM images WHERE id = ?', [id]))[0]
+    await port.put({ id: 7, ts: 7, mime: 'image/jpeg' }, null)
+    await port.fillOriginal!(7, JPEG)
+    expect(await row(7)).toEqual({ mime: 'image/jpeg', file: 'images/7.png' })
+    // 내용을 알 수 없는 원본이면 기록의 JPEG을 그대로 둔다
+    await port.put({ id: 8, ts: 8, mime: 'image/jpeg' }, null)
+    await port.fillOriginal!(8, new Uint8Array([1, 2, 3, 4]))
+    expect(await row(8)).toEqual({ mime: 'image/jpeg', file: 'images/8.png' })
+    // PNG로 적힌 기록이라도 원본이 JPEG이면 JPEG
+    await port.put({ id: 9, ts: 9, mime: 'image/png' }, null)
+    await port.fillOriginal!(9, JPEG)
+    expect(await row(9)).toEqual({ mime: 'image/jpeg', file: 'images/9.png' })
+    expect((await s.history.get(7))?.mime).toBe('image/jpeg')
+  })
+})
+
+describe('기록 없는 원본 되살리기의 형식', () => {
+  const describeStub = async () => ({ width: 1, height: 1, seed: 0, model: '', prompt: '', negative: '', thumb: 'data:image/jpeg;base64,/9j/2w==' })
+
+  it('images/<id>.png 에 있는 JPEG은 JPEG으로 되살림', async () => {
+    const s = await setStorageForTests(await createSqlJsDriver(), memoryFileStore())
+    await s.files.write('images/21.png', new Blob([JPEG]))
+    await s.files.write('images/22.png', new Blob([PNG]))
+    // 경로 규칙(JPEG은 .png)에 맞지 않는 형식이면 이름대로 둔다
+    await s.files.write('images/23.webp', new Blob([JPEG]))
+    const report = await checkStorage(s)
+    expect(await recoverOrphans(s, report.orphanOriginals, describeStub, { ids: async () => [] })).toEqual({ recovered: 3, waiting: 0, present: 0 })
+    expect((await s.history.get(21))?.mime).toBe('image/jpeg')
+    expect((await s.history.get(22))?.mime).toBe('image/png')
+    expect((await s.history.get(23))?.mime).toBe('image/webp')
   })
 })
