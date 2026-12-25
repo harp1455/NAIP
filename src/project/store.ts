@@ -123,6 +123,8 @@ interface ProjectsState {
   /** 그림 넣기 — 넣은 장수와 이미 있어 건너뛴 장수 */
   addPicks: (projectId: string, list: readonly sort.NewPick[]) => { added: number; duplicates: number }
   patchPick: (projectId: string, imageId: number, patch: sort.PickPatch) => void
+  /** 여러 장을 한 번에 (sort.patchPicks). 뺌으로 바꾼 그림은 되돌릴 틈 동안 보관 한도 정리에서 남긴다 */
+  patchPicks: (projectId: string, list: readonly { id: number; patch: sort.PickPatch }[]) => void
   /** 프로젝트에서만 뺀다 (원본은 그대로) */
   removePicks: (projectId: string, imageIds: readonly number[]) => void
   markPicksExported: (projectId: string, done: readonly { id: number; path: string; bytes?: number; zip?: boolean }[]) => void
@@ -468,6 +470,11 @@ export const useProjects = create<ProjectsState>()(
           return out
         },
         patchPick: (projectId, imageId, patch) => update(projectId, (p) => sort.patchPick(p, imageId, patch)),
+        patchPicks: (projectId, list) => {
+          update(projectId, (p) => sort.patchPicks(p, list))
+          const now = Date.now()
+          for (const x of list) if (x.patch.mark === 'dropped') undoKept.set(x.id, now + UNDO_KEEP_MS)
+        },
         removePicks: (projectId, imageIds) => update(projectId, (p) => sort.removePicks(p, imageIds)),
         markPicksExported: (projectId, done) => update(projectId, (p) => sort.markPicksExported(p, done)),
         assignPickCodes: (projectId) => update(projectId, (p) => sort.assignPickCodes(p)),

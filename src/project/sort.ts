@@ -78,10 +78,19 @@ export type PickPatch = Partial<Pick<PickedImage, 'mark' | 'character' | 'situat
  * 쓰던 코드는 비워 둔다 (retiredCodes: 올린 주소가 다른 그림을 가리키지 않게)
  */
 export function patchPick(p: Project, id: number, patch: PickPatch, now = Date.now()): Project {
+  return patchPicks(p, [{ id, patch }], now)
+}
+
+/**
+ * 여러 장의 선별·이름을 한 번에 (patchPick과 같은 규칙, 그림마다 다른 고칠 것도). 선별 화면의 여러 장 고르기와 되돌리기가 쓴다
+ */
+export function patchPicks(p: Project, list: readonly { id: number; patch: PickPatch }[], now = Date.now()): Project {
+  const byId = new Map(list.map((x) => [x.id, x.patch]))
   let changed = false
   const moved: PickedImage[] = []
   const picks = projectPicks(p).map((x) => {
-    if (x.id !== id) return x
+    const patch = byId.get(x.id)
+    if (!patch) return x
     const next: PickedImage = { ...x }
     if (patch.mark && patch.mark !== x.mark) next.mark = patch.mark
     for (const k of ['character', 'situation'] as const) {
@@ -99,6 +108,14 @@ export function patchPick(p: Project, id: number, patch: PickPatch, now = Date.n
     return next
   })
   return changed ? { ...p, updatedAt: now, picks, ...retire(p, moved) } : p
+}
+
+/** 되돌리기용 — 그림들의 지금 선별·이름 (patchPicks에 그대로 넘기면 이 상태로 돌아간다. 빈 이름은 ''로 지운다) */
+export function pickSnapshot(p: Pick<Project, 'picks'>, ids: readonly number[]): { id: number; patch: PickPatch }[] {
+  const want = new Set(ids)
+  return projectPicks(p)
+    .filter((x) => want.has(x.id))
+    .map((x) => ({ id: x.id, patch: { mark: x.mark, character: x.character ?? '', situation: x.situation ?? '' } }))
 }
 
 /** 프로젝트에서 뺀다 (히스토리의 원본은 그대로). 그 그림들이 쓰던 코드는 비워 둔다 */
