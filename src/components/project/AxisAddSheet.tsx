@@ -71,6 +71,8 @@ export function insertTemplate(
   const axisAfter = next.axes.find((a) => a.id === pre.axisId)
   const labelOf = (id: string): string => axisAfter?.values.find((v) => v.id === id)?.label ?? ''
   const keptForImages = pre.excluded ? pre.added.filter((id) => !outValues.has(id) && axisAfter?.values.find((v) => v.id === id)?.groupTags) : []
+  // 그 캐릭터 조합에서 뺀 태그 없는 빈 값 (다른 캐릭터 몫으로 방금 더한 빈 값은 위 글이 말한다)
+  const baseOut = (pre.baseExcluded?.when[pre.axisId] ?? []).filter((id) => id !== pre.othersBase)
   // 빠른 시작 세트는 id로, 변형 그룹 세트는 그대로 넘긴다 (저장소가 같은 applyAxisTemplate로 넣는다)
   const r = useProjects.getState().insertAxisTemplate(p.id, t.fromGroup ? t : t.id, full)
   if (!r) return null
@@ -87,6 +89,7 @@ export function insertTemplate(
       ownTags: otherCharacters(p, t).length > 0 && adds.some((v) => v.prompt.trim()),
       othersOut: outIds.length ? nameList(p.characters.filter((c) => outIds.includes(c.id))) : undefined,
       othersBase: pre.othersBase ? labelOf(pre.othersBase) : undefined,
+      baseOut: baseOut.length ? baseOut.map(labelOf).join('·') : undefined,
       othersKept: keptForImages.length ? keptForImages.map(labelOf).join('·') : undefined,
       sharedFilled: fills,
       lifted: pre.lifted.length ? liftText(p, axisAfter, pre.lifted) : undefined
@@ -290,7 +293,7 @@ export function OthersChoice(props: { project: Project; template: AxisTemplate; 
         <span>{who} 조합만 만들기</span>
         <span className="whitespace-normal text-[11px] font-normal opacity-80">
           {base
-            ? `태그 없는 "${base}" 값을 더해 ${others} 조합은 거기서 한 벌만 만듭니다 (${who}도 "${base}" 한 벌 · 나머지는 제외 규칙)`
+            ? `태그 없는 "${base}" 값을 더해 ${others} 조합은 거기서 한 벌만 만듭니다 (${who} 조합은 자기 값만 · 나머지는 제외 규칙)`
             : `${others} × 새 값은 제외 규칙으로 뺍니다 (설정의 제외 규칙에서 지울 수 있음)`}
         </span>
       </Button>
