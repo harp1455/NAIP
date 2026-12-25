@@ -27,23 +27,26 @@ import { DirectorSheet } from './components/DirectorSheet'
 import { FragmentSheet } from './components/FragmentSheet'
 import { ScenePane } from './components/ScenePane'
 import { GenerateBar } from './components/GenerateBar'
-import { ImageViewer } from './components/ImageViewer'
 import { HistoryPane, PreviewPane, usePickHeld } from './components/Panes'
 import { ParamsSheet } from './components/ParamsSheet'
 import { PresetSheet } from './components/PresetSheet'
 import { PromptPanel, type SheetName } from './components/PromptPanel'
 import { CharRefSheet, VibeSheet } from './components/RefSheets'
-import { SettingsPane } from './components/SettingsPane'
 import { SourceSheet } from './components/SourceSheet'
 import { V5Gauge } from './components/V5Gauge'
 import { Toast } from './components/Toast'
 import { TokenLimitDialog } from './components/SendPreviewSheet'
 import { PaidAskDialog } from './components/PaidAskDialog'
 import { FolderKanban } from 'lucide-react' // ── Phase 5
-import { ProjectPane } from './components/project/ProjectPane' // ── Phase 5
 import { StorageScreens } from './components/StorageScreens'
 import { useStorageBoot } from './stores/storage'
 import { resumeOpenUploads } from './remote/uploader'
+import { lazyView, preloadWhenIdle } from './lib/lazyView'
+
+// 첫 화면에 쓰지 않는 화면은 따로 읽는다 — 앱을 연 뒤 한가할 때 미리 읽어 둔다 (lib/lazyView)
+const ImageViewer = lazyView(() => import('./components/ImageViewer').then((m) => m.ImageViewer))
+const SettingsPane = lazyView(() => import('./components/SettingsPane').then((m) => m.SettingsPane))
+const ProjectPane = lazyView(() => import('./components/project/ProjectPane').then((m) => m.ProjectPane)) // ── Phase 5
 
 type Tab = 'prompt' | 'scenes' | 'result' | 'history' | 'project' | 'settings' // ── Phase 5: project
 
@@ -218,6 +221,7 @@ export default function App(): ReactNode {
   useEffect(() => watchWorkAwake(), [])
   // 백업 알림 카드는 처음 연 날부터 14일 뒤에야 띄운다 (lib/lastBackup.ts)
   useEffect(() => noteFirstUse(), [])
+  useEffect(() => preloadWhenIdle([ImageViewer, SettingsPane, ProjectPane]), [])
 
   // .typing-hide: 글을 치는 동안 숨긴다. contents 라 감싸도 배치는 그대로다
   const bar = (

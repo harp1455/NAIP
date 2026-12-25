@@ -3,7 +3,7 @@
  * 프로젝트를 지우면 그 프로젝트의 그림이 보관 한도 보호 없이 계속 올라간다.
  */
 import { jobCounts, useUploads } from '../../remote/uploader'
-import { useExportRun } from '../project/ExportView'
+import { useExportRun } from '../../project/export-run'
 
 /** 끝나지 않은 작업 (projectId가 null이면 모든 프로젝트) — 화면에 보일 줄 */
 export function busyWork(projectId: string | null): string[] {

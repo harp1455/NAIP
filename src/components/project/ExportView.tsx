@@ -4,7 +4,6 @@
  */
 import { useEffect, useMemo, useRef, useState, type ReactNode, type Ref } from 'react'
 import { AlertTriangle, Copy, FileDown, Pencil, Plus, Trash2 } from 'lucide-react'
-import { create } from 'zustand'
 import { isNative } from '../../lib/native'
 import { copyTextWithToast } from '../../lib/share'
 import { cx } from '../../lib/util'
@@ -28,6 +27,7 @@ import {
   type PlatformPreset,
   type Project
 } from '../../project'
+import { useExportRun } from '../../project/export-run'
 import { buildExportPlan, describeSummary, existingPaths, exportPreset, projectExportTarget, runExport, type ExportSettings, type ExportSummary, type ExportTarget } from '../../project/save'
 import { Button, Empty, IconButton, Row, Section, Select, Sheet, TextInput, Toggle } from '../ui'
 import { toast } from '../../stores/toast'
@@ -67,18 +67,8 @@ const STATUS_COLOR: Record<string, string> = {
 // ── 진행 중인 내보내기 ──────────────────────────────────────────────────────
 // 화면(행렬·설정 전환, 다른 탭, 뒤로 가기)을 떠나도 내보내기는 계속되니 진행·취소·결과를 화면 밖에 둔다 —
 // 돌아와도 진행 막대와 취소가 보이고, 끝나기 전에는 두 번째 내보내기를 시작할 수 없다 (같은 그림을 _2로 또 저장하지 않게)
-
-interface RunningExport {
-  projectId: string
-  projectName: string
-  controller: AbortController
-  progress: { done: number; total: number; label: string }
-}
-
-export const useExportRun = create<{ running: RunningExport | null; summaries: Record<string, ExportSummary> }>()(() => ({
-  running: null,
-  summaries: {}
-}))
+// 스토어는 project/export-run (첫 화면이 이 화면을 끌어오지 않게)
+export { useExportRun }
 
 type ExportRunner = (o: { signal: AbortSignal; onProgress: (done: number, total: number, label: string) => void }) => Promise<ExportSummary>
 

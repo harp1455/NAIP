@@ -5,7 +5,7 @@
  *   앱을 벗어나도 이어 주는 포그라운드 서비스는 생성에만 있다 (다른 앱으로 가면 올리기는 멈출 수 있다).
  * - 이런 일이 도는 동안은 앱 업데이트 설치를 막는다 (설치하면 앱이 다시 시작돼 그 일이 끊긴다).
  */
-import { useExportRun } from '../components/project/ExportView'
+import { useExportRun } from '../project/export-run'
 import { useUploads } from '../remote/uploader'
 import { useGeneration } from '../stores/generation'
 import { useSettings } from '../stores/settings'
