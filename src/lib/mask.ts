@@ -66,3 +66,52 @@ export function maskCoverage(mask: Uint8Array): number {
   for (let i = 0; i < mask.length; i++) n += mask[i]
   return mask.length ? n / mask.length : 0
 }
+
+/** NovelAI가 마스크를 정리하는 블록 한 변 (보낼 크기 기준 px) */
+export const MASK_BLOCK = 8
+
+/**
+ * 확장·축소 한 번의 크기(편집기 픽셀) — 보낼 크기에서 블록 하나(8px) 이상이 되게. 편집기 그림이 보낼 크기보다 크면
+ * 그만큼 더 넓힌다 (원본 8px로는 큰 사진에서 블록의 1/3밖에 안 됐다)
+ */
+export function growStep(width: number, height: number, target?: { width: number; height: number }): number {
+  if (!target || !(target.width > 0 && target.height > 0)) return MASK_BLOCK
+  const scale = Math.max(width / target.width, height / target.height)
+  return Math.max(1, Math.ceil(MASK_BLOCK * scale - 1e-9))
+}
+
+/** 편집기의 붓 크기(px)가 보낼 크기에서 몇 px인지 — 크기가 거의 같으면(5% 안) null */
+export function sentBrushSize(size: number, width: number, height: number, target?: { width: number; height: number }): number | null {
+  if (!target || !(target.width > 0 && target.height > 0 && width > 0 && height > 0)) return null
+  const k = Math.sqrt((target.width * target.height) / (width * height))
+  if (Math.abs(k - 1) <= 0.05) return null
+  return Math.max(1, Math.round(size * k))
+}
+
+/** 획 조각(points[from]부터 끝까지)이 칠할 수 있는 사각형 — 붓 반지름과 경계 여유를 더해 캔버스 안으로 자른 정수 좌표 */
+export function strokeBounds(
+  points: readonly { x: number; y: number }[],
+  from: number,
+  size: number,
+  width: number,
+  height: number
+): { x: number; y: number; w: number; h: number } | null {
+  if (!points.length) return null
+  let x0 = Infinity
+  let y0 = Infinity
+  let x1 = -Infinity
+  let y1 = -Infinity
+  for (let i = Math.max(0, Math.min(from, points.length - 1)); i < points.length; i++) {
+    const p = points[i]
+    x0 = Math.min(x0, p.x)
+    y0 = Math.min(y0, p.y)
+    x1 = Math.max(x1, p.x)
+    y1 = Math.max(y1, p.y)
+  }
+  const pad = size / 2 + 2
+  const left = Math.max(0, Math.floor(x0 - pad))
+  const top = Math.max(0, Math.floor(y0 - pad))
+  const right = Math.min(width, Math.ceil(x1 + pad))
+  const bottom = Math.min(height, Math.ceil(y1 + pad))
+  return right > left && bottom > top ? { x: left, y: top, w: right - left, h: bottom - top } : null
+}

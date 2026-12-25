@@ -256,6 +256,7 @@ export function SourceSheet(props: { onClose: () => void }): ReactNode {
           width={s.width}
           height={s.height}
           mask={s.mask}
+          target={{ width, height }}
           check={(m) => tinyMaskProblem(m, width, height)}
           onSave={s.setMask}
           onClose={() => setEditing(false)}
