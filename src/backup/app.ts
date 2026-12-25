@@ -12,6 +12,7 @@ import { makeThumb, pngDataUrl, toPngBase64 } from '../lib/image'
 import { holdForRestore } from '../lib/restoring'
 import { uid } from '../lib/util'
 import { freeSpace, getStorage } from '../storage'
+import { raiseAdoptFloor } from '../project/queue'
 import { useProjects } from '../project/store'
 import type { Project } from '../project/types'
 import { nextPruneCount, useHistory } from '../stores/history'
@@ -580,6 +581,12 @@ async function applyRestoreHeld(src: RestoreSource, confirmed: RestorePlan, opts
           ? '히스토리 복원을 취소했습니다 — 그때까지 넣은 그림은 남고, 지금 히스토리는 지우지 않았습니다'
           : `히스토리 복원이 멈췄습니다: ${(error as Error).message} — 지금 히스토리는 지우지 않았습니다`
     }
+    // 들어온 그림(프로젝트 분류 표시가 붙은 것)을 다음 실행의 빠진 그림 찾기가 지금 프로젝트에 "미검토"로 붙이지 않게
+    // (복원하는 동안 생성은 막혀 있어, 지금 있는 가장 새 그림까지가 복원 전에 있던 것과 복원으로 들어온 것이다)
+    await p.importPort
+      .allIds()
+      .then((ids) => raiseAdoptFloor(Math.max(Date.now(), ids[ids.length - 1] ?? 0)))
+      .catch(() => {})
   }
 
   // 4) 화면 새로 고침 + 프로젝트가 가리키는 그림 확인

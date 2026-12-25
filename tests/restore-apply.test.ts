@@ -33,15 +33,19 @@ const ls = vi.hoisted(() => {
   return { m, failKeys }
 })
 
-import { bytesSource, memorySink, planRestore, writeNaipBackup, type BackupData } from '../src/backup'
+import { bytesSource, historyExportPort, memorySink, planRestore, writeNaipBackup, type BackupData } from '../src/backup'
 import { applyRestorePlan, collectStoreData, normalizeBackupData } from '../src/backup/stores'
+import type { HistoryMeta } from '../src/lib/db'
 import { expandMatrix } from '../src/project/matrix'
+import { ADOPT_FLOOR_KEY, adoptCutoff } from '../src/project/queue'
 import { useProjects } from '../src/project/store'
 import type { Project } from '../src/project/types'
 import { restoreBlocker } from '../src/components/BackupSheet'
 import { holdForRestore, isRestoring, RESTORING_NOTE } from '../src/lib/restoring'
 import { setStorageForTests } from '../src/storage'
 import { memoryFileStore } from '../src/storage/files'
+import { createHistoryRepo } from '../src/storage/history-repo'
+import { migrate } from '../src/storage/schema'
 import { createSqlJsDriver } from '../src/storage/sqljs'
 import { useCharacters } from '../src/stores/characters'
 import { useGeneration } from '../src/stores/generation'
@@ -221,6 +225,43 @@ describe('no generation starts while a restore is being applied', () => {
     expect(restoreBlocker({ ...none, generating: true })).toBe('생성 중에는 복원할 수 없습니다.')
     expect(restoreBlocker({ ...none, exporting: true })).toContain('내보내기')
     expect(restoreBlocker({ ...none, uploading: true })).toContain('R2 올리기')
+  })
+})
+
+describe('pictures merged in from another device are not pulled into a kept project on the next start', () => {
+  const T = 1_700_000_000_000
+
+  it('raises the adopt floor past the restored pictures, and the next start uses it', async () => {
+    const { id, key } = makeProject('p1')
+    // 다른 기기: 같은 프로젝트 id 로 분류된 그림 3장
+    const driver = await createSqlJsDriver()
+    await migrate(driver)
+    const files = memoryFileStore()
+    const repo = createHistoryRepo(driver, files)
+    const png = new Uint8Array(64).map((_, i) => i)
+    png.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 0)
+    for (let i = 1; i <= 3; i++) {
+      const meta = { id: T + i, ts: T + i, thumb: '', width: 8, height: 8, seed: i, model: 'm', kind: 't2i', prompt: 'p', negative: '', mime: 'image/png', project: { projectId: id, key, coords: {} } }
+      await repo.add(meta as unknown as HistoryMeta, new Blob([png as BlobPart], { type: 'image/png' }))
+    }
+    const sink = memorySink()
+    await writeNaipBackup({}, sink, { mode: 'full', appVersion: '0.18.0', history: historyExportPort({ driver, files }) })
+    await setStorageForTests(await createSqlJsDriver(), memoryFileStore())
+    const app = await import('../src/backup/app')
+    const src = await app.openRestoreSource({ name: 'other.naipbackup', source: bytesSource(sink.bytes()) })
+    const choice = { mode: 'merge' as const, sections: {}, history: 'merge' as const, originals: true }
+    const summary = await app.applyRestore(src, await app.planFor(src, choice), { safety: false, choice })
+    expect(summary.history).toMatchObject({ added: 3 })
+    expect(Number(ls.m.get(ADOPT_FLOOR_KEY))).toBeGreaterThanOrEqual(T + 3)
+    // 이번 실행의 찾기는 앱을 연 때의 값을 쓴다 (늦게 돌아도 지난 실행에 빠진 그림을 놓치지 않게)
+    useProjects.setState({ projects: [{ ...projectOf(id), createdAt: T - 1000 }] })
+    expect(adoptCutoff()).toBe(T - 1001)
+    // 다음 실행: 복원으로 들어온 그림보다 새 것만 찾는다
+    vi.resetModules()
+    const q = await import('../src/project/queue')
+    const st = await import('../src/project/store')
+    st.useProjects.setState({ projects: [{ ...projectOf(id), createdAt: T - 1000 }] })
+    expect(q.adoptCutoff()).toBeGreaterThanOrEqual(T + 3)
   })
 })
 
