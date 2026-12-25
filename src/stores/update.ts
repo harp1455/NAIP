@@ -14,7 +14,8 @@ export interface UpdateInfo {
   pageUrl: string
 }
 
-type Status = 'idle' | 'checking' | 'latest' | 'available' | 'downloading' | 'error'
+/** older: 최신 릴리스가 번호는 크지만 이 앱보다 옛 버전 — 업데이트로 띄우지 않고 경고만 */
+type Status = 'idle' | 'checking' | 'latest' | 'available' | 'older' | 'downloading' | 'error'
 
 interface UpdateState {
   status: Status
@@ -56,6 +57,30 @@ export function parseRelease(json: ReleaseJson): UpdateInfo | null {
   }
 }
 
+/** "1.2.3" 비교: a<b면 음수, 같으면 0, a>b면 양수 */
+export function compareVersions(a: string, b: string): number {
+  const pa = a.split('.').map(Number)
+  const pb = b.split('.').map(Number)
+  for (let i = 0; i < 3; i++) {
+    const d = (pa[i] ?? 0) - (pb[i] ?? 0)
+    if (d !== 0) return d
+  }
+  return 0
+}
+
+/**
+ * 이 앱에 견준 릴리스: newer 업데이트, older 번호만 크고 버전은 옛것(기능이 빠진 브랜치에서 올린 빌드 —
+ * 깔면 저장소를 열지 못할 수 있어 업데이트로 띄우지 않는다), same 최신. 제목에 버전이 없으면 번호로만 본다
+ */
+export function releaseKind(
+  info: Pick<UpdateInfo, 'build' | 'title'>,
+  current: { build: number; version: string } = { build: CURRENT_BUILD, version: __APP_VERSION__ }
+): 'newer' | 'older' | 'same' {
+  if (info.build <= current.build) return 'same'
+  const version = /\bNAIP\s+v?(\d+\.\d+\.\d+)\b/.exec(info.title)?.[1]
+  return version && compareVersions(version, current.version) < 0 ? 'older' : 'newer'
+}
+
 export const useUpdate = create<UpdateState>()((set, get) => ({
   status: 'idle',
   info: null,
@@ -87,7 +112,8 @@ export const useUpdate = create<UpdateState>()((set, get) => ({
       if (res.status !== 200) throw new Error(`GitHub 응답 오류 (${res.status})`)
       const info = parseRelease(JSON.parse(res.body) as ReleaseJson)
       if (!info) throw new Error('최신 릴리스에 APK가 없습니다')
-      set({ info, status: info.build > CURRENT_BUILD ? 'available' : 'latest', error: null })
+      const kind = releaseKind(info)
+      set({ info, status: kind === 'newer' ? 'available' : kind === 'older' ? 'older' : 'latest', error: null })
     } catch (e) {
       // 자동 확인은 조용히 실패한다 (오프라인 등) — 직접 눌렀을 때만 알린다
       if (!silent) set({ status: 'error', error: (e as Error).message })
@@ -95,7 +121,7 @@ export const useUpdate = create<UpdateState>()((set, get) => ({
   },
   install: async () => {
     const { info, status } = get()
-    if (!info || status === 'downloading') return
+    if (!info || status === 'downloading' || releaseKind(info) !== 'newer') return
     const token = useSettings.getState().githubToken || undefined
     set({ status: 'downloading', progress: 0, error: null })
     try {

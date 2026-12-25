@@ -5,7 +5,7 @@ import { useProjects } from '../project/store'
 import { useTagUsage } from '../stores/tagUsage'
 import { useHistory } from '../stores/history'
 import { anlasOf, DELAY_MAX, DELAY_MIN, useSettings } from '../stores/settings'
-import { CURRENT_BUILD, useUpdate } from '../stores/update'
+import { CURRENT_BUILD, releaseKind, useUpdate } from '../stores/update'
 import { useGeneration } from '../stores/generation'
 import { BUILTIN_RESOLUTIONS } from '../nai/resolutionList'
 import { ResolutionListSheet } from './ResolutionListSheet'
@@ -108,7 +108,7 @@ function UpdateGroup(): ReactNode {
   const u = useUpdate()
   const generating = useGeneration((g) => g.running)
   const [showToken, setShowToken] = useState(false)
-  const newer = u.info !== null && u.info.build > CURRENT_BUILD
+  const newer = u.info !== null && releaseKind(u.info) === 'newer'
   const busy = u.status === 'checking' || u.status === 'downloading'
   return (
     <Group title="앱 업데이트">
@@ -121,6 +121,8 @@ function UpdateGroup(): ReactNode {
               ? `새 버전이 있습니다: ${u.info!.title}`
               : u.status === 'latest'
                 ? '최신 버전입니다'
+                : u.status === 'older'
+                  ? '최신 릴리스가 이 앱보다 옛 버전입니다'
                 : '앱을 열 때마다 자동으로 확인합니다'
         }
       >
@@ -133,10 +135,15 @@ function UpdateGroup(): ReactNode {
           {u.error}
         </p>
       )}
+      {u.status === 'older' && u.info && (
+        <p role="alert" className="mb-2 rounded-md bg-danger/15 px-2.5 py-1.5 text-xs text-danger">
+          {`최신 릴리스 ${u.info.title} — 이 앱(${__APP_VERSION__})보다 옛 버전이라 업데이트로 띄우지 않습니다. 깔면 저장소를 열지 못하거나 기능이 빠질 수 있습니다.`}
+        </p>
+      )}
       {newer && (
         <div className="mb-2 rounded-lg border border-accent bg-accent/10 p-2.5">
           {u.info!.notes && (
-            <p className="mb-2 line-clamp-6 whitespace-pre-wrap break-words text-xs text-fg">{u.info!.notes}</p>
+            <p className="mb-2 max-h-60 overflow-y-auto whitespace-pre-wrap break-words text-xs text-fg">{u.info!.notes}</p>
           )}
           <Button
             variant="primary"
