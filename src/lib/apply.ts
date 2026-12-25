@@ -34,6 +34,8 @@ export interface Importable {
   detail: string
   negative: string
   params: Partial<Params>
+  /** params.model이 그림의 Source 해시로 확인한 것이 아니라 버전만 맞춘 추정인지 (기본 체크하지 않는다) */
+  modelGuessed?: boolean
   seed?: number
   chars: {
     name?: string
@@ -178,6 +180,7 @@ export function fromMetadata(m: ImportedSettings): Importable {
       transparentBackground: m.transparentBackground,
       ...(size ?? {})
     },
+    ...(m.modelGuessed && m.model ? { modelGuessed: true } : {}),
     ...(m.seed !== undefined ? { seed: m.seed } : {}),
     chars: m.characters,
     ...(m.vibes.length ? { vibes: m.vibes } : {}),
@@ -207,13 +210,19 @@ export function defaultCastFrom(data: Importable): CastFrom {
 /**
  * 시트를 열 때 미리 체크해 둘 항목. 시드(같은 그림을 다시 뽑게 된다)와 바이브(지금 켜 둔 바이브가 바뀐다)는 빼 둔다.
  * 씬 프롬프트도 빼 둔다 — 메인 프롬프트(와 새 프리셋)에 씬 글이 들어가면 씬 탭에서 만들 때 두 번 붙는다 (0.13.1도 메인만 되살렸다).
- * 지금 출연 슬롯에 고정이 아닌 것(무작위·순차·확률)이 있으면 캐릭터도 빼 둔다 — 공들인 뽑기 설정을 무심코 바꾸지 않게
+ * 지금 출연 슬롯에 고정이 아닌 것(무작위·순차·확률)이 있으면 캐릭터도 빼 둔다 — 공들인 뽑기 설정을 무심코 바꾸지 않게.
+ * 모델을 버전만 맞춰 추정했으면(Source 해시를 모름) 모델도 빼 둔다
  */
 export function defaultParts(data: Importable, slots: readonly Pick<CastSlot, 'mode'>[]): Set<ImportPart> {
   const keepCast = slots.some((s) => s.mode !== 'fixed')
   return new Set(
     availableParts(data).filter(
-      (p) => p !== 'seed' && p !== 'vibes' && p !== 'scene' && !(p === 'chars' && keepCast)
+      (p) =>
+        p !== 'seed' &&
+        p !== 'vibes' &&
+        p !== 'scene' &&
+        !(p === 'chars' && keepCast) &&
+        !(p === 'model' && data.modelGuessed)
     )
   )
 }
@@ -431,6 +440,9 @@ function importPatch(data: Importable, parts: ReadonlySet<ImportPart>): Partial<
     }
   }
   if (parts.has('scene') && data.scene?.size) Object.assign(patch, data.scene.size)
+  // 네거티브는 UC 프리셋 뒤에 붙어 갔다 (외부 그림은 프리셋 문구를 벗긴 나머지) — 퀄리티 항목을 끄고 네거티브만 골라도
+  // 그 그림의 프리셋을 함께 넣어야 보내는 UC가 그림과 같다
+  if (parts.has('negative') && data.params.ucPreset !== undefined) patch.ucPreset = data.params.ucPreset
   return patch
 }
 

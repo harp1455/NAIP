@@ -90,6 +90,10 @@ export function matchesSearch(text: string, terms: string[]): boolean {
   return terms.length > 0 && terms.every((t) => text.includes(t))
 }
 
+/**
+ * 앱 안 원본 파일의 확장자. 분류로 가져온 JPEG도 예전부터 images/<id>.png에 있으므로 바꾸지 않는다
+ * (밖으로 내보내는 이름은 lib/native.ts imageExt가 내용대로 jpg를 붙인다)
+ */
 export function extOf(mime: string): string {
   return mime === 'image/webp' ? 'webp' : 'png'
 }

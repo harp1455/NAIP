@@ -6,6 +6,9 @@
  * NAIS3 가 이 파일을 가져오면 들어 있는 표를 통째로 바꾼다 (repo.ts restoreBackupDatabase).
  * 그래서 데이터가 없는 섹션의 표는 넣지 않는다.
  */
+import { joinPromptParts } from '../../nai/cast'
+import { stripDisabled } from '../../nai/disabled'
+import { removeComments } from '../../nai/presets'
 import { fromBase64, sniffImage, utf8 } from '../bytes'
 import type { ByteSink } from '../io'
 import type { ReportLine } from '../report'
@@ -46,6 +49,68 @@ function n(v: unknown, fallback: number): number {
 function joinPrompt(...parts: string[]): string {
   return parts.filter((p) => p.trim()).join(', ')
 }
+
+const isHashLine = (line: string): boolean => line.trimStart().startsWith('#')
+const hasMarks = (text: string): boolean => text.includes('/*') || text.split('\n').some(isHashLine)
+
+/** NAIS3 가 보낼 때 하는 정리 (nai-presets.ts removeComments) — # 줄만 지운다. 꺼 둔 글(/* *\/) 문법은 NAIS3 에 없다 */
+function nais3Clean(text: string): string {
+  return text
+    .split('\n')
+    .filter((l) => !isHashLine(l))
+    .join('\n')
+}
+
+/**
+ * 칸 하나를 NAIS3 용으로 — 꺼 둔 글은 빼고 처음·끝의 # 줄·빈 줄은 뗀다.
+ * NAIS3 는 칸·씬을 ", "로 이은 뒤에 # 줄을 지우므로, 끝 줄이 주석이면 뒤 칸이 그 줄에 붙어 함께 지워지고
+ * 첫 줄이 주석이면 앞 칸 뒤에 붙어 주석 글이 그대로 간다
+ */
+function nais3Part(text: string): string {
+  const lines = stripDisabled(text).split('\n')
+  while (lines.length && (!lines[0].trim() || isHashLine(lines[0]))) lines.shift()
+  while (lines.length && (!lines[lines.length - 1].trim() || isHashLine(lines[lines.length - 1]))) lines.pop()
+  return lines.join('\n')
+}
+
+/**
+ * NAIS3 로 넘길 프롬프트 — NAIS3 가 보낼 글이 NAIP 가 보내는 글(sent)과 같게.
+ * 꺼 둔 글과 칸 처음·끝의 # 줄을 빼고 이어 보고(가운데 # 메모는 남는다), 그래도 다르면 # 줄까지 뺀 칸들을 넘긴다.
+ * parts: NAIS3 가 다시 이어 붙일 칸들 (prompt_parts_json·promptParts). changed: 예전처럼 그대로 이은 것(old)과 달라졌는지
+ */
+function nais3Prompt(raw: string[], sent: string, old = joinPrompt(...raw)): { text: string; parts: string[]; changed: boolean } {
+  const kept = raw.map(nais3Part)
+  const keptText = joinPrompt(...kept)
+  const ok = nais3Clean(keptText).trim() === sent.trim()
+  const text = ok ? keptText : sent
+  return { text, parts: ok ? kept : raw.map((p) => removeComments(p)), changed: text !== old && raw.some(hasMarks) }
+}
+
+/** NAIP 메인·프리셋 프롬프트가 보내는 글 (stores/prompt.ts mergePromptParts — 스토어를 끌어오지 않게 같은 규칙) */
+function mergeParts(parts: string[]): string {
+  return parts
+    .map((p) => removeComments(p))
+    .filter((p) => p.trim())
+    .join(', ')
+}
+
+/** 칸 하나짜리 (네거티브·씬 프롬프트) */
+function nais3Field(raw: string): { text: string; changed: boolean } {
+  const r = nais3Prompt([raw], removeComments(raw), raw)
+  return { text: r.text, changed: r.changed }
+}
+
+/** 조각 내용 — 줄마다 후보라 # 줄은 NAIS3 도 줄째 뺀다. 꺼 둔 글만 빼고, 후보 줄이 NAIP 와 다르면 # 줄까지 뺀 줄들로 */
+function nais3Fragment(content: string): { text: string; changed: boolean } {
+  if (!content.includes('/*')) return { text: content, changed: false }
+  const lines = (t: string): string[] => t.split('\n').map((l) => l.trim()).filter((l) => l && !l.startsWith('#'))
+  const naip = lines(removeComments(content))
+  const kept = stripDisabled(content)
+  const text = lines(kept).join('\n') === naip.join('\n') ? kept : naip.join('\n')
+  return { text, changed: text !== content }
+}
+
+const MARKS_LOST = '꺼 둔 글(/* */)과 칸 처음·끝의 # 주석 줄을 빼고 내보냄 — NAIS3 는 /* */ 를 모르고, 칸을 이은 뒤 # 줄을 지워 뒤 칸까지 사라짐'
 
 const PARAM_KEYS = ['model', 'width', 'height', 'steps', 'cfgScale', 'cfgRescale', 'sampler', 'noiseSchedule', 'variety', 'qualityToggle', 'ucPreset']
 /** NAIS3 메인 화면(GenerationRequest)에는 있지만 프리셋(PresetParams)에는 없는 파라미터 */
@@ -139,15 +204,18 @@ export function naipToNais3(data: BackupData, opts: { sections?: readonly Nais3E
       if (split && (s(c.additional).trim() || s(c.detail).trim())) {
         lost.add('캐릭터', '고정·가변·디테일 3분할 — NAIS3 에서는 프롬프트 한 칸으로 합침', name)
       }
-      const prompt = split ? joinPrompt(s(c.base), ...picked, s(c.additional), s(c.detail)) : s(c.prompt)
+      const raw = split ? [s(c.base), ...picked, s(c.additional), s(c.detail)] : [s(c.prompt)]
+      const prompt = nais3Prompt(raw, split ? joinPromptParts(raw) : removeComments(s(c.prompt)))
+      const negative = nais3Field(s(c.negative))
+      if (prompt.changed || negative.changed) lost.add('캐릭터', MARKS_LOST, name)
       const extra = extraKeys(c, ['id', 'name', 'folderId', 'prompt', 'negative', 'base', 'additional', 'detail', 'variations'])
       if (extra.length) lost.add('캐릭터', `NAIP 전용 캐릭터 항목(${extra.join(', ')})`, name)
       const folderId = typeof c.folderId === 'number' ? (folderIds.get(c.folderId) ?? null) : null
       return {
         id,
         name,
-        prompt,
-        negative_prompt: s(c.negative),
+        prompt: prompt.text,
+        negative_prompt: negative.text,
         settings_json: '{}',
         sort_order: i,
         enabled: e?.enabled ? 1 : 0,
@@ -181,14 +249,17 @@ export function naipToNais3(data: BackupData, opts: { sections?: readonly Nais3E
       const extra = extraKeys(p, ['id', 'name', 'base', 'detail', 'negative', 'params'])
       if (extra.length) lost.add('프롬프트 프리셋', `NAIP 전용 프리셋 항목(${extra.join(', ')})`, name)
       if (isObj(p.params) && p.params.transparentBackground === true) lost.add('프롬프트 프리셋', '배경 투명 — NAIS3 프리셋에는 이 설정이 없음', name)
+      const prompt = nais3Prompt([s(p.base), s(p.detail)], mergeParts([s(p.base), s(p.detail)]))
+      const negative = nais3Field(s(p.negative))
+      if (prompt.changed || negative.changed) lost.add('프롬프트 프리셋', MARKS_LOST, name)
       return {
         id: i + 1,
         name,
-        prompt: joinPrompt(s(p.base), s(p.detail)),
-        negative_prompt: s(p.negative),
+        prompt: prompt.text,
+        negative_prompt: negative.text,
         sort_order: i,
         params_json: params ? JSON.stringify(params) : null,
-        prompt_parts_json: JSON.stringify({ base: s(p.base), additional: '', detail: s(p.detail) })
+        prompt_parts_json: JSON.stringify({ base: prompt.parts[0], additional: '', detail: prompt.parts[1] })
       }
     })
     use('prompt_presets', rows)
@@ -211,10 +282,12 @@ export function naipToNais3(data: BackupData, opts: { sections?: readonly Nais3E
       for (let k = 2; taken.has(name); k++) name = `${base}-${k}`
       taken.add(name)
       if (name !== base) lost.add('조각', 'NAIS3 는 폴더가 달라도 조각 이름이 겹칠 수 없어 이름을 바꿈 — <이름> 참조를 확인하세요', `${base} → ${name}`)
+      const content = nais3Fragment(s(f.content))
+      if (content.changed) lost.add('조각', '꺼 둔 글(/* */) — NAIS3 에 없는 문법이라 빼고 내보냄', name)
       return {
         id: i + 1,
         name,
-        content: s(f.content),
+        content: content.text,
         sort_order: i,
         folder_id: typeof f.folderId === 'number' ? (folderIds.get(f.folderId) ?? null) : null
       }
@@ -260,12 +333,15 @@ export function naipToNais3(data: BackupData, opts: { sections?: readonly Nais3E
       const extra = extraKeys(x, ['id', 'name', 'folderId', 'prompt', 'negative', 'size', 'cast', 'castCenters', 'reserve'])
       if (extra.length) lost.add('씬', `NAIP 전용 씬 항목(${extra.join(', ')})`, name)
       const reserve = Math.max(0, Math.round(n(x.reserve, 0)))
+      const scenePrompt = nais3Field(s(x.prompt))
+      const sceneNegative = nais3Field(s(x.negative))
+      if (scenePrompt.changed || sceneNegative.changed) lost.add('씬', MARKS_LOST, name)
       return {
         id: i + 1,
         preset_id: preset,
         name,
-        prompt: s(x.prompt),
-        negative_prompt: s(x.negative),
+        prompt: scenePrompt.text,
+        negative_prompt: sceneNegative.text,
         width: size?.width ?? mainSize.width,
         height: size?.height ?? mainSize.height,
         sort_order: order,
@@ -398,10 +474,14 @@ export function naipToNais3(data: BackupData, opts: { sections?: readonly Nais3E
   if (want.has('prompt') && prompt) {
     const params = isObj(prompt.params) ? prompt.params : {}
     const seedNum = Number(s(prompt.seed))
+    const raw = [s(prompt.base), s(prompt.additional), s(prompt.detail)]
+    const main = nais3Prompt(raw, mergeParts(raw))
+    const negative = nais3Field(s(prompt.negative))
+    if (main.changed || negative.changed) lost.add('작업 중인 프롬프트', MARKS_LOST)
     const request: Obj = {
-      prompt: joinPrompt(s(prompt.base), s(prompt.additional), s(prompt.detail)),
-      promptParts: { base: s(prompt.base), additional: s(prompt.additional), detail: s(prompt.detail) },
-      negativePrompt: s(prompt.negative),
+      prompt: main.text,
+      promptParts: { base: main.parts[0], additional: main.parts[1], detail: main.parts[2] },
+      negativePrompt: negative.text,
       ...Object.fromEntries([...PARAM_KEYS, ...MAIN_ONLY_PARAM_KEYS].filter((k) => params[k] !== undefined).map((k) => [k, params[k]])),
       seed: s(prompt.seed).trim() && Number.isInteger(seedNum) && seedNum >= 0 ? seedNum : -1,
       useCoords: anyCenter

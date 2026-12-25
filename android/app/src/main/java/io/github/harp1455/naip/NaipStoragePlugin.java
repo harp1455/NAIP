@@ -514,7 +514,7 @@ public class NaipStoragePlugin extends Plugin {
                     java.util.Arrays.sort(old, (a, b) -> Long.compare(b.lastModified(), a.lastModified()));
                     for (int i = 1; i < old.length; i++) old[i].delete();
                 }
-                String ext = "image/webp".equals(mimeType) ? ".webp" : ".png";
+                String ext = "image/webp".equals(mimeType) ? ".webp" : "image/jpeg".equals(mimeType) ? ".jpg" : ".png";
                 File file = new File(dir, "NAIP_" + System.currentTimeMillis() + ext);
                 try (InputStream in = new FileInputStream(src); OutputStream out = new FileOutputStream(file)) {
                     copy(in, out);

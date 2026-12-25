@@ -40,7 +40,11 @@ export async function shareHistoryImages(metas: HistoryMeta[]): Promise<void> {
       return
     }
     const files = []
-    for (const m of metas) files.push({ blob: await exportBlob(m), fileName: fileNameFor(m.id, m.seed, m.mime) })
+    // 메타데이터를 지우면 PNG로 다시 만들어지므로 이름은 내보내는 그림의 형식으로 정한다
+    for (const m of metas) {
+      const blob = await exportBlob(m)
+      files.push({ blob, fileName: fileNameFor(m.id, m.seed, blob.type || m.mime) })
+    }
     await shareImages(files)
   } catch (e) {
     // 사용자가 공유 창을 그냥 닫은 경우는 알리지 않는다

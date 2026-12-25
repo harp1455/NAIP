@@ -33,7 +33,9 @@ export interface AnlasEstimate {
 }
 
 const VIBE_ENCODE_COST = 2
-const MEDIUM_EFFORT_STEP_FACTOR = 1 / 1.06521739
+/** V5 Full Medium 웹 가격식 (NAIS3 59c955a): (상수항 + 스텝항×23) / 1.75, 올림 없음 */
+const MEDIUM_EFFORT_STEP_TERMS = 23
+const MEDIUM_EFFORT_DIVISOR = 1.75
 const CHARREF_COST = 5
 
 function freeEligible(input: AnlasEstimateInput): boolean {
@@ -50,8 +52,11 @@ export function estimateAnlas(input: AnlasEstimateInput): AnlasEstimate {
   const strength = input.strength ?? 1
   const medium = isMediumEffortModel(input.model ?? '')
   const steps = effectiveSteps(input.model ?? '', input.steps)
-  const stepFactor = medium ? MEDIUM_EFFORT_STEP_FACTOR : 1
-  let base = Math.ceil(2.951823174884865e-6 * px + 5.753298233447344e-7 * px * steps * stepFactor)
+  // V5 Full Medium은 올림 없이 계산하고 ×1.5 뒤에만 올린다. 그 외: ceil(상수항 + 스텝항×steps)
+  let base = medium
+    ? (2.951823174884865e-6 * px + 5.753298233447344e-7 * px * MEDIUM_EFFORT_STEP_TERMS) /
+      MEDIUM_EFFORT_DIVISOR
+    : Math.ceil(2.951823174884865e-6 * px + 5.753298233447344e-7 * px * steps)
   const isV5 = input.model?.startsWith('nai-diffusion-5-') ?? false
   if (isV5) base *= 1.5
   const perImage = Math.max(Math.ceil(base * strength), 2)

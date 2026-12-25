@@ -427,8 +427,8 @@ export function CharacterSheet(props: { onClose: () => void; initialTab?: Charac
               defaultOpen={SHEET_SECTIONS.position.defaultOpen}
               icon={<MapPin size={16} className="shrink-0 text-accent" />}
               title="위치 정하기"
-              summary={placed ? `${placed}자리 지정` : '모두 AI 선택'}
-              hint={placed ? `${placed}자리 지정` : '모두 AI 선택'}
+              summary={placed ? `${placed}자리 지정${placed < enabled.length ? ' · 나머지 가운데' : ''}` : '모두 AI 선택'}
+              hint={placed ? `${placed}자리 지정${placed < enabled.length ? ' · 나머지 가운데' : ''}` : '모두 AI 선택'}
             >
               <div className="py-1">
                 <PositionCanvas
