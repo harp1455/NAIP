@@ -401,6 +401,8 @@ export async function runExport(
       return summary
     }
     summary.where = file.name
+    // 코드 목록(codes.txt·목록 파일)에 쓸 코드를 먼저 저장한다 (갤러리와 같이) — 쓰는 동안 R2 올리기가 같은 그림에 다른 코드를 매기지 않게
+    saveCodes()
     let n = 0
     async function* entries(): AsyncGenerator<ZipEntryInput> {
       for (const entry of todo) {
@@ -431,7 +433,6 @@ export async function runExport(
     try {
       await writeZip(entries(), new BufferedSink(file), { signal: o.signal })
       if (done.length) saveRecords(done)
-      saveCodes()
     } catch (e) {
       // ZIP은 쓰다 만 파일을 지운다 — 아무것도 내보내지 않은 것으로
       summary.cancelled = (e as Error)?.name === 'AbortError' || o.signal.aborted
