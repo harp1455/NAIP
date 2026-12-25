@@ -193,7 +193,7 @@ const NOTIFY_ASKED = 'naip.notifyAsked'
 
 /**
  * 첫 백그라운드 생성 때 한 번만 알림 권한을 묻는다 (진행 알림·"중지" 단추·멈춤 알림이 보이게). 그 뒤로는 묻지 않는다 —
- * 꺼져 있으면 설정 → 생성에 알림 줄이 나와 거기서 켠다 (components/NotifyRow.tsx)
+ * 꺼져 있으면 설정 → 대량 생성에 알림 줄이 나와 거기서 켠다 (components/NotifyRow.tsx)
  */
 function askNotificationsOnce(): void {
   try {
