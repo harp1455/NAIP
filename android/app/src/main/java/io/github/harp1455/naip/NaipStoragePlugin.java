@@ -29,7 +29,6 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.util.Locale;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -48,8 +47,12 @@ public class NaipStoragePlugin extends Plugin {
 
     private static final String TAG = "NaipStorage";
     private static final String DB_NAME = "naip-history.db";
-    private final ExecutorService dbExecutor = Executors.newSingleThreadExecutor();
-    private final ExecutorService fileExecutor = Executors.newFixedThreadPool(2);
+    /**
+     * 일이 없으면 스레드를 놓는 풀 — 액티비티가 다시 만들어질 때마다 새 플러그인이 풀을 만들어도 옛 풀의 스레드가 남지 않는다.
+     * DB 는 한 줄로 (넣은 순서대로 하나씩), 파일은 둘까지 (NativeHelpers.idlePool)
+     */
+    private final ExecutorService dbExecutor = NativeHelpers.idlePool(1, 30_000);
+    private final ExecutorService fileExecutor = NativeHelpers.idlePool(2, 30_000);
     private SQLiteDatabase db;
 
     private SQLiteDatabase db() {
@@ -72,6 +75,7 @@ public class NaipStoragePlugin extends Plugin {
 
     @Override
     protected void handleOnDestroy() {
+        // 풀은 닫지 않는다 — 쉬면 스레드를 스스로 놓는다. 닫으면 그 사이 이미 줄 선 호출이 거절돼 앱이 죽는다 (NativeHelpers.idlePool)
         dbExecutor.execute(() -> {
             if (db != null && db.isOpen()) db.close();
         });
@@ -492,7 +496,10 @@ public class NaipStoragePlugin extends Plugin {
             } catch (NaipNativePlugin.OverwriteDenied e) {
                 call.reject(e.getMessage(), "OVERWRITE_DENIED", e);
             } catch (Exception e) {
-                call.reject("save failed: " + e.getMessage(), e);
+                // 실패한 새 항목은 writeMedia(insertPublished)가 지운다.
+                // 코드는 JS(src/lib/native.ts nativeError)가 한국어 문구로 바꾼다. "원본 파일이 없습니다"는 문구로도 가린다 (lib/save.ts)
+                String code = "원본 파일이 없습니다".equals(e.getMessage()) ? "MISSING_ORIGINAL" : NativeHelpers.isNoSpace(e) ? "NO_SPACE" : "SAVE_FAILED";
+                call.reject("save failed: " + e.getMessage(), code, e);
             }
         });
     }
@@ -526,7 +533,8 @@ public class NaipStoragePlugin extends Plugin {
                 clipboard.setPrimaryClip(clip);
                 call.resolve();
             } catch (Exception e) {
-                call.reject("copy failed: " + e.getMessage(), e);
+                String code = "원본 파일이 없습니다".equals(e.getMessage()) ? "MISSING_ORIGINAL" : NativeHelpers.isNoSpace(e) ? "NO_SPACE" : "COPY_FAILED";
+                call.reject("copy failed: " + e.getMessage(), code, e);
             }
         });
     }
@@ -539,6 +547,8 @@ public class NaipStoragePlugin extends Plugin {
             try {
                 File dir = new File(getContext().getCacheDir(), "share");
                 if (!dir.exists() && !dir.mkdirs()) throw new IOException("cannot create cache dir");
+                // 지난 공유 사본은 하루 뒤에 지운다 (지우지 않으면 공유할 때마다 원본 크기로 쌓인다)
+                NativeHelpers.pruneOlderThan(dir, System.currentTimeMillis(), 24L * 60 * 60 * 1000);
                 JSArray uris = new JSArray();
                 for (int i = 0; i < items.length(); i++) {
                     JSONObject item = items.getJSONObject(i);
@@ -555,7 +565,8 @@ public class NaipStoragePlugin extends Plugin {
                 out.put("uris", uris);
                 call.resolve(out);
             } catch (Exception e) {
-                call.reject("share failed: " + e.getMessage(), e);
+                String code = "원본 파일이 없습니다".equals(e.getMessage()) ? "MISSING_ORIGINAL" : NativeHelpers.isNoSpace(e) ? "NO_SPACE" : "SHARE_FAILED";
+                call.reject("share failed: " + e.getMessage(), code, e);
             }
         });
     }

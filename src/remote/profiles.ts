@@ -50,11 +50,15 @@ export const BLANK_PROFILE: Omit<R2Profile, 'id'> = {
   checkAfterUpload: true
 }
 
-/** 'img.example.com/' → 'https://img.example.com' (경로가 있으면 남긴다) */
+/**
+ * 'img.example.com/' → 'https://img.example.com' (경로가 있으면 남긴다). 'http://'도 https로 바꾼다 — 휴대폰은 평문(http) 연결을
+ * 막아 공개 주소 확인이 늘 "네트워크 끊김"이 되고, 채팅 플랫폼(https)에 http 이미지 주소가 박힌다. R2 사용자 도메인은 https로 열린다
+ */
 export function cleanPublicBase(raw: string): string {
   let s = raw.trim()
   if (!s) return ''
-  if (!/^https?:\/\//i.test(s)) s = `https://${s}`
+  s = s.replace(/^http:\/\//i, 'https://')
+  if (!/^https:\/\//i.test(s)) s = `https://${s}`
   return s.replace(/\/+$/, '')
 }
 
@@ -86,7 +90,7 @@ export function cleanProfile(p: Omit<R2Profile, 'id'>): Omit<R2Profile, 'id'> {
 export function profileProblem(p: Omit<R2Profile, 'id'>): string | null {
   if (!/^[0-9a-f]{32}$/.test(p.accountId.trim().toLowerCase())) return 'Account ID는 Cloudflare 대시보드의 32자리 16진수입니다'
   if (!/^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/.test(p.bucket.trim())) return '버킷 이름은 소문자·숫자·- 3~63자입니다'
-  if (p.publicBase.trim() && !/^https?:\/\/[^/\s]+\.[^/\s]+/i.test(cleanPublicBase(p.publicBase))) return '공개 주소가 주소 모양이 아닙니다 (예: https://img.example.com)'
+  if (p.publicBase.trim() && !/^https:\/\/[^/\s]+\.[^/\s]+/i.test(cleanPublicBase(p.publicBase))) return '공개 주소가 주소 모양이 아닙니다 (예: https://img.example.com)'
   return null
 }
 
@@ -159,7 +163,10 @@ export const useR2 = create<R2State>()(
       merge: (persisted, current) => {
         const p = (persisted ?? {}) as Partial<R2State>
         const profiles = Array.isArray(p.profiles)
-          ? p.profiles.filter((x): x is R2Profile => !!x && typeof x.id === 'string').map((x) => ({ ...BLANK_PROFILE, ...x }))
+          ? p.profiles
+              .filter((x): x is R2Profile => !!x && typeof x.id === 'string')
+              // 예전에 받아 둔 http:// 공개 주소도 https로 (cleanPublicBase)
+              .map((x) => ({ ...BLANK_PROFILE, ...x, publicBase: cleanPublicBase(String(x.publicBase ?? '')) }))
           : []
         const defaultId = profiles.some((x) => x.id === p.defaultId) ? (p.defaultId as string) : (profiles[0]?.id ?? null)
         const tests: Record<string, R2TestNote> = {}

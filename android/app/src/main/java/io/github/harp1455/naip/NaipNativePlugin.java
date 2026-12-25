@@ -1,7 +1,9 @@
 package io.github.harp1455.naip;
 
 import android.Manifest;
+import android.app.NotificationChannel;
 import android.app.NotificationManager;
+import android.app.PendingIntent;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.ContentResolver;
@@ -9,25 +11,32 @@ import android.content.ContentUris;
 import android.content.ContentValues;
 import android.content.Intent;
 import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
-import androidx.core.app.ActivityCompat;
+import androidx.core.app.NotificationCompat;
+import androidx.core.app.NotificationManagerCompat;
 import androidx.core.content.FileProvider;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.MediaStore;
+import android.provider.Settings;
 import android.util.Base64;
 import android.view.HapticFeedbackConstants;
 import android.view.WindowManager;
 import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
+import com.getcapacitor.PermissionState;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
+import com.getcapacitor.annotation.Permission;
+import com.getcapacitor.annotation.PermissionCallback;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
@@ -36,6 +45,7 @@ import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Locale;
@@ -60,9 +70,21 @@ import java.util.concurrent.Executors;
  * - readClipboard: 프롬프트 칸의 붙여넣기 버튼 (웹뷰는 클립보드 읽기 권한이 없음)
  * - startJob / updateJob / stopJob: 백그라운드 생성용 포그라운드 서비스와 진행·완료 알림. 생성 중인데 서비스 없이 뒤에
  *   있으면(시간 한도 등) jobHold 이벤트로 웹뷰의 새 요청을 멈추고, 앱을 열면 서비스를 다시 띄운 뒤 풀어 준다 (GenerationJob)
+ * - notificationStatus / requestNotifications: 알림 권한 상태와 켜기 (설정 화면, 첫 백그라운드 생성 때 한 번)
  */
-@CapacitorPlugin(name = "NaipNative")
+@CapacitorPlugin(
+    name = "NaipNative",
+    permissions = { @Permission(strings = { Manifest.permission.POST_NOTIFICATIONS }, alias = "notifications") }
+)
 public class NaipNativePlugin extends Plugin {
+
+    /** 받은 업데이트 APK (cache/updates) — 같은 내용(SHA-256)이 이미 있으면 다시 받지 않는다 */
+    private static final String UPDATE_FILE = "NAIP-update.apk";
+    /** 앱이 뒤에 있어 설치 화면을 못 띄웠을 때의 "업데이트 준비됨" 알림 */
+    private static final int ID_UPDATE = 3;
+    private static final String CHANNEL_UPDATE = "naip_update";
+    /** 공유 사본(cache/share)은 이만큼 지나면 지운다 — 받는 앱이 다 읽을 시간은 넉넉히 */
+    private static final long SHARE_KEEP_MS = 24L * 60 * 60 * 1000;
 
     /**
      * 갤러리 저장·클립보드 복사는 여기서 한 줄로 한다 — Capacitor 플러그인 스레드(모든 플러그인이 함께 씀)에서 base64를 풀고
@@ -115,12 +137,36 @@ public class NaipNativePlugin extends Plugin {
     @Override
     public void load() {
         GenerationJob.get().attach(jobHost);
+        // 쌓인 캐시를 치운다 (하루 지난 공유 사본, 이미 설치한 업데이트 APK)
+        new Thread(this::pruneCache).start();
+    }
+
+    /** 공유 사본은 하루 뒤에, 받은 업데이트 APK는 설치를 마쳤거나(이 앱과 같거나 낮은 빌드) 읽을 수 없으면 지운다 */
+    private void pruneCache() {
+        try {
+            File cache = getContext().getCacheDir();
+            long now = System.currentTimeMillis();
+            NativeHelpers.pruneOlderThan(new File(cache, "share"), now, SHARE_KEEP_MS);
+            File updates = new File(cache, "updates");
+            // 받다 만 파일 — 한 시간 넘게 그대로면 끊긴 것
+            File part = new File(updates, UPDATE_FILE + ".part");
+            if (part.isFile() && now - part.lastModified() > 60L * 60 * 1000) part.delete();
+            File apk = new File(updates, UPDATE_FILE);
+            if (!apk.isFile()) return;
+            PackageManager pm = getContext().getPackageManager();
+            PackageInfo got = pm.getPackageArchiveInfo(apk.getPath(), 0);
+            PackageInfo mine = pm.getPackageInfo(getContext().getPackageName(), 0);
+            if (got == null || got.getLongVersionCode() <= mine.getLongVersionCode()) apk.delete();
+        } catch (Exception ignored) {
+            // 치우지 못해도 다음에 연 때 다시 한다 (설정 → 캐시 비우기로도 지운다)
+        }
     }
 
     @Override
     protected void handleOnResume() {
-        // 앱으로 돌아오면 완료·멈춤 알림은 더 필요 없다
+        // 앱으로 돌아오면 완료·멈춤 알림은 더 필요 없다 (받은 업데이트는 화면 위 배너에서 설치한다)
         getContext().getSystemService(NotificationManager.class).cancel(GenerationService.ID_DONE);
+        getContext().getSystemService(NotificationManager.class).cancel(ID_UPDATE);
         // 시간 한도 등으로 서비스 없이 멈춘 생성이 있으면 지금(앞에 있을 때) 서비스를 다시 띄우고 웹뷰에 "이어서"를 보낸다
         GenerationJob.get().onResume();
     }
@@ -138,13 +184,57 @@ public class NaipNativePlugin extends Plugin {
 
     @PluginMethod
     public void startJob(PluginCall call) {
-        if (!GenerationService.canNotify(getContext())) {
-            // 알림을 거부해도 서비스는 돈다 (알림만 안 보임). 한 번 물어본다.
-            ActivityCompat.requestPermissions(getActivity(), new String[] { Manifest.permission.POST_NOTIFICATIONS }, 7001);
-        }
+        // 알림을 거부해도 서비스는 돈다 (알림만 안 보임). 권한은 여기서 묻지 않는다 — 설정 화면과 첫 생성 때 한 번 (requestNotifications)
         if (GenerationJob.get().start(call.getString("text", ""))) call.resolve();
         // 띄우지 못했다 — 앱을 연 동안은 생성이 이어지고, 뒤로 가면 멈췄다가 앱을 열 때 다시 띄운다 (GenerationJob)
         else call.reject("foreground service not started");
+    }
+
+    // ── 알림 권한 (src/lib/native.ts, components/NotifyRow.tsx) ───────────────
+
+    /**
+     * granted: 알림이 보인다 · prompt: 시스템 창으로 물어볼 수 있다 ·
+     * denied: 두 번 거부했거나 앱 알림을 꺼 둠 — 앱 알림 설정 화면에서만 켤 수 있다
+     */
+    private String notificationState() {
+        if (NotificationManagerCompat.from(getContext()).areNotificationsEnabled()) return "granted";
+        // Android 12 이하는 권한 없이 앱 알림 설정으로만 끈다. 13+ 도 권한은 있는데 알림을 꺼 둔 경우가 있다
+        if (Build.VERSION.SDK_INT < 33) return "denied";
+        PermissionState permission = getPermissionState("notifications");
+        return permission == PermissionState.GRANTED || permission == PermissionState.DENIED ? "denied" : "prompt";
+    }
+
+    @PluginMethod
+    public void notificationStatus(PluginCall call) {
+        JSObject result = new JSObject();
+        result.put("state", notificationState());
+        call.resolve(result);
+    }
+
+    /** 물어볼 수 있으면 시스템 창으로 묻는다. 물을 수 없고(denied) openSettings 면 이 앱의 알림 설정 화면을 연다 */
+    @PluginMethod
+    public void requestNotifications(PluginCall call) {
+        String state = notificationState();
+        if ("prompt".equals(state)) {
+            requestPermissionForAlias("notifications", call, "notificationsAnswered");
+            return;
+        }
+        if ("denied".equals(state) && Boolean.TRUE.equals(call.getBoolean("openSettings", false))) {
+            Intent settings = new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                .putExtra(Settings.EXTRA_APP_PACKAGE, getContext().getPackageName())
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            getActivity().startActivity(settings);
+        }
+        JSObject result = new JSObject();
+        result.put("state", state);
+        call.resolve(result);
+    }
+
+    @PermissionCallback
+    private void notificationsAnswered(PluginCall call) {
+        JSObject result = new JSObject();
+        result.put("state", notificationState());
+        call.resolve(result);
     }
 
     @PluginMethod
@@ -201,7 +291,8 @@ public class NaipNativePlugin extends Plugin {
             } catch (OverwriteDenied e) {
                 call.reject(e.getMessage(), "OVERWRITE_DENIED", e);
             } catch (Exception e) {
-                call.reject("save failed: " + e.getMessage(), e);
+                // 코드는 JS(src/lib/native.ts nativeError)가 한국어 문구로 바꾼다
+                call.reject("save failed: " + e.getMessage(), NativeHelpers.isNoSpace(e) ? "NO_SPACE" : "SAVE_FAILED", e);
             }
         });
     }
@@ -446,7 +537,8 @@ public class NaipNativePlugin extends Plugin {
         } catch (OverwriteDenied e) {
             call.reject(e.getMessage(), "OVERWRITE_DENIED", e);
         } catch (Exception e) {
-            call.reject("save failed: " + e.getMessage(), e);
+            // 코드는 JS(src/lib/native.ts nativeError)가 한국어 문구로 바꾼다
+            call.reject("save failed: " + e.getMessage(), NativeHelpers.isNoSpace(e) ? "NO_SPACE" : "SAVE_FAILED", e);
         }
     }
 
@@ -481,7 +573,7 @@ public class NaipNativePlugin extends Plugin {
             result.put("paths", paths);
             call.resolve(result);
         } catch (Exception e) {
-            call.reject("list failed: " + e.getMessage(), e);
+            call.reject("list failed: " + e.getMessage(), "LIST_FAILED", e);
         }
     }
 
@@ -516,7 +608,7 @@ public class NaipNativePlugin extends Plugin {
                 clipboard.setPrimaryClip(clip);
                 call.resolve();
             } catch (Exception e) {
-                call.reject("copy failed: " + e.getMessage(), e);
+                call.reject("copy failed: " + e.getMessage(), NativeHelpers.isNoSpace(e) ? "NO_SPACE" : "COPY_FAILED", e);
             }
         });
     }
@@ -525,7 +617,7 @@ public class NaipNativePlugin extends Plugin {
     public void copyText(PluginCall call) {
         ClipboardManager clipboard = getContext().getSystemService(ClipboardManager.class);
         if (clipboard == null) {
-            call.reject("clipboard unavailable");
+            call.reject("clipboard unavailable", "CLIPBOARD");
             return;
         }
         clipboard.setPrimaryClip(ClipData.newPlainText(call.getString("label", "NAIP"), call.getString("text", "")));
@@ -591,6 +683,15 @@ public class NaipNativePlugin extends Plugin {
             try {
                 c = open(url, "application/vnd.github+json", token);
                 int status = c.getResponseCode();
+                // 저장소 이름이 바뀌었거나 옮겨졌다 (GitHub API 는 301 로 새 주소를 알린다) — GitHub API 안에서만 몇 번 따라간다
+                for (int hop = 0; hop < 3 && NativeHelpers.isRedirect(status); hop++) {
+                    String location = c.getHeaderField("Location");
+                    String next = location != null ? new URL(c.getURL(), location).toString() : null;
+                    if (!NativeHelpers.isGithubApi(next)) break;
+                    c.disconnect();
+                    c = open(next, "application/vnd.github+json", token);
+                    status = c.getResponseCode();
+                }
                 InputStream in = status >= 400 ? c.getErrorStream() : c.getInputStream();
                 ByteArrayOutputStream buf = new ByteArrayOutputStream();
                 if (in != null) {
@@ -601,8 +702,10 @@ public class NaipNativePlugin extends Plugin {
                 result.put("status", status);
                 result.put("body", new String(buf.toByteArray(), StandardCharsets.UTF_8));
                 call.resolve(result);
+            } catch (java.net.SocketTimeoutException e) {
+                call.reject("request timed out", "TIMEOUT", e);
             } catch (Exception e) {
-                call.reject("request failed: " + e.getMessage(), e);
+                call.reject("request failed: " + e.getMessage(), "NETWORK", e);
             } finally {
                 if (c != null) c.disconnect();
             }
@@ -621,8 +724,9 @@ public class NaipNativePlugin extends Plugin {
         JSObject headers = call.getObject("headers", new JSObject());
         String bodyBase64 = call.getString("bodyBase64");
         int timeout = call.getInt("timeoutMs", 60000);
-        if (!url.startsWith("https://") && !url.startsWith("http://")) {
-            call.reject("invalid url", "InvalidUrl");
+        // 휴대폰은 http(평문) 연결을 막는다 (targetSdk 28+) — 원인과 다른 "네트워크 끊김"이 되지 않게 먼저 거절한다
+        if (!url.startsWith("https://")) {
+            call.reject("https only", "InvalidUrl");
             return;
         }
         new Thread(() -> {
@@ -690,70 +794,147 @@ public class NaipNativePlugin extends Plugin {
             .start();
     }
 
-    /** 새 APK를 캐시에 내려받아(진행률은 updateProgress 이벤트) 시스템 설치 화면을 띄운다 */
+    /** 업데이트 실패 — code 는 JS(src/stores/update.ts updateErrorText)가 한국어 문구로 바꾼다 */
+    static final class UpdateFailure extends Exception {
+        final String code;
+
+        UpdateFailure(String code, String message) {
+            super(message);
+            this.code = code;
+        }
+    }
+
+    /**
+     * 새 APK를 캐시에 내려받아(진행률은 updateProgress 이벤트) 시스템 설치 화면을 띄운다.
+     * 받은 크기가 Content-Length 와 같고, sha256(릴리스 자산의 digest)을 주면 그와 같아야 설치한다 — 다르면 지우고 거절한다.
+     * 같은 내용을 이미 받아 두었으면 다시 받지 않는다. 앱이 뒤에 있으면 설치 화면을 띄울 수 없어(Android 10+ 뒤에서 화면
+     * 띄우기 제한) "업데이트 준비됨" 알림을 남기고 launched=false 로 끝낸다 — 앱으로 돌아와 배너에서 설치한다
+     */
     @PluginMethod
     public void installUpdate(PluginCall call) {
         String url = call.getString("url", "");
         String token = call.getString("token");
+        String sha256 = NativeHelpers.expectedSha256(call.getString("sha256"));
         new Thread(() -> {
-            HttpURLConnection c = null;
             try {
                 File dir = new File(getContext().getCacheDir(), "updates");
-                if (!dir.exists() && !dir.mkdirs()) throw new IllegalStateException("cannot create cache dir");
-                File apk = new File(dir, "NAIP-update.apk");
+                if (!dir.exists() && !dir.mkdirs()) throw new UpdateFailure("CACHE_DIR", "cannot create cache dir");
+                File apk = new File(dir, UPDATE_FILE);
 
-                String current = url;
-                int status = 0;
-                for (int hop = 0; hop < 6; hop++) {
-                    // 토큰은 처음 요청(GitHub)에만 — 리다이렉트된 저장소 주소로는 보내지 않는다
-                    c = open(current, "application/octet-stream", hop == 0 ? token : null);
-                    status = c.getResponseCode();
-                    if (status < 300 || status >= 400) break;
-                    current = c.getHeaderField("Location");
-                    c.disconnect();
-                    c = null;
-                    if (current == null) throw new IllegalStateException("redirect without location");
-                }
-                if (c == null || status != 200) throw new IllegalStateException("download failed (" + status + ")");
-
-                long total = c.getContentLengthLong();
-                long received = 0;
-                long lastNotified = 0;
-                try (InputStream in = c.getInputStream(); OutputStream out = new FileOutputStream(apk)) {
-                    byte[] chunk = new byte[65536];
-                    for (int n; (n = in.read(chunk)) > 0;) {
-                        out.write(chunk, 0, n);
-                        received += n;
-                        long now = System.currentTimeMillis();
-                        if (now - lastNotified > 150) {
-                            lastNotified = now;
-                            JSObject progress = new JSObject();
-                            progress.put("received", received);
-                            progress.put("total", total);
-                            notifyListeners("updateProgress", progress);
-                        }
-                    }
-                }
+                // 같은 릴리스 파일을 이미 받아 확인해 두었다 (설치를 취소했거나 받는 사이 앱을 벗어났을 때)
+                boolean cached = sha256 != null && apk.isFile() && sha256.equals(NativeHelpers.sha256Of(apk));
+                if (!cached) download(url, token, sha256, dir, apk);
 
                 // 받은 파일이 정말 이 앱의 APK인지 확인하고 나서 설치 화면으로 넘긴다
                 PackageInfo info = getContext().getPackageManager().getPackageArchiveInfo(apk.getPath(), 0);
                 if (info == null || !getContext().getPackageName().equals(info.packageName)) {
                     apk.delete();
-                    throw new IllegalStateException("downloaded file is not a NAIP package");
+                    throw new UpdateFailure("NOT_NAIP", "downloaded file is not a NAIP package");
                 }
 
                 Uri uri = FileProvider.getUriForFile(getContext(), getContext().getPackageName() + ".fileprovider", apk);
                 Intent install = new Intent(Intent.ACTION_VIEW)
                     .setDataAndType(uri, "application/vnd.android.package-archive")
                     .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
-                getActivity().startActivity(install);
-                call.resolve();
+                JSObject result = new JSObject();
+                if (GenerationJob.get().isForeground()) {
+                    getActivity().startActivity(install);
+                    result.put("launched", true);
+                } else {
+                    notifyUpdateReady(install);
+                    result.put("launched", false);
+                }
+                call.resolve(result);
+            } catch (UpdateFailure e) {
+                call.reject(e.getMessage(), e.code, e);
+            } catch (java.net.SocketTimeoutException e) {
+                call.reject("timeout", "TIMEOUT", e);
+            } catch (java.io.IOException e) {
+                call.reject(String.valueOf(e.getMessage()), NativeHelpers.isNoSpace(e) ? "NO_SPACE" : "NETWORK", e);
             } catch (Exception e) {
-                call.reject(e.getMessage(), e);
-            } finally {
-                if (c != null) c.disconnect();
+                call.reject(String.valueOf(e.getMessage()), "UPDATE_FAILED", e);
             }
         })
             .start();
+    }
+
+    /** url 에서 받아 apk 로 둔다 — 다 받고 크기·SHA-256 을 확인한 뒤에만 옛 파일을 바꾼다 */
+    private void download(String url, String token, String sha256, File dir, File apk) throws Exception {
+        HttpURLConnection c = null;
+        File part = new File(dir, UPDATE_FILE + ".part");
+        try {
+            String current = url;
+            int status = 0;
+            for (int hop = 0; hop < 6; hop++) {
+                // 토큰은 처음 요청(GitHub)에만 — 리다이렉트된 저장소 주소로는 보내지 않는다
+                c = open(current, "application/octet-stream", hop == 0 ? token : null);
+                status = c.getResponseCode();
+                if (status < 300 || status >= 400) break;
+                current = c.getHeaderField("Location");
+                c.disconnect();
+                c = null;
+                if (current == null) throw new UpdateFailure("DOWNLOAD_HTTP", "redirect without location (" + status + ")");
+            }
+            if (c == null || status != 200) throw new UpdateFailure("DOWNLOAD_HTTP", "download failed (" + status + ")");
+
+            long total = c.getContentLengthLong();
+            long received = 0;
+            long lastNotified = 0;
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            try (InputStream in = c.getInputStream(); OutputStream out = new FileOutputStream(part)) {
+                byte[] chunk = new byte[65536];
+                for (int n; (n = in.read(chunk)) > 0;) {
+                    out.write(chunk, 0, n);
+                    md.update(chunk, 0, n);
+                    received += n;
+                    long now = System.currentTimeMillis();
+                    if (now - lastNotified > 150) {
+                        lastNotified = now;
+                        JSObject progress = new JSObject();
+                        progress.put("received", received);
+                        progress.put("total", total);
+                        notifyListeners("updateProgress", progress);
+                    }
+                }
+            }
+            if (total >= 0 && received != total) {
+                part.delete();
+                throw new UpdateFailure("INCOMPLETE", "received " + received + " of " + total + " bytes");
+            }
+            if (sha256 != null && !sha256.equals(NativeHelpers.hex(md.digest()))) {
+                part.delete();
+                throw new UpdateFailure("DIGEST_MISMATCH", "SHA-256 does not match the release asset");
+            }
+            if (apk.exists() && !apk.delete()) throw new UpdateFailure("CACHE_DIR", "cannot replace the old download");
+            if (!part.renameTo(apk)) throw new UpdateFailure("CACHE_DIR", "cannot move the download");
+        } catch (Exception e) {
+            part.delete();
+            throw e;
+        } finally {
+            if (c != null) c.disconnect();
+        }
+    }
+
+    /** 앱이 뒤에 있을 때 받기가 끝났다 — 누르면 설치 화면이 뜨는 알림 (알림을 꺼 두었으면 앱으로 돌아와 배너에서 설치) */
+    private void notifyUpdateReady(Intent install) {
+        if (!GenerationService.canNotify(getContext())) return;
+        NotificationManager nm = getContext().getSystemService(NotificationManager.class);
+        nm.createNotificationChannel(new NotificationChannel(CHANNEL_UPDATE, "업데이트", NotificationManager.IMPORTANCE_DEFAULT));
+        PendingIntent open = PendingIntent.getActivity(
+            getContext(),
+            ID_UPDATE,
+            install,
+            PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT
+        );
+        nm.notify(
+            ID_UPDATE,
+            new NotificationCompat.Builder(getContext(), CHANNEL_UPDATE)
+                .setSmallIcon(R.drawable.ic_stat_naip)
+                .setContentTitle("NAIP 업데이트 준비됨")
+                .setContentText("눌러서 설치합니다")
+                .setAutoCancel(true)
+                .setContentIntent(open)
+                .build()
+        );
     }
 }

@@ -14,7 +14,11 @@ interface NaipNativePlugin extends Plugin {
     bodyBase64?: string
     timeoutMs?: number
   }): Promise<{ status: number; headers: Record<string, string>; body: string }>
-  installUpdate(opts: { url: string; token?: string }): Promise<void>
+  /** sha256: 릴리스 자산의 digest — 주면 받은 파일이 같아야 설치한다. launched=false: 앱이 뒤에 있어 알림으로 넘김 */
+  installUpdate(opts: { url: string; token?: string; sha256?: string }): Promise<{ launched?: boolean }>
+  notificationStatus(): Promise<{ state: NotifyState }>
+  /** 물어볼 수 있으면 묻고, 물을 수 없으면(denied) openSettings일 때 앱 알림 설정 화면을 연다 */
+  requestNotifications(opts: { openSettings?: boolean }): Promise<{ state: NotifyState }>
   saveToGallery(opts: {
     base64: string
     fileName: string
@@ -38,12 +42,36 @@ interface NaipNativePlugin extends Plugin {
   stopJob(opts: { text?: string; vibrate: boolean }): Promise<void>
 }
 
+/** granted: 알림이 보인다 · prompt: 물어볼 수 있다 · denied: 앱 알림 설정에서만 켤 수 있다 */
+export type NotifyState = 'granted' | 'prompt' | 'denied'
+
 const NaipNative = registerPlugin<NaipNativePlugin>('NaipNative')
 export const isNative = Capacitor.isNativePlatform()
 
 /** 밖으로 내보낼 파일 이름의 확장자 — 내용 형식과 맞춘다 (분류로 가져온 JPEG은 jpg) */
 export function imageExt(mime: string): 'png' | 'webp' | 'jpg' {
   return mime === 'image/webp' ? 'webp' : mime === 'image/jpeg' ? 'jpg' : 'png'
+}
+
+/**
+ * 네이티브 거절 코드(NaipNativePlugin·NaipStoragePlugin의 call.reject code) → 한국어. 원래 메시지(영어·기기 언어)는
+ * 화면에 내지 않고 detail에만 남긴다. 코드가 없거나 모르는 코드면 그대로 둔다
+ */
+const NATIVE_TEXT: Record<string, string> = {
+  NO_SPACE: '기기 저장 공간이 부족합니다',
+  SAVE_FAILED: '기기 저장소에 쓰지 못했습니다',
+  MISSING_ORIGINAL: '원본 파일이 없습니다',
+  COPY_FAILED: '클립보드에 복사하지 못했습니다',
+  CLIPBOARD: '클립보드를 쓸 수 없습니다',
+  SHARE_FAILED: '공유할 파일을 준비하지 못했습니다',
+  LIST_FAILED: '저장한 파일 목록을 읽지 못했습니다'
+}
+
+export function nativeError(e: unknown): Error {
+  const err = e as { code?: string; message?: string }
+  const text = err?.code ? NATIVE_TEXT[err.code] : undefined
+  if (!text) return e instanceof Error ? e : new Error(String(err?.message ?? e))
+  return Object.assign(new Error(text), { code: err.code, detail: err.message ?? '' })
 }
 
 export function fileNameFor(id: number, seed: number, mime: string): string {
@@ -84,11 +112,14 @@ export function gallerySaved(r: { name?: unknown; path?: unknown } | null | unde
 export async function saveToGallery(blob: Blob, fileName: string, folder?: string): Promise<GallerySaved | null> {
   if (isNative) {
     const sub = folder ? cleanFileName(folder) : ''
+    const base64 = await blobToBase64(blob)
     const r = await NaipNative.saveToGallery({
-      base64: await blobToBase64(blob),
+      base64,
       fileName,
       mimeType: blob.type || 'image/png',
       ...(sub ? { folder: sub } : {})
+    }).catch((e: unknown) => {
+      throw nativeError(e)
     })
     return gallerySaved(r, fileName, sub)
   }
@@ -119,8 +150,21 @@ export async function shareImage(blob: Blob, fileName: string): Promise<void> {
   else await saveToGallery(blob, fileName)
 }
 
-export function setKeepAwake(on: boolean): void {
-  if (isNative) void NaipNative.setKeepAwake({ on }).catch(() => {})
+/** 화면을 켜 두기를 바라는 일 (생성·저장소 옮기기·R2 올리기·내보내기·백업) — 하나라도 남아 있으면 켜 둔다 */
+const awake = new Set<string>()
+
+/** 화면 꺼짐 막기. 일마다 key를 달리 준다 — 생성이 끝나 끄더라도 아직 도는 올리기의 화면은 켜 둔 채로 */
+export function setKeepAwake(on: boolean, key = 'generation'): void {
+  const before = awake.size > 0
+  if (on) awake.add(key)
+  else awake.delete(key)
+  const after = awake.size > 0
+  if (isNative && before !== after) void NaipNative.setKeepAwake({ on: after }).catch(() => {})
+}
+
+/** 시험용: 지금 화면을 켜 두기를 바라는 일 */
+export function keepAwakeKeys(): string[] {
+  return [...awake]
 }
 
 let holdWired = false
@@ -149,6 +193,7 @@ export const job = {
     setJobHeld(false)
     if (!isNative) return
     wireHold()
+    askNotificationsOnce()
     void NaipNative.startJob({ text }).catch(() => {})
   },
   update(text: string, done: number, total: number): void {
@@ -167,6 +212,34 @@ export const job = {
   ready(signal?: AbortSignal): Promise<void> {
     return whenJobAllowed(signal)
   }
+}
+
+const NOTIFY_ASKED = 'naip.notifyAsked'
+
+/**
+ * 첫 백그라운드 생성 때 한 번만 알림 권한을 묻는다 (진행 알림·"중지" 단추·멈춤 알림이 보이게). 그 뒤로는 묻지 않는다 —
+ * 꺼져 있으면 설정 → 대량 생성에 알림 줄이 나와 거기서 켠다 (components/NotifyRow.tsx)
+ */
+function askNotificationsOnce(): void {
+  try {
+    if (localStorage.getItem(NOTIFY_ASKED)) return
+    localStorage.setItem(NOTIFY_ASKED, '1')
+  } catch {
+    return
+  }
+  void NaipNative.requestNotifications({ openSettings: false }).catch(() => {})
+}
+
+/** 알림 권한 상태 (웹은 늘 granted — 알림을 쓰지 않는다) */
+export async function notificationStatus(): Promise<NotifyState> {
+  if (!isNative) return 'granted'
+  return (await NaipNative.notificationStatus()).state
+}
+
+/** 알림 켜기 — 물어볼 수 있으면 묻고, 아니면(openSettings) 앱 알림 설정 화면을 연다. 그 뒤 상태 */
+export async function requestNotifications(openSettings: boolean): Promise<NotifyState> {
+  if (!isNative) return 'granted'
+  return (await NaipNative.requestNotifications({ openSettings })).state
 }
 
 /** 클립보드의 텍스트. 웹뷰는 clipboard-read 권한이 없어 네이티브로 읽는다 */
@@ -198,22 +271,27 @@ export function nativeHttpRequest(opts: {
   return NaipNative.httpRequest(opts)
 }
 
-/** APK를 내려받아 설치 화면을 띄운다. 웹에서는 다운로드 주소를 연다 */
+/**
+ * APK를 내려받아 설치 화면을 띄운다. 웹에서는 다운로드 주소를 연다. sha256을 주면 받은 파일이 같아야 설치한다.
+ * false: 받는 사이 앱을 벗어나 설치 화면을 띄우지 못했다 ("업데이트 준비됨" 알림, 앱에서 다시 누르면 받은 파일로 바로 설치)
+ */
 export async function installUpdate(
   url: string,
   token: string | undefined,
   onProgress: (received: number, total: number) => void,
-  fallbackUrl: string
-): Promise<void> {
+  fallbackUrl: string,
+  sha256?: string | null
+): Promise<boolean> {
   if (!isNative) {
     window.open(fallbackUrl, '_blank')
-    return
+    return true
   }
   const handle = await NaipNative.addListener('updateProgress', (p: { received: number; total: number }) =>
     onProgress(p.received, p.total)
   )
   try {
-    await NaipNative.installUpdate({ url, ...(token ? { token } : {}) })
+    const r = await NaipNative.installUpdate({ url, ...(token ? { token } : {}), ...(sha256 ? { sha256 } : {}) })
+    return r?.launched !== false
   } finally {
     void handle.remove()
   }
@@ -254,7 +332,10 @@ function delay(ms: number, signal?: AbortSignal): Promise<void> {
  */
 export async function copyImageToClipboard(blob: Blob): Promise<void> {
   if (isNative) {
-    await NaipNative.copyImage({ base64: await blobToBase64(blob), mimeType: blob.type || 'image/png' })
+    const base64 = await blobToBase64(blob)
+    await NaipNative.copyImage({ base64, mimeType: blob.type || 'image/png' }).catch((e: unknown) => {
+      throw nativeError(e)
+    })
     return
   }
   // 브라우저 클립보드는 PNG만 받는다
@@ -387,7 +468,7 @@ export function cleanFolderPath(path: string): string {
 function nativeSaveError(e: unknown): Error {
   const err = e as { code?: string; message?: string }
   if (err?.code === 'OVERWRITE_DENIED') return new OverwriteDeniedError(err.message ?? 'overwrite denied')
-  return e instanceof Error ? e : new Error(String(err?.message ?? e))
+  return nativeError(e)
 }
 
 /** 이미지를 Pictures/NAIP/폴더/이름 으로 (휴대폰 전용 — 웹은 내보내기에서 zip으로 받는다) */

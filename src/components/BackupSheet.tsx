@@ -55,10 +55,12 @@ import {
   type WriteBackupResult
 } from '../backup'
 import { lastBackupLines, recordBackup, useLastBackup } from '../lib/lastBackup'
+import { setKeepAwake } from '../lib/native'
 import { cx } from '../lib/util'
 import { formatBytes, freeSpace } from '../storage'
 import { useGeneration } from '../stores/generation'
 import { useHistory } from '../stores/history'
+import { useSettings } from '../stores/settings'
 import { toast } from '../stores/toast'
 import { Segmented } from './SlotEditor'
 import { Button, IconButton, Row, Select, Sheet, Toggle } from './ui'
@@ -734,6 +736,12 @@ export default function BackupSheet(props: { onClose: () => void; initialMode?: 
   const openSrc = useRef<RestoreSource | null>(null)
   const generating = useGeneration((g) => g.running)
   const busy = ['writing', 'opening', 'applying', 'nais3-writing'].includes(step.name)
+  // 백업을 쓰거나 복원하는 동안 화면을 켜 둔다 ("생성 중 화면 켜 두기" 설정) — 화면이 꺼지면 원본까지 담는 전체 백업이 멈춘다
+  const keepAwake = useSettings((x) => x.keepAwake)
+  useEffect(() => {
+    setKeepAwake(busy && keepAwake, 'backup')
+    return () => setKeepAwake(false, 'backup')
+  }, [busy, keepAwake])
 
   const refreshSafety = (): void => {
     listSafety()

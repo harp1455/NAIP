@@ -7,11 +7,13 @@ import { limitPruneRisk, limitQuestion, useHistory } from '../stores/history'
 import { anlasOf, DELAY_MAX, DELAY_MIN, useSettings } from '../stores/settings'
 import { CURRENT_BUILD, useUpdate } from '../stores/update'
 import { useGeneration } from '../stores/generation'
+import { useWorkBusy } from '../lib/workAwake'
 import { BUILTIN_RESOLUTIONS } from '../nai/resolutionList'
 import { ResolutionListSheet } from './ResolutionListSheet'
 import { V5Gauge } from './V5Gauge'
 import { StorageGroup } from './StorageSettings'
 import { R2Settings } from './remote/R2Settings'
+import { askNotifications, NotifyRow } from './NotifyRow'
 import { Button, IconButton, Row, Select, SliderRow, TextInput, Toggle } from './ui'
 import { useDeleteImages } from './DeleteImagesDialog'
 
@@ -127,7 +129,8 @@ function SpeedReport(): ReactNode {
 function UpdateGroup(): ReactNode {
   const s = useSettings()
   const u = useUpdate()
-  const generating = useGeneration((g) => g.running)
+  // 생성·R2 올리기·내보내기 중에는 설치하지 않는다 (설치하면 앱이 다시 시작돼 그 일이 끊긴다)
+  const work = useWorkBusy()
   const [showToken, setShowToken] = useState(false)
   const newer = u.info !== null && u.info.build > CURRENT_BUILD
   const busy = u.status === 'checking' || u.status === 'downloading'
@@ -162,16 +165,18 @@ function UpdateGroup(): ReactNode {
           <Button
             variant="primary"
             className="w-full"
-            disabled={busy || generating}
+            disabled={busy || !!work}
             onClick={() => void u.install()}
           >
             {u.status === 'downloading'
               ? `내려받는 중 ${u.progress === null ? '…' : `${Math.round(u.progress * 100)}%`}`
-              : `내려받아 설치 (${(u.info!.size / 1048576).toFixed(1)}MB)`}
+              : u.status === 'ready'
+                ? '받은 업데이트 설치'
+                : `내려받아 설치 (${(u.info!.size / 1048576).toFixed(1)}MB)`}
           </Button>
           <p className="mt-1.5 text-[11px] text-dim">
-            {generating
-              ? '생성이 끝난 뒤 설치할 수 있습니다.'
+            {work
+              ? `${work} 중에는 설치할 수 없습니다 — 끝난 뒤 설치해 주세요.`
               : '내려받은 뒤 뜨는 설치 화면에서 "업데이트"를 누르면 됩니다. 처음 한 번은 "이 출처 허용"을 켜야 합니다. 데이터는 그대로 유지됩니다.'}
           </p>
         </div>
@@ -340,8 +345,8 @@ export function SettingsPane(): ReactNode {
             label="생성 중 화면 켜 두기"
             hint={
               s.background
-                ? '생성하는 동안 이 앱 화면이 저절로 꺼지지 않게 합니다'
-                : '생성하는 동안 이 앱 화면이 저절로 꺼지지 않게 합니다. 백그라운드 생성이 꺼져 있어 화면이 꺼지면 생성이 멈출 수 있습니다'
+                ? '생성·R2 올리기·내보내기·백업 동안 이 앱 화면이 저절로 꺼지지 않게 합니다'
+                : '생성·R2 올리기·내보내기·백업 동안 이 앱 화면이 저절로 꺼지지 않게 합니다. 백그라운드 생성이 꺼져 있어 화면이 꺼지면 생성이 멈출 수 있습니다'
             }
           >
             <Toggle label="생성 중 화면 켜 두기" checked={s.keepAwake} onChange={(keepAwake) => s.patch({ keepAwake })} />
@@ -354,8 +359,17 @@ export function SettingsPane(): ReactNode {
             label="백그라운드에서 계속 생성"
             hint="다른 앱을 쓰거나 화면을 꺼도 알림을 띄우고 이어서 생성합니다. 다만 Android가 멈출 수 있습니다(Android 15부터는 앱을 열지 않고 6시간쯤 지나면 멈춤). 멈췄으면 앱을 열 때 남은 장을 이어서 할 수 있습니다"
           >
-            <Toggle label="백그라운드에서 계속 생성" checked={s.background} onChange={(background) => s.patch({ background })} />
+            <Toggle
+              label="백그라운드에서 계속 생성"
+              checked={s.background}
+              onChange={(background) => {
+                s.patch({ background })
+                // 켤 때 한 번 알림 권한을 묻는다 (진행 알림·"중지" 단추가 보이게). 꺼져 있으면 아래 줄에서 켠다
+                if (background) askNotifications(false)
+              }}
+            />
           </Row>
+          <NotifyRow />
           <Row label="완료 시 진동" hint="여러 장 생성이 끝나면 진동으로 알립니다">
             <Toggle label="완료 시 진동" checked={s.vibrate} onChange={(vibrate) => s.patch({ vibrate })} />
           </Row>

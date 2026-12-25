@@ -1,5 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths xmlns:android="http://schemas.android.com/apk/res/android">
-    <external-path name="my_images" path="." />
-    <cache-path name="my_cache_images" path="." />
+    <!--
+        다른 앱에 내주는 파일은 캐시의 이 세 폴더뿐이다 — 클립보드 복사(copyImage·copyImageFile), 받은 업데이트(installUpdate),
+        공유 사본(Share 플러그인·prepareShare). 외부 저장소와 캐시 전체(백업 임시 사본 등)는 열지 않는다
+    -->
+    <cache-path name="clipboard" path="clipboard/" />
+    <cache-path name="updates" path="updates/" />
+    <cache-path name="share" path="share/" />
 </paths>

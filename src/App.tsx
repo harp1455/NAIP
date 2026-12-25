@@ -1,10 +1,11 @@
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { ArrowDownToLine, Clapperboard, Coins, History, Image as ImageIcon, PenLine, Settings, X } from 'lucide-react'
 import { App as CapApp } from '@capacitor/app'
-import { closeTop } from './lib/back'
+import { handleBack } from './lib/back'
 import { noteFirstUse } from './lib/lastBackup'
 import { isNative, onStopRequested } from './lib/native'
 import { watchTyping } from './lib/typing'
+import { useWorkBusy, watchWorkAwake } from './lib/workAwake'
 import { cx } from './lib/util'
 import { estimateCurrent, useGeneration } from './stores/generation'
 import { useHistory } from './stores/history'
@@ -99,28 +100,35 @@ function AnlasChip(): ReactNode {
 /** 새 빌드가 있으면 화면 위에 띄우는 한 줄 — 버튼 하나로 내려받아 설치 화면까지 간다 */
 function UpdateBanner(): ReactNode {
   const u = useUpdate()
-  const generating = useGeneration((s) => s.running)
+  // 생성·R2 올리기·내보내기 중에는 설치하지 않는다 (설치하면 앱이 다시 시작돼 그 일이 끊긴다)
+  const work = useWorkBusy()
   if (!u.info || u.info.build <= CURRENT_BUILD || u.dismissed) return null
   const downloading = u.status === 'downloading'
   return (
     <div className="flex shrink-0 items-center gap-2 border-b border-line bg-accent/15 py-1.5 pl-3 pr-1 text-xs">
       <span className="min-w-0 flex-1 truncate">
-        {u.status === 'error' ? (u.error ?? '업데이트 실패') : `새 버전이 있습니다 · ${u.info.title}`}
+        {u.status === 'error'
+          ? (u.error ?? '업데이트 실패')
+          : u.status === 'ready'
+            ? `받아 두었습니다 · ${u.info.title}`
+            : `새 버전이 있습니다 · ${u.info.title}`}
       </span>
       <button
         type="button"
-        disabled={downloading || generating}
+        disabled={downloading || !!work}
         onClick={() => void u.install()}
         className="flex h-9 shrink-0 items-center gap-1 rounded-lg bg-accent px-3 font-semibold text-accent-fg"
       >
         <ArrowDownToLine size={14} />
         {downloading
           ? `${u.progress === null ? '…' : `${Math.round(u.progress * 100)}%`}`
-          : generating
-            ? '생성 후 가능'
+          : work
+            ? `${work} 후 가능`
             : u.status === 'error'
               ? '다시 시도'
-              : '업데이트'}
+              : u.status === 'ready'
+                ? '설치'
+                : '업데이트'}
       </button>
       <button type="button" aria-label="업데이트 알림 닫기" disabled={downloading} onClick={u.dismiss} className="flex h-9 w-9 shrink-0 items-center justify-center text-dim">
         <X size={16} />
@@ -132,6 +140,8 @@ function UpdateBanner(): ReactNode {
 export default function App(): ReactNode {
   const wide = useWide()
   const [tab, setTab] = useState<Tab>('prompt')
+  const tabRef = useRef(tab)
+  tabRef.current = tab
   const [sheet, setSheet] = useState<SheetName | null>(null)
   const viewing = useHistory((s) => s.viewing)
   const running = useGeneration((s) => s.running)
@@ -179,16 +189,17 @@ export default function App(): ReactNode {
 
   useEffect(() => {
     if (!isNative) return
+    // 열린 창 → 프롬프트 탭 → 앱을 뒤로 보냄 (닫지 않는다 — 올리기·내보내기와 메모리 상태가 이어지게)
     const sub = CapApp.addListener('backButton', () => {
-      if (closeTop()) return
-      if (useGeneration.getState().running) void CapApp.minimizeApp()
-      else void CapApp.exitApp()
+      void handleBack(tabRef.current === 'prompt', () => setTab('prompt'), () => void CapApp.minimizeApp())
     })
     return () => void sub.then((h) => h.remove())
   }, [])
 
   // 글을 치는 동안(키보드가 열려 화면이 줄었을 때) 아래 탭·생성 줄을 숨긴다 (index.css body.typing)
   useEffect(() => watchTyping(), [])
+  // R2 올리기·내보내기 동안 화면 켜 두기 (lib/workAwake.ts)
+  useEffect(() => watchWorkAwake(), [])
   // 백업 알림 카드는 처음 연 날부터 14일 뒤에야 띄운다 (lib/lastBackup.ts)
   useEffect(() => noteFirstUse(), [])
 
