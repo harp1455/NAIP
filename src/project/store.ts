@@ -90,6 +90,8 @@ interface ProjectsState {
 
   // ── 선별
   setMarks: (projectId: string, key: string, ids: number[], mark: CurationMark) => void
+  /** 여러 장의 표시를 한 번에 — 되돌릴 기록을 돌려주고(바뀐 게 없으면 null), 탈락시킨 그림은 되돌릴 틈 동안 남긴다 */
+  markImages: (projectId: string, key: string, ids: readonly number[], mark: CurationMark) => cur.MarkUndo | null
   setRepresentative: (projectId: string, key: string, id: number | null) => void
   replaceAdopted: (projectId: string, key: string, oldId: number, newId: number) => void
   setRedo: (projectId: string, key: string, on: boolean) => void
@@ -352,6 +354,16 @@ export const useProjects = create<ProjectsState>()(
           ),
 
         setMarks: (projectId, key, ids, mark) => item(projectId, key, (i) => cur.setMarks(i, ids, mark)),
+        markImages: (projectId, key, ids, mark) => {
+          let undo: cur.MarkUndo | null = null
+          item(projectId, key, (i) => {
+            const r = cur.markImages(i, ids, mark)
+            if (r.undo.changes.length) undo = r.undo
+            return r.item
+          })
+          if (undo) keepForUndo([undo])
+          return undo
+        },
         setRepresentative: (projectId, key, id) => item(projectId, key, (i) => cur.setRepresentative(i, id)),
         replaceAdopted: (projectId, key, oldId, newId) => item(projectId, key, (i) => cur.replaceAdopted(i, oldId, newId)),
         setRedo: (projectId, key, on) =>
