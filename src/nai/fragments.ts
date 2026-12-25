@@ -101,7 +101,10 @@ function processParenthesisWildcards(prompt: string, rng: () => number): string 
   })
 }
 
-/** 쉼표 구분 태그 안의 a/b/c (공백 없음, URL 아님). 줄 단위로 처리해 개행을 보존한다 */
+/**
+ * 쉼표 구분 태그 안의 a/b/c (공백 없음, URL 아님). 줄 단위로 처리해 개행을 보존한다.
+ * 줄 가운데의 빈 태그(", ,")는 뺀다 — 줄 맨 앞·맨 끝의 쉼표는 줄을 나누는 것일 수 있어 그대로 둔다
+ */
 function processSimpleWildcards(prompt: string, rng: () => number): string {
   // ⚠️ 전체를 split(',')→join(', ')하면 trim이 개행을 삼켜 프롬프트가 한 줄로 붕괴한다
   //    (주석(#) 범위가 전체로 번져 빈 프롬프트가 전송되던 버그의 원인)
@@ -110,6 +113,7 @@ function processSimpleWildcards(prompt: string, rng: () => number): string {
     .map((line) =>
       line
         .split(',')
+        .filter((tag, i, all) => i === 0 || i === all.length - 1 || tag.trim() !== '')
         .map((tag) => {
           const trimmed = tag.trim()
           if (
