@@ -401,8 +401,10 @@ export const useHistory = create<HistoryState>()((set, get) => ({
     fresh.set(meta.id, meta.project?.projectId ?? null)
     let stored = false
     try {
-      await (await getStorage()).history.add(meta, blob)
+      const thumbUrl = await (await getStorage()).history.add(meta, blob)
       stored = true
+      // 휴대폰은 방금 쓴 썸네일 파일 주소로 — 목록이 data: 썸네일 글을 들고 있지 않게 (다시 읽은 목록과 같은 모양)
+      if (thumbUrl) meta = { ...meta, thumb: thumbUrl }
       const f = get().filter
       const matches =
         !f ||
@@ -539,14 +541,18 @@ export async function toggleFavNoted(id: number, say: (text: string, error?: boo
   }
 }
 
-/** 방금 받은 원본의 object URL (최근 40장) — 파일을 다시 읽지 않고 바로 띄운다 */
+/**
+ * 방금 받은 원본의 object URL (최근 PRIMED_MAX장) — 파일을 다시 읽지 않고 바로 띄운다. URL이 살아 있는 동안 원본(장당 1~2MB)이
+ * 메모리에 남으므로 지금 장과 그 앞 장 정도만 둔다 (휴대폰은 그 밖의 원본을 파일 주소로 바로 띄운다)
+ */
 const primed = new Map<number, string>()
+export const PRIMED_MAX = 3
 
 /** 방금 받은 원본을 캐시에 미리 넣어, 결과 화면이 썸네일로 깜빡이지 않고 바로 보이게 한다 */
 export function primeImageUrl(id: number, blob: Blob): void {
   if (primed.has(id)) return
   primed.set(id, URL.createObjectURL(blob))
-  while (primed.size > 40) {
+  while (primed.size > PRIMED_MAX) {
     const [oldId, oldUrl] = primed.entries().next().value as [number, string]
     URL.revokeObjectURL(oldUrl)
     primed.delete(oldId)

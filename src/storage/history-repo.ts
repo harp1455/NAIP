@@ -262,8 +262,11 @@ export function createHistoryRepo(driver: SqlDriver, files: FileStore) {
     driver,
     files,
 
-    /** 원본을 파일로 쓰고(크기 확인) 썸네일·행을 남긴다. 행을 못 남겨도 원본 파일은 지우지 않는다 */
-    async add(meta: HistoryMeta, blob: Blob): Promise<void> {
+    /**
+     * 원본을 파일로 쓰고(크기 확인) 썸네일·행을 남긴다. 행을 못 남겨도 원본 파일은 지우지 않는다.
+     * 휴대폰이면 쓴 썸네일 파일의 주소를 돌려준다 — 화면 목록이 data: 썸네일(장당 수십 KB 글)을 계속 들고 있지 않게
+     */
+    async add(meta: HistoryMeta, blob: Blob): Promise<string | null> {
       const file = originalPath(meta.id, meta.mime)
       const written = await files.write(file, blob)
       if (written !== blob.size) throw new Error(`원본 저장 크기가 다릅니다 (${written}/${blob.size})`)
@@ -277,6 +280,7 @@ export function createHistoryRepo(driver: SqlDriver, files: FileStore) {
         )
       }
       await driver.batch(insertStatements(meta, file, written, thumb))
+      return thumb && files.kind === 'native' ? files.urlSync(thumb) : null
     },
 
     /** 메타데이터만 고친다 (즐겨찾기·저장 표시 등). 파일 경로·썸네일은 그대로. 지워진 장이면 아무것도 남기지 않는다 */
