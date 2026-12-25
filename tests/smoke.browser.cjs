@@ -79,12 +79,14 @@ after(async () => {
 /**
  * 새 기기처럼 빈 저장소로 연다. 토큰은 개발 빌드의 비밀값 자리(localStorage)에 넣어 둔다.
  * stream: 생성 요청에 줄 응답 본문(기본은 미리보기 한 장 + 완성본). release: GitHub 최신 릴리스 응답
+ * width: 화면 너비(기본 390). projects: 처음 열 때 넣어 둘 프로젝트 기록(naip-projects의 state)
  */
-async function open({ stream, release } = {}) {
-  const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, locale: 'ko-KR' })
-  await ctx.addInitScript(() => {
+async function open({ stream, release, width = 390, projects } = {}) {
+  const ctx = await browser.newContext({ viewport: { width, height: 844 }, hasTouch: true, isMobile: true, locale: 'ko-KR' })
+  await ctx.addInitScript((projects) => {
     if (!localStorage.getItem('naip-dev-secret:naiToken')) localStorage.setItem('naip-dev-secret:naiToken', 'pst-smoke')
-  })
+    if (projects && !localStorage.getItem('naip-projects')) localStorage.setItem('naip-projects', JSON.stringify({ state: projects, version: 1 }))
+  }, projects)
   const page = await ctx.newPage()
   const seen = { generate: 0, outside: [], errors: [] }
   page.on('pageerror', (e) => seen.errors.push(e.message))
@@ -255,6 +257,31 @@ describe('화면 스모크', () => {
     await caret(8)
     await page.getByRole('button', { name: '가변 프롬프트 강조' }).tap()
     assert.equal(await area.inputValue(), '1girl, 1.1::;)::, blush')
+    assert.deepEqual(seen.errors, [])
+    await ctx.close()
+  })
+
+  it('360px 정리 선별: 수가 네 자리여도 "이름 빠짐" 칩은 칩 줄 끝의 흐림 밖에 다 보인다', async () => {
+    // 1200장: 미선별 400 · 남김 600(그중 이름 빠짐 120) · 뺌 200
+    const picks = Array.from({ length: 1200 }, (_, i) => {
+      const mark = i < 400 ? 'unreviewed' : i < 1000 ? 'kept' : 'dropped'
+      const named = mark === 'kept' && i >= 520
+      return { id: i + 1, added: 1, source: 'history', mark, ...(named ? { character: '가', situation: '나' } : {}) }
+    })
+    const project = { id: 'smoke-sort', name: '정리', mode: 'sort', picks, createdAt: 1, updatedAt: 1 }
+    const { ctx, page, seen } = await open({ width: 360, projects: { projects: [project], activeId: project.id, presets: [] } })
+    await page.getByRole('button', { name: '프로젝트', exact: true }).last().click()
+    const row = page.getByRole('group', { name: '보기', exact: true })
+    const missing = row.getByRole('button', { name: '이름 빠짐 120', exact: true })
+    await missing.waitFor()
+    const r = await row.boundingBox()
+    const m = await missing.boundingBox()
+    // 칸이 넘치면 오른쪽 끝 28px를 흐린다 (scrollFade.ts SCROLL_FADE)
+    assert.equal(await row.getAttribute('data-more'), '')
+    assert.ok(m.x >= r.x && m.x + m.width <= r.x + r.width - 28, `이름 빠짐 칩 ${m.x}~${m.x + m.width}, 칩 줄 ${r.x}~${r.x + r.width}`)
+    // 수가 있으면 다른 칩과 달리 빨갛게 (칩의 기본 색에 묻히지 않는다)
+    const color = (l) => l.evaluate((el) => getComputedStyle(el).color)
+    assert.notEqual(await color(missing), await color(row.getByRole('button', { name: '미선별 400', exact: true })))
     assert.deepEqual(seen.errors, [])
     await ctx.close()
   })

@@ -26,6 +26,7 @@ import { HistoryPane } from '../src/components/Panes'
 import { SortPicksView } from '../src/components/project/SortView'
 import { hasMoreRight, SCROLL_FADE } from '../src/lib/scrollFade'
 import { createProject } from '../src/project/model'
+import type { PickedImage } from '../src/project/types'
 import { useHistory } from '../src/stores/history'
 
 describe('칩 줄 끝 흐림', () => {
@@ -51,14 +52,18 @@ describe('칩 줄 끝 흐림', () => {
 })
 
 describe('정리 선별의 보기 칩', () => {
-  it('"이름 빠짐"이 즐겨찾기보다 앞 — 360px에서도 보인다', () => {
-    const p = createProject('정리', {}, 1, 'sort')
+  it('"이름 빠짐"은 전체 바로 다음 — 수가 네 자리여도 360px에서 보인다 (화면 측정은 smoke.browser.cjs)', () => {
+    // 1200장: 미선별 400 · 남김 600(그중 이름 빠짐 120) · 뺌 200
+    const picks: PickedImage[] = Array.from({ length: 1200 }, (_, i) => {
+      const mark = i < 400 ? 'unreviewed' : i < 1000 ? 'kept' : 'dropped'
+      return { id: i + 1, added: 1, source: 'history', mark, ...(mark === 'kept' && i >= 520 ? { character: '가', situation: '나' } : {}) }
+    })
+    const p = { ...createProject('정리', {}, 1, 'sort'), picks }
     const html = renderToString(createElement(SortPicksView, { project: p, onExport: () => {} }))
-    const missing = html.indexOf('이름 빠짐')
-    const fav = html.indexOf('★ 즐겨찾기')
-    expect(missing).toBeGreaterThan(0)
-    expect(fav).toBeGreaterThan(missing)
-    expect(html.indexOf('미선별')).toBeLessThan(missing)
-    expect(html).toContain('aria-label="보기"')
+    const group = html.slice(html.indexOf('aria-label="보기"'))
+    const chips = [...group.matchAll(/<button[^>]*aria-label="([^"]+)"/g)].map((m) => m[1]).slice(0, 6)
+    expect(chips).toEqual(['전체 1200', '이름 빠짐 120', '미선별 400', '남김 600', '뺌 200', '★ 즐겨찾기 0'])
+    // 수가 있으면 칩의 기본 색(text-dim)을 이기는 빨간색
+    expect(group).toMatch(/aria-label="이름 빠짐 120"[^>]*class="[^"]*!text-danger/)
   })
 })

@@ -263,12 +263,12 @@ export function SortPicksView(props: { project: Project; onExport: () => void })
     }
   }
 
-  // 내보내기 전에 꼭 봐야 하는 "이름 빠짐"이 360px에서도 보이게 즐겨찾기는 끝으로 (넘치면 끝이 흐려져 밀 수 있음을 알린다)
+  // 내보내기 전에 꼭 봐야 하는 "이름 빠짐"은 전체 바로 다음 — 수가 네 자리여도 360px에서 흐림 밖에 보인다 (넘치면 끝이 흐려져 밀 수 있음을 알린다)
   const filters: { value: Filter; label: string; n: number }[] = [
     { value: 'all', label: '전체', n: counts.total },
+    { value: 'missing', label: '이름 빠짐', n: counts.missing },
     { value: 'unreviewed', label: '미선별', n: counts.unreviewed },
     { value: 'kept', label: '남김', n: counts.kept },
-    { value: 'missing', label: '이름 빠짐', n: counts.missing },
     { value: 'dropped', label: '뺌', n: counts.dropped },
     { value: 'fav', label: '★ 즐겨찾기', n: favCount }
   ]
@@ -320,7 +320,7 @@ export function SortPicksView(props: { project: Project; onExport: () => void })
           )}
           <div ref={chipsFade} className={cx('scroll-thin -mx-3 flex gap-1.5 overflow-x-auto px-3', SCROLL_FADE)} role="group" aria-label="보기">
             {filters.map((f) => (
-              <Chip key={f.value} on={filter === f.value} onClick={() => setFilter(f.value)} label={`${f.label} ${f.n}`} className={cx('h-10', f.value === 'missing' && f.n > 0 && filter !== f.value && 'border-danger/60 text-danger')}>
+              <Chip key={f.value} on={filter === f.value} onClick={() => setFilter(f.value)} label={`${f.label} ${f.n}`} className={cx('h-10', f.value === 'missing' && f.n > 0 && filter !== f.value && '!border-danger/60 !text-danger')}>
                 {f.label} {f.n}
               </Chip>
             ))}
