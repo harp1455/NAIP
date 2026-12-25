@@ -51,6 +51,19 @@ function load(source: TagSource): Promise<TagTable> {
   return loading[source]!
 }
 
+/** 표마다 태그 이름 → 줄 번호 (다른 표에서 찾은 태그의 게시물 수를 채울 때, 처음 쓸 때 한 번 만든다) */
+const indexes: Partial<Record<TagSource, Map<string, number>>> = {}
+
+function rowOf(source: TagSource, table: TagTable, name: string): number | undefined {
+  let index = indexes[source]
+  if (!index) {
+    index = new Map()
+    for (let i = 0; i < table.names.length; i++) if (!index.has(table.names[i])) index.set(table.names[i], i)
+    indexes[source] = index
+  }
+  return index.get(name)
+}
+
 const HANGUL = /[ㄱ-ㆎ가-힣]/
 
 function tierOf(name: string, q: string): number {
@@ -71,7 +84,7 @@ function tierOf(name: string, q: string): number {
  * 정확도 순 검색: 완전 일치 → 앞부분 일치 → 단어 시작 일치 → 포함 → 한국어 키워드,
  * 같은 단계 안에서는 게시물 수가 많은 순. 두 사이트에 다 있는 태그는 하나로 합친다.
  */
-async function searchTags(
+export async function searchTags(
   query: string,
   setting: TagSourceSetting,
   opts: { limit?: number; artistOnly?: boolean } = {}
@@ -121,6 +134,18 @@ async function searchTags(
       }
     }
   })
+  // 한쪽 표에서만 찾은 태그도 다른 표의 게시물 수를 채운다 — 한국어 키워드는 한 표에만 있는 일이 많아,
+  // 그러지 않으면 '근육'에서 muscular(e621 622k)가 단부루 수만으로 muscular anthro(e621 311k) 아래로 밀린다
+  if (sources.length > 1) {
+    for (const hit of merged.values()) {
+      loaded.forEach((table, si) => {
+        const source = sources[si]
+        if (!table || hit.counts[source] !== undefined) return
+        const i = rowOf(source, table, hit.tag)
+        if (i !== undefined && (!opts.artistOnly || table.cats[i] === 'a')) hit.counts[source] = table.counts[i]
+      })
+    }
+  }
   const total = (h: TagHit): number => Math.max(h.counts.danbooru ?? 0, h.counts.e621 ?? 0)
   return [...merged.values()].sort((a, b) => a.tier - b.tier || total(b) - total(a)).slice(0, limit)
 }
