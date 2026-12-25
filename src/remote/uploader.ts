@@ -22,6 +22,7 @@ import { prepareEntry, PrepareError, type PreparedUpload } from './prepare'
 import { cleanPrefix, getProfile, s3For, useR2, type R2Profile } from './profiles'
 import { describeS3Error, isAuthError, isRetryable, S3Error, type S3Client } from './s3'
 import { defaultTransport } from './transport'
+import { countingTransport } from './usage'
 
 export type ConflictPolicy = 'overwrite' | 'skip'
 
@@ -334,7 +335,8 @@ const realEnv: UploadEnv = {
       s3: await s3For(profile, transport),
       repo,
       prepare: prepareEntry,
-      check: profile.checkAfterUpload ? (url, expect) => checkPublicUrl(url, expect, transport) : null,
+      // 공개 주소로 열어 보는 것도 Class B 요청이다 (캐시에 없으면 청구)
+      check: profile.checkAfterUpload ? (url, expect) => checkPublicUrl(url, expect, countingTransport(profile.id, transport, () => 'B')) : null,
       sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
       now: () => Date.now(),
       stale: (e) => staleReason(e, plannedEntries(e.projectId, profile))

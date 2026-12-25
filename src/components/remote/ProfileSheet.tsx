@@ -24,6 +24,7 @@ import {
 } from '../../remote/profiles'
 import { describeS3Error, isAuthError, r2Endpoint } from '../../remote/s3'
 import { defaultTransport } from '../../remote/transport'
+import { DRAFT_USAGE_ID, useR2Usage } from '../../remote/usage'
 import { toast } from '../../stores/toast'
 import { cx } from '../../lib/util'
 import { Button, IconButton, Row, Select, Sheet, Stepper, TextInput, Toggle } from '../ui'
@@ -98,6 +99,11 @@ export function ProfileSheet(props: { id: string | null; onClose: () => void }):
   const [error, setError] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
 
+  // 새 연결의 테스트 요청은 저장하기 전 몫으로 세다가 저장하면 그 연결로 옮긴다 (지난번에 저장하지 않고 닫은 몫은 버린다)
+  useEffect(() => {
+    if (!props.id) useR2Usage.getState().reset(DRAFT_USAGE_ID)
+  }, [props.id])
+
   useEffect(() => {
     if (!props.id) return
     let live = true
@@ -120,7 +126,7 @@ export function ProfileSheet(props: { id: string | null; onClose: () => void }):
   }
   const clean = cleanProfile(f)
   const accountOk = /^[0-9a-f]{32}$/.test(clean.accountId)
-  const draft: R2Profile = { ...clean, id: props.id ?? 'draft' }
+  const draft: R2Profile = { ...clean, id: props.id ?? DRAFT_USAGE_ID }
 
   const test = async (): Promise<void> => {
     const problem = profileProblem(f)
@@ -175,6 +181,7 @@ export function ProfileSheet(props: { id: string | null; onClose: () => void }):
     setSaving(true)
     try {
       const id = await saveProfile(props.id, f, typed)
+      if (!props.id) useR2Usage.getState().move(DRAFT_USAGE_ID, id)
       toast(props.id ? '연결을 저장했습니다' : '연결을 추가했습니다 — 연결 테스트로 확인해 보세요')
       if (!props.id && steps.length && steps.every((x) => x)) useR2.getState().noteTest(id, testVerdict(steps as StepResult[]))
       props.onClose()
