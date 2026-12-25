@@ -4,13 +4,13 @@
  * - 동시에 프로필의 concurrency장 (기본 3). 연결 끊김·429·5xx는 1·2·4초 쉬고 세 번까지 다시.
  * - 401·403(키·권한)은 다시 해도 소용없으니 새 장을 시작하지 않고 작업을 멈춘다 (키를 고치고 실패한 것 다시).
  * - 원격에 같은 바이트(x-amz-meta-sha256)가 있으면 올리지 않는다 (앱을 다시 깔아 기록이 없어도 알아본다).
- * - 원격에 다른 파일이 있을 때: overwrite는 덮어쓰고, skip은 이 앱이 올린 그 파일(기록의 etag가 같음)만 새로 쓰고
- *   남이 올렸거나 밖에서 바뀐 파일은 건너뛴다. 원격에 없던 키는 If-None-Match: *로 써서 그 사이 생긴 파일을 덮지 않는다.
+ * - 원격에 다른 파일이 있을 때: overwrite는 덮어쓰고, skip은 이 프로젝트가 올린 그 파일(기록의 etag·프로젝트가 같음)만 새로 쓰고
+ *   남이나 다른 프로젝트가 올렸거나 밖에서 바뀐 파일은 건너뛴다. 원격에 없던 키는 If-None-Match: *로 써서 그 사이 생긴 파일을 덮지 않는다.
  * - 대기열은 DB(upload_jobs·upload_items)에 있어 앱이 꺼져도 남는다. 다시 열면 멈춘 상태로 보여 주고 이어 올린다.
  * runJob은 화면·저장소와 무관 (테스트는 가짜 S3를 넣는다). useUploads가 실제 S3·DB를 붙인다.
  */
 import { create } from 'zustand'
-import { sourceSig, type UploadEntry } from '../project/remote-plan'
+import { otherProjectRecord, sourceSig, type UploadEntry } from '../project/remote-plan'
 import { getStorage } from '../storage'
 import { toast } from '../stores/toast'
 import type { RemoteRepo, UploadItemState, UploadJobRow } from '../storage/remote-repo'
@@ -117,6 +117,8 @@ export async function runJob(deps: RunDeps, job: RunJob, items: readonly RunItem
       if (job.policy === 'skip') {
         const mine = (await deps.repo.getObjects(job.profileId, [e.key])).get(e.key)
         if (!mine?.etag || mine.etag !== head.etag) return { state: 'skipped', note: '원격에 다른 파일이 있어 건너뜀', bytes: 0 }
+        // 이 앱이 올렸어도 다른 프로젝트의 그림이면 남의 파일로 본다 (이름이 같은 캐릭터가 서로 덮어쓰지 않게)
+        if (otherProjectRecord(e, mine)) return { state: 'skipped', note: '다른 프로젝트가 올린 파일이 있어 건너뜀', bytes: 0 }
       }
     }
     const opts = { contentType: p.mime, cacheControl: job.cacheControl, meta: { sha256: p.sha256 } }

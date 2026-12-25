@@ -157,6 +157,19 @@ describe('runJob', () => {
     expect((await again.repo.jobItems(1))[0].state).toBe('done')
   })
 
+  it('under skip, leaves a file another project uploaded to the same address alone', async () => {
+    const f = fakeS3()
+    f.objects.set('cast/GM/01.webp', { etag: 'a-etag', sha: 'a' })
+    const { repo, deps, items } = await setup(1, f.s3)
+    await repo.putObject({ profileId: 'r', key: 'cast/GM/01.webp', imageId: 9, projectId: 'botA', ref: 'pick:9', sourceSig: 'old', sha256: 'a', bytes: 3, mime: 'image/webp', etag: 'a-etag', uploadedAt: 1, checkStatus: null, checkedAt: null })
+    const notes: (string | undefined)[] = []
+    await runJob(deps, JOB, items, { control: () => 'run', onItem: (u) => void (u.state === 'skipped' && notes.push(u.note)) })
+    expect(f.puts).toEqual([])
+    expect((await repo.jobItems(1))[0].state).toBe('skipped')
+    expect(notes).toEqual(['다른 프로젝트가 올린 파일이 있어 건너뜀'])
+    expect((await repo.getObjects('r', ['cast/GM/01.webp'])).get('cast/GM/01.webp')?.projectId).toBe('botA')
+  })
+
   it('handles a file created between HEAD and PUT', async () => {
     const f = fakeS3((key, n) => {
       if (n === 1) f.objects.set(key, { etag: 'race', sha: 'z' })

@@ -64,7 +64,7 @@ export async function compareWithRemote(
 }
 
 export function statusCounts(entries: readonly UploadEntry[], status: ReadonlyMap<string, RemoteStatus> | null): Record<RemoteStatus, number> {
-  const c: Record<RemoteStatus, number> = { new: 0, same: 0, 'local-changed': 0, 'remote-changed': 0, conflict: 0, 'remote-deleted': 0, failed: 0 }
+  const c: Record<RemoteStatus, number> = { new: 0, same: 0, 'local-changed': 0, 'remote-changed': 0, conflict: 0, 'other-project': 0, 'remote-deleted': 0, failed: 0 }
   if (!status) return c
   for (const e of entries) {
     const s = status.get(e.key)

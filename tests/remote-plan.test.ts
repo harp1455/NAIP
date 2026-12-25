@@ -120,6 +120,17 @@ describe('classify against records and the remote listing', () => {
     expect(classifyEntries([a, gone], records, null).map((x) => x.status)).toEqual(['same', 'same'])
   })
 
+  it('marks an address another project uploaded a different picture to', () => {
+    const mine = entry('cast/도윤/01.webp', 7)
+    const theirs = record(entry('cast/도윤/01.webp', 3), { projectId: 'other' })
+    const listing = new Map([[mine.key, { key: mine.key, size: 1, etag: 'e1', lastModified: 0 }]])
+    expect(classifyEntries([mine], new Map([[mine.key, theirs]]), listing)[0].status).toBe('other-project')
+    // 같은 그림·설정이면 이미 그 파일이다
+    expect(classifyEntries([mine], new Map([[mine.key, record(mine, { projectId: 'other' })]]), listing)[0].status).toBe('same')
+    // 같은 프로젝트에서 번호를 다시 매긴 것은 로컬 변경 그대로
+    expect(classifyEntries([mine], new Map([[mine.key, record(entry(mine.key, 3))]]), listing)[0].status).toBe('local-changed')
+  })
+
   it('finds the folder to list once', () => {
     expect(commonPrefix(['cast/GM/01.webp', 'cast/JH/01.webp'])).toBe('cast/')
     expect(commonPrefix(['cast/GM/01.webp', 'cast/GM/02.webp'])).toBe('cast/GM/')

@@ -192,9 +192,9 @@ export function sourceSig(e: Pick<UploadEntry, 'imageId' | 'convert' | 'strip'>)
 }
 
 /** 동기화 상태 — failed는 비교가 아니라 마지막 올리기 결과로 붙인다 (withFailures) */
-export type RemoteStatus = 'new' | 'same' | 'local-changed' | 'remote-changed' | 'conflict' | 'remote-deleted' | 'failed'
+export type RemoteStatus = 'new' | 'same' | 'local-changed' | 'remote-changed' | 'conflict' | 'other-project' | 'remote-deleted' | 'failed'
 
-export const REMOTE_STATUSES: readonly RemoteStatus[] = ['new', 'local-changed', 'remote-deleted', 'remote-changed', 'conflict', 'failed', 'same']
+export const REMOTE_STATUSES: readonly RemoteStatus[] = ['new', 'local-changed', 'remote-deleted', 'remote-changed', 'conflict', 'other-project', 'failed', 'same']
 
 export const REMOTE_STATUS_LABEL: Record<RemoteStatus, string> = {
   new: '미업로드',
@@ -202,6 +202,7 @@ export const REMOTE_STATUS_LABEL: Record<RemoteStatus, string> = {
   'local-changed': '로컬 변경',
   'remote-changed': '원격 변경',
   conflict: '충돌',
+  'other-project': '다른 프로젝트',
   'remote-deleted': '원격 삭제',
   failed: '업로드 실패'
 }
@@ -213,8 +214,14 @@ export const REMOTE_STATUS_HINT: Record<RemoteStatus, string> = {
   'local-changed': '원본이나 변환 설정이 바뀌었습니다 — 새로 올립니다',
   'remote-changed': '이 앱이 올린 뒤 다른 곳에서 원격 파일이 바뀌었습니다 — "건너뛰기"면 그대로 둡니다',
   conflict: '이 기기 기록에 없는 파일이 원격에 있거나, 양쪽이 다 바뀌었습니다 — "건너뛰기"면 그대로 둡니다',
+  'other-project': '다른 프로젝트가 올린 주소입니다 — "건너뛰기"면 그대로 둡니다. 올릴 폴더나 경로를 프로젝트마다 다르게 정해 주세요',
   'remote-deleted': '올렸던 파일이 원격에서 지워졌습니다 — 다시 올립니다',
   failed: '지난 올리기에서 실패했습니다'
+}
+
+/** 다른 프로젝트가 올린 기록인가 (둘 다 프로젝트를 알 때만) — 같은 주소를 서로 덮어쓰지 않게 */
+export function otherProjectRecord(e: Pick<UploadEntry, 'projectId'>, record: Pick<RemoteRecord, 'projectId'> | undefined): boolean {
+  return !!(record?.projectId && e.projectId && record.projectId !== e.projectId)
 }
 
 /**
@@ -222,6 +229,7 @@ export const REMOTE_STATUS_HINT: Record<RemoteStatus, string> = {
  * - local-changed: 이 앱이 올린 자리인데 원본이나 변환 설정이 바뀌었다
  * - remote-changed: 기록의 ETag와 원격 ETag가 다르다 (다른 도구·기기에서 바꿈)
  * - conflict: 로컬·원격이 다 바뀌었거나, 기록 없이 원격에 파일이 있다
+ * - other-project: 다른 프로젝트가 같은 주소에 다른 그림을 올렸다 (이름이 같은 캐릭터 …)
  * - remote-deleted: 기록은 있는데 원격 목록에 없다
  * - new: 기록도 원격 파일도 없다
  */
@@ -232,6 +240,7 @@ export function classifyEntry(e: UploadEntry, record: RemoteRecord | undefined, 
     const remoteChanged = !!(remote && record.etag && remote.etag && remote.etag !== record.etag)
     if (localChanged && remoteChanged) return 'conflict'
     if (remoteChanged) return 'remote-changed'
+    if (localChanged && otherProjectRecord(e, record)) return 'other-project'
     return localChanged ? 'local-changed' : 'same'
   }
   return remote ? 'conflict' : 'new'

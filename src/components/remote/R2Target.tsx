@@ -48,6 +48,7 @@ const STATUS_STYLE: Record<RemoteStatus, string> = {
   'local-changed': 'text-accent',
   'remote-changed': 'text-tag-meta',
   conflict: 'text-danger',
+  'other-project': 'text-danger',
   'remote-deleted': 'text-accent',
   failed: 'text-danger'
 }
@@ -302,7 +303,9 @@ export function R2ExportPane(props: { project: Project; header: ReactNode }): Re
       toast('모두 원격과 같습니다 — 올릴 것이 없습니다')
       return
     }
-    if (policy === 'overwrite' && counts.conflict && !window.confirm(`원격에 있는 다른 파일 ${counts.conflict}개를 덮어씁니다. 되돌릴 수 없습니다. 계속할까요?`)) return
+    const foreign = counts.conflict + counts['other-project']
+    const others = counts['other-project'] ? ` (다른 프로젝트가 쓰는 주소 ${counts['other-project']}개)` : ''
+    if (policy === 'overwrite' && foreign && !window.confirm(`원격에 있는 다른 파일 ${foreign}개를 덮어씁니다${others}. 되돌릴 수 없습니다. 계속할까요?`)) return
     if (plan.newCodes.length) useProjects.getState().setCodes(p.id, plan.newCodes)
     useUploads
       .getState()
