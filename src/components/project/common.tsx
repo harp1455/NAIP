@@ -424,9 +424,37 @@ export function Chip(props: { on: boolean; onClick: () => void; children: ReactN
 
 // ── 히스토리 썸네일 ─────────────────────────────────────────────────────────
 
-/** 이미 읽은 히스토리 meta (id → meta). 지운 그림은 프로젝트가 forgetImages로 빼므로 따로 비우지 않는다 */
+/**
+ * 이미 읽은 히스토리 meta (id → meta, 오래 안 쓴 것이 앞). 지운 그림은 프로젝트가 forgetImages로 뺀다.
+ * META_CACHE_MAX를 넘으면 지금 화면이 쓰지 않는 것부터 잊는다 — 수천 장을 넘겨 봐도 meta(프롬프트·설정 포함)가 쌓이지 않게
+ */
 const metaCache = new Map<number, db.HistoryMeta | null>()
 const inflight = new Map<number, Promise<void>>()
+/** 지금 그려진 useMetas가 쓰는 id → 쓰는 곳 수 (잊지 않는다) */
+const inUse = new Map<number, number>()
+export const META_CACHE_MAX = 1500
+
+/** 기억하는 meta 수 (시험용) */
+export function metaCacheSize(): number {
+  return metaCache.size
+}
+
+function touchMetas(ids: readonly number[]): void {
+  for (const id of ids) {
+    if (!metaCache.has(id)) continue
+    const m = metaCache.get(id)!
+    metaCache.delete(id)
+    metaCache.set(id, m)
+  }
+}
+
+function trimMetas(): void {
+  if (metaCache.size <= META_CACHE_MAX) return
+  for (const id of metaCache.keys()) {
+    if (metaCache.size <= META_CACHE_MAX) break
+    if (!inUse.has(id) && !inflight.has(id)) metaCache.delete(id)
+  }
+}
 
 async function loadMetas(ids: number[]): Promise<void> {
   const want = ids.filter((id) => !metaCache.has(id) && !inflight.has(id))
@@ -445,22 +473,29 @@ async function loadMetas(ids: number[]): Promise<void> {
     })
     .finally(() => {
       for (const id of want) inflight.delete(id)
+      trimMetas()
     })
   for (const id of want) inflight.set(id, p)
   await Promise.all([p, ...ids.map((id) => inflight.get(id))])
 }
 
-/** id들의 히스토리 meta — 프로젝트에 기록된 id로만 읽는다 (히스토리 전체를 훑지 않음) */
+/** id들의 히스토리 meta — 프로젝트에 기록된 id로만 읽는다 (히스토리 전체를 훑지 않음). 화면에 보이는 것만 넘기면 그만큼만 읽는다 */
 export function useMetas(ids: readonly number[]): Map<number, db.HistoryMeta | null> {
   const key = ids.join(',')
   const [, bump] = useState(0)
   useEffect(() => {
     let live = true
     const list = key ? key.split(',').map(Number) : []
-    if (list.every((id) => metaCache.has(id))) return
-    void loadMetas(list).then(() => live && bump((n) => n + 1))
+    for (const id of list) inUse.set(id, (inUse.get(id) ?? 0) + 1)
+    touchMetas(list)
+    if (!list.every((id) => metaCache.has(id))) void loadMetas(list).then(() => live && bump((n) => n + 1))
     return () => {
       live = false
+      for (const id of list) {
+        const n = (inUse.get(id) ?? 1) - 1
+        if (n > 0) inUse.set(id, n)
+        else inUse.delete(id)
+      }
     }
   }, [key])
   const out = new Map<number, db.HistoryMeta | null>()
@@ -470,7 +505,9 @@ export function useMetas(ids: readonly number[]): Map<number, db.HistoryMeta | n
 
 /** 분류로 태그를 붙였을 때처럼 meta가 바뀌면 캐시도 바꾼다 */
 export function rememberMeta(meta: db.HistoryMeta): void {
+  metaCache.delete(meta.id)
   metaCache.set(meta.id, meta)
+  trimMetas()
 }
 
 export function Thumb(props: { meta: db.HistoryMeta | null | undefined; className?: string; alt?: string }): ReactNode {

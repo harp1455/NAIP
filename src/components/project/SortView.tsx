@@ -2,11 +2,12 @@
  * "뽑아 둔 그림 정리" 방식 화면 — 그림 넣기(히스토리·파일), 선별(남김/뺌 + 캐릭터 이름·상황), 내보내기("캐릭터이름_상황.png").
  * 원본(히스토리·기기 파일)은 지우거나 바꾸지 않는다. 뺌은 표시만 한다.
  */
-import { useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { AlertTriangle, Check, ChevronLeft, ChevronRight, FileDown, FileImage, History, ImagePlus, Search, Star, Trash2, X } from 'lucide-react'
 import * as db from '../../lib/db'
 import { pickImageFiles } from '../../lib/image'
 import { cx } from '../../lib/util'
+import { useVirtualGrid } from '../../lib/virtual'
 import {
   PICK_MARK_LABEL,
   PROJECT_MODE_LABEL,
@@ -162,13 +163,30 @@ export function SortPicksView(props: { project: Project; onExport: () => void })
   const [busy, setBusy] = useState(false)
   /** 한 장씩 보기 — 지금 목록(필터)에서의 그림 id */
   const [open, setOpen] = useState<number | null>(null)
-  const scrollRef = useKeptScroll(`project:${p.id}:sort`)
+  const keptScroll = useKeptScroll(`project:${p.id}:sort`)
   const favs = useFavIds()
   const favCount = picks.filter((x) => favs.has(x.id)).length
   const shown = picks.filter((x) => matches(x, filter, favs))
-  const metas = useMetas(shown.map((x) => x.id))
+  // 보이는 줄만 그린다 (수천 장이어도 칸 수십 개) — 칸은 2:3 그림 + 이름 한 줄
+  const grid = useVirtualGrid(shown.length, { min: 100, gap: 8, cellHeight: pickCellHeight })
+  const scrollRef = useCallback(
+    (el: HTMLDivElement | null) => {
+      grid.ref.current = el
+      keptScroll(el)
+    },
+    [grid.ref, keptScroll]
+  )
+  const visible = shown.slice(grid.start, grid.end)
+  const metas = useMetas(visible.map((x) => x.id))
   // 한 장씩 보는 동안의 순서는 연 때의 목록으로 고정한다 (남김으로 바꿔 "미선별" 목록에서 빠져도 다음으로 넘어갈 수 있게)
   const [order, setOrder] = useState<number[]>([])
+  // 칸에 넘기는 누르기 함수는 늘 같은 것 — 그래야 바뀌지 않은 칸은 다시 그려지지 않는다
+  const pressRef = useRef<(id: number) => void>(() => {})
+  pressRef.current = (id) => {
+    setOrder(shown.map((y) => y.id))
+    setOpen(id)
+  }
+  const onPress = useCallback((id: number) => pressRef.current(id), [])
 
   const addFiles = async (): Promise<void> => {
     const files = await pickImageFiles(true, PICK_FILE_ACCEPT)
@@ -214,47 +232,26 @@ export function SortPicksView(props: { project: Project; onExport: () => void })
           </div>
         </div>
       </div>
-      <div ref={scrollRef} className="scroll-thin min-h-0 flex-1 overflow-y-auto">
-        <div className="mx-auto max-w-3xl p-3">
-          {picks.length === 0 ? (
-            <Empty>
-              <ImagePlus size={28} className="mx-auto mb-2 text-dim" />
-              이미 뽑아 둔 그림을 넣어 주세요. 히스토리 그림은 가리키기만 하고, 기기 파일은 히스토리에 한 장으로 들어갑니다. 원본은 지우지 않습니다.
-            </Empty>
-          ) : shown.length === 0 ? (
-            <Empty>이 보기에 맞는 그림이 없습니다</Empty>
-          ) : (
-            <ul className="grid grid-cols-3 gap-2 sm:grid-cols-4" aria-label="넣은 그림">
-              {shown.map((x) => {
-                const miss = missingName(x)
-                const label = x.character || x.situation ? `${x.character ?? '?'}_${x.situation ?? '?'}` : ''
-                return (
-                  <li key={x.id}>
-                    <button
-                      type="button"
-                      aria-label={`그림 ${label || x.fileName || x.id} (${PICK_MARK_LABEL[x.mark]}${favs.has(x.id) ? ', 즐겨찾기' : ''}${miss ? ', 이름 빠짐' : ''})`}
-                      onClick={() => {
-                        setOrder(shown.map((y) => y.id))
-                        setOpen(x.id)
-                      }}
-                      className={cx('relative block w-full overflow-hidden rounded-lg border', miss ? 'border-danger' : 'border-line')}
-                    >
-                      <Thumb meta={metas.get(x.id)} className={cx('aspect-[2/3] w-full', x.mark === 'dropped' && 'opacity-40')} />
-                      <span className={cx('absolute left-1 top-1 rounded px-1.5 py-0.5 text-[10px] font-semibold', MARK_STYLE[x.mark])}>{PICK_MARK_LABEL[x.mark]}</span>
-                      {miss && (
-                        <span className="absolute right-1 top-1 rounded bg-danger px-1 py-0.5 text-[10px] font-semibold text-white">이름</span>
-                      )}
-                      {favs.has(x.id) && (
-                        <Star size={14} aria-hidden className={cx('absolute right-1 fill-accent text-accent drop-shadow', miss ? 'top-6' : 'top-1')} />
-                      )}
-                      <span className={cx('block truncate px-1 py-1 text-left text-[11px]', label ? 'text-fg' : 'text-dim')}>{label || '이름 없음'}</span>
-                    </button>
-                  </li>
-                )
-              })}
-            </ul>
-          )}
-        </div>
+      <div ref={scrollRef} className="scroll-thin mx-auto min-h-0 w-full max-w-3xl flex-1 overflow-y-auto p-3">
+        {picks.length === 0 ? (
+          <Empty>
+            <ImagePlus size={28} className="mx-auto mb-2 text-dim" />
+            이미 뽑아 둔 그림을 넣어 주세요. 히스토리 그림은 가리키기만 하고, 기기 파일은 히스토리에 한 장으로 들어갑니다. 원본은 지우지 않습니다.
+          </Empty>
+        ) : shown.length === 0 ? (
+          <Empty>이 보기에 맞는 그림이 없습니다</Empty>
+        ) : (
+          <ul className="relative" style={{ height: grid.height }} aria-label="넣은 그림">
+            {visible.map((x, k) => {
+              const at = grid.pos(grid.start + k)
+              return (
+                <li key={x.id} className="absolute" style={{ top: at.top, left: at.left, width: grid.size, height: grid.cell }}>
+                  <PickCell pick={x} meta={metas.get(x.id)} fav={favs.has(x.id)} onPress={onPress} />
+                </li>
+              )
+            })}
+          </ul>
+        )}
       </div>
       {picks.length > 0 && (
         <div className="shrink-0 border-t border-line bg-panel px-3 py-2">
@@ -274,6 +271,37 @@ export function SortPicksView(props: { project: Project; onExport: () => void })
     </div>
   )
 }
+
+/** 칸 높이 — 2:3 그림 + 이름 한 줄(24px)과 테두리 */
+export function pickCellHeight(width: number): number {
+  return Math.round(width * 1.5) + 26
+}
+
+/** 넣은 그림 한 칸 (바뀐 칸만 다시 그린다) */
+const PickCell = memo(function PickCell(props: {
+  pick: PickedImage
+  meta: db.HistoryMeta | null | undefined
+  fav: boolean
+  onPress: (id: number) => void
+}): ReactNode {
+  const x = props.pick
+  const miss = missingName(x)
+  const label = x.character || x.situation ? `${x.character ?? '?'}_${x.situation ?? '?'}` : ''
+  return (
+    <button
+      type="button"
+      aria-label={`그림 ${label || x.fileName || x.id} (${PICK_MARK_LABEL[x.mark]}${props.fav ? ', 즐겨찾기' : ''}${miss ? ', 이름 빠짐' : ''})`}
+      onClick={() => props.onPress(x.id)}
+      className={cx('relative flex h-full w-full flex-col overflow-hidden rounded-lg border', miss ? 'border-danger' : 'border-line')}
+    >
+      <Thumb meta={props.meta} className={cx('min-h-0 w-full flex-1', x.mark === 'dropped' && 'opacity-40')} />
+      <span className={cx('absolute left-1 top-1 rounded px-1.5 py-0.5 text-[10px] font-semibold', MARK_STYLE[x.mark])}>{PICK_MARK_LABEL[x.mark]}</span>
+      {miss && <span className="absolute right-1 top-1 rounded bg-danger px-1 py-0.5 text-[10px] font-semibold text-white">이름</span>}
+      {props.fav && <Star size={14} aria-hidden className={cx('absolute right-1 fill-accent text-accent drop-shadow', miss ? 'top-6' : 'top-1')} />}
+      <span className={cx('block h-6 shrink-0 truncate px-1 text-left text-[11px] leading-6', label ? 'text-fg' : 'text-dim')}>{label || '이름 없음'}</span>
+    </button>
+  )
+})
 
 /** 한 장씩 보기 — 남김/뺌, 캐릭터 이름, 상황, 이전/다음 */
 function PickSheet(props: { project: Project; order: number[]; id: number; onMove: (id: number) => void; onClose: () => void }): ReactNode {
