@@ -430,18 +430,16 @@ export const useProjects = create<ProjectsState>()(
           set((s) => ({
             projects: s.projects.map((p) => {
               let changed = false
-              let picks = p.picks
-              if (picks?.some((x) => ids.has(x.id))) {
-                picks = picks.filter((x) => !ids.has(x.id))
-                changed = true
-              }
+              // 넣은 그림에서 빼기 — 그 그림이 쓰던 이미지 코드는 비워 둔다 (sort.removePicks)
+              const base = sort.removePicks(p, historyIds)
+              if (base !== p) changed = true
               const items = { ...p.items }
               for (const [k, it] of Object.entries(p.items)) {
                 if (!it.images.some((img) => ids.has(img.id))) continue
                 items[k] = cur.removeImages(it, historyIds)
                 changed = true
               }
-              return changed ? { ...p, items, ...(picks ? { picks } : {}), updatedAt: Date.now() } : p
+              return changed ? { ...base, items, updatedAt: Date.now() } : p
             })
           }))
         },

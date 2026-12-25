@@ -400,6 +400,18 @@ export interface SortCodeSettings {
 
 export const DEFAULT_SORT_CODES: SortCodeSettings = { pattern: '{n:02}', start: 1 }
 
+/**
+ * 프로젝트에서 지웠거나 다른 캐릭터로 옮긴 그림이 쓰던 이미지 코드 — 올린 주소가 다른 그림을 가리키지 않게
+ * 다른 그림에는 주지 않고, 같은 그림(id)이 그 캐릭터로 돌아오면 되찾는다. "번호 다시 매기기"가 비운다
+ */
+export interface RetiredCode {
+  /** 코드를 받았던 캐릭터 이름 */
+  character: string
+  code: string
+  /** 그 코드를 쓰던 그림 (히스토리 id) */
+  id: number
+}
+
 /** 외부 저장소(R2)에 올릴 때의 경로 */
 export interface SortRemoteSettings {
   /**
@@ -471,6 +483,8 @@ export interface Project {
   sortFolder?: string
   /** sort 방식 이미지 코드 규칙 (없으면 DEFAULT_SORT_CODES) */
   sortCodes?: SortCodeSettings
+  /** sort 방식에서 비워 둔 이미지 코드 (sort.assignPickCodes) */
+  retiredCodes?: RetiredCode[]
   /** sort 방식 외부 저장소 경로 (없으면 DEFAULT_SORT_REMOTE) */
   sortRemote?: SortRemoteSettings
   /** 외부 저장소(R2) 선택 — 두 방식 공통 */

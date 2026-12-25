@@ -129,15 +129,24 @@ export function normalizeProject(p: Partial<Project> & Pick<Project, 'id' | 'nam
 }
 
 /** 외부 저장소 설정 — 모양이 맞는 것만 (손상·조작된 백업이 화면을 깨지 않게) */
-function remoteRecords(p: Partial<Project>): Partial<Pick<Project, 'sortCodes' | 'sortRemote' | 'remote' | 'protocol'>> {
-  const out: Partial<Pick<Project, 'sortCodes' | 'sortRemote' | 'remote' | 'protocol'>> = {
+function remoteRecords(p: Partial<Project>): Partial<Pick<Project, 'sortCodes' | 'retiredCodes' | 'sortRemote' | 'remote' | 'protocol'>> {
+  const out: Partial<Pick<Project, 'sortCodes' | 'retiredCodes' | 'sortRemote' | 'remote' | 'protocol'>> = {
     sortCodes: undefined,
+    retiredCodes: undefined,
     sortRemote: undefined,
     remote: undefined,
     protocol: normalizeProtocol(p.protocol)
   }
   const c = p.sortCodes as unknown
   if (isRecord(c) && typeof c.pattern === 'string') out.sortCodes = { pattern: c.pattern, start: typeof c.start === 'number' && Number.isFinite(c.start) ? c.start : 1 }
+  const retired = Array.isArray(p.retiredCodes)
+    ? (p.retiredCodes as unknown[]).flatMap((x) =>
+        isRecord(x) && typeof x.character === 'string' && x.character.trim() && typeof x.code === 'string' && x.code.trim() && typeof x.id === 'number'
+          ? [{ character: x.character, code: x.code, id: x.id }]
+          : []
+      )
+    : []
+  if (retired.length) out.retiredCodes = retired
   const r = p.sortRemote as unknown
   if (isRecord(r) && typeof r.pathTemplate === 'string') {
     const folders: Record<string, string> = {}
@@ -206,7 +215,7 @@ export function resetRuntime(p: Project): Project {
 /** 복제 — 설정만 (그림·선별·내보내기 기록은 빼고) */
 export function duplicateProject(p: Project, now = Date.now()): Project {
   return {
-    ...(JSON.parse(JSON.stringify({ ...p, items: {}, ...(p.picks ? { picks: [] } : {}) })) as Project),
+    ...(JSON.parse(JSON.stringify({ ...p, items: {}, ...(p.picks ? { picks: [] } : {}), retiredCodes: undefined })) as Project),
     id: newId(),
     name: `${p.name} 복사`,
     createdAt: now,

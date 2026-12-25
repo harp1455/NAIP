@@ -6,7 +6,7 @@
  * 같은 이름이 겹치면 _2, _3 …을 붙인다 (내보내기 전에 알린다).
  */
 import { pathKey, renderTemplate, sanitizeName } from './template'
-import { DEFAULT_SORT_CODES, type PickedImage, type PickMark, type Project, type ProjectMode, type SortCodeSettings } from './types'
+import { DEFAULT_SORT_CODES, type PickedImage, type PickMark, type Project, type ProjectMode, type RetiredCode, type SortCodeSettings } from './types'
 
 export function projectMode(p: Pick<Project, 'mode'>): ProjectMode {
   return p.mode === 'sort' ? 'sort' : 'generate'
@@ -66,9 +66,14 @@ export function addPicks(p: Project, list: readonly NewPick[], now = Date.now())
 
 export type PickPatch = Partial<Pick<PickedImage, 'mark' | 'character' | 'situation'>>
 
-/** 한 장의 선별·이름을 바꾼다 (이름은 앞뒤 공백을 떼고, 비우면 지운다) */
+/**
+ * 한 장의 선별·이름을 바꾼다 (이름은 앞뒤 공백을 떼고, 비우면 지운다).
+ * 다른 캐릭터로 옮기면 코드를 내려놓는다 — 옮겨 간 캐릭터의 코드를 빼앗지 않고 새 번호를 받으며,
+ * 쓰던 코드는 비워 둔다 (retiredCodes: 올린 주소가 다른 그림을 가리키지 않게)
+ */
 export function patchPick(p: Project, id: number, patch: PickPatch, now = Date.now()): Project {
   let changed = false
+  const moved: PickedImage[] = []
   const picks = projectPicks(p).map((x) => {
     if (x.id !== id) return x
     const next: PickedImage = { ...x }
@@ -81,17 +86,21 @@ export function patchPick(p: Project, id: number, patch: PickPatch, now = Date.n
     }
     if (next.mark === x.mark && next.character === x.character && next.situation === x.situation) return x
     changed = true
+    if (x.code?.trim() && groupOf(next) !== groupOf(x)) {
+      moved.push(x)
+      delete next.code
+    }
     return next
   })
-  return changed ? { ...p, updatedAt: now, picks } : p
+  return changed ? { ...p, updatedAt: now, picks, ...retire(p, moved) } : p
 }
 
-/** 프로젝트에서 뺀다 (히스토리의 원본은 그대로) */
+/** 프로젝트에서 뺀다 (히스토리의 원본은 그대로). 그 그림들이 쓰던 코드는 비워 둔다 */
 export function removePicks(p: Project, ids: readonly number[], now = Date.now()): Project {
   const gone = new Set(ids)
   const picks = projectPicks(p)
   if (!picks.some((x) => gone.has(x.id))) return p
-  return { ...p, updatedAt: now, picks: picks.filter((x) => !gone.has(x.id)) }
+  return { ...p, updatedAt: now, picks: picks.filter((x) => !gone.has(x.id)), ...retire(p, picks.filter((x) => gone.has(x.id))) }
 }
 
 export function markPicksExported(
@@ -278,11 +287,26 @@ export function codeEligible(x: PickedImage): boolean {
   return x.mark === 'kept' && !missingName(x)
 }
 
-const groupOf = (x: PickedImage): string => (x.character ?? '').trim().toLowerCase()
+function groupOf(x: Pick<PickedImage, 'character'>): string {
+  return (x.character ?? '').trim().toLowerCase()
+}
+
+/** 비워 둔 코드 (모양이 맞는 것만) */
+export function retiredCodes(p: Pick<Project, 'retiredCodes'>): RetiredCode[] {
+  return Array.isArray(p.retiredCodes) ? p.retiredCodes.filter((r) => !!r?.character?.trim() && !!r.code?.trim() && typeof r.id === 'number') : []
+}
+
+/** 빠지는 그림들이 쓰던 코드를 비워 둔 코드에 더한다 (캐릭터 이름과 코드가 있는 것만) */
+function retire(p: Project, xs: readonly PickedImage[]): Partial<Pick<Project, 'retiredCodes'>> {
+  const add = xs.flatMap((x) => (x.code?.trim() && x.character?.trim() ? [{ character: x.character.trim(), code: x.code.trim(), id: x.id }] : []))
+  return add.length ? { retiredCodes: [...retiredCodes(p), ...add] } : {}
+}
 
 /**
  * 코드가 없는 그림에 캐릭터마다 넣은 순서대로 코드를 준다. 이미 받은 코드는 그대로 두고, 그 캐릭터에서 쓰인 코드는 건너뛴다.
- * 같은 캐릭터 안에서 코드가 겹치면(뺐다가 다시 남긴 그림 등) 넣은 순서가 앞선 그림이 갖고, 뒤의 그림은 새 코드를 받는다.
+ * 같은 캐릭터 안에서 코드가 겹치면(직접 고친 코드 등) 넣은 순서가 앞선 그림이 갖고, 뒤의 그림은 새 코드를 받는다.
+ * 뺌·이름 빠짐인 그림이 들고 있는 코드와 비워 둔 코드(지웠거나 다른 캐릭터로 옮긴 그림의 것)는 다른 그림에 주지 않는다 —
+ * 그 그림이 다시 남겨지거나 그 캐릭터로 돌아오면 같은 코드를 되찾는다. 남긴 그림이 직접 그 코드를 가지면 예약은 풀린다.
  * 바뀐 것이 없으면 같은 객체를 돌려준다
  */
 export function assignPickCodes(p: Project, now = Date.now()): Project {
@@ -303,6 +327,19 @@ export function assignPickCodes(p: Project, now = Date.now()): Project {
     if (code && !set.has(code.toLowerCase())) set.add(code.toLowerCase())
     else needs.add(x.id)
   }
+  // 예약된 코드: 캐릭터 → 코드(소문자) → 그 코드를 쓰던 그림
+  const reserved = new Map<string, Map<string, { code: string; id: number }>>()
+  const reserve = (g: string, code: string, id: number): void => {
+    const k = code.toLowerCase()
+    if (!g || usedOf(g).has(k)) return
+    let m = reserved.get(g)
+    if (!m) reserved.set(g, (m = new Map()))
+    if (!m.has(k)) m.set(k, { code, id })
+  }
+  for (const x of picks) if (!codeEligible(x) && x.code?.trim()) reserve(groupOf(x), x.code.trim(), x.id)
+  const retired = retiredCodes(p)
+  for (const r of retired) reserve(r.character.trim().toLowerCase(), r.code.trim(), r.id)
+  const reclaimed = new Set<string>()
   const next = new Map<string, number>()
   let changed = false
   const assigned = picks.map((x) => {
@@ -310,18 +347,28 @@ export function assignPickCodes(p: Project, now = Date.now()): Project {
     changed = true
     const g = groupOf(x)
     const set = usedOf(g)
+    const held = reserved.get(g)
+    // 이 그림이 이 캐릭터에서 쓰던 코드가 비워져 있으면 되찾는다
+    const mine = held && [...held.entries()].find(([, v]) => v.id === x.id)
+    if (mine) {
+      held!.delete(mine[0])
+      reclaimed.add(`${g}\u0000${mine[0]}`)
+      set.add(mine[0])
+      return { ...x, code: mine[1].code }
+    }
+    const taken = (k: string): boolean => set.has(k) || !!held?.has(k)
     let n = next.get(g) ?? start
     let code = ''
     for (let tries = 0; ; tries++, n++) {
       code = renderTemplate(safe, { n, character: x.character ?? '', situation: x.situation ?? '' }).text.trim()
-      if (tries > set.size + 1) code = `${code}${n}`
-      if (code && !set.has(code.toLowerCase())) break
+      if (tries > set.size + (held?.size ?? 0) + 1) code = `${code}${n}`
+      if (code && !taken(code.toLowerCase())) break
     }
     next.set(g, n + 1)
     set.add(code.toLowerCase())
     return { ...x, code }
   })
-  // 뺀 그림이 들고 있던 코드를 남긴 그림이 쓰면, 뺀 그림의 코드를 지운다
+  // 뺀 그림이 들고 있던 코드를 남긴 그림이 쓰면(직접 고친 코드 등), 뺀 그림의 코드를 지운다
   // (다시 남기면 새 번호를 받는다 — 먼저 올린 그림의 주소를 빼앗지 않게)
   const out = assigned.map((x) => {
     if (codeEligible(x) || !x.code?.trim() || !x.character?.trim()) return x
@@ -330,12 +377,24 @@ export function assignPickCodes(p: Project, now = Date.now()): Project {
     const { code: _c, ...rest } = x
     return rest
   })
-  return changed ? { ...p, updatedAt: now, picks: out } : p
+  // 비워 둔 코드 — 되찾았거나 남긴 그림이 쓰게 된 것, 같은 코드가 두 번 적힌 것은 지운다
+  const seen = new Set<string>()
+  const kept = retired.filter((r) => {
+    const k = `${r.character.trim().toLowerCase()}\u0000${r.code.trim().toLowerCase()}`
+    if (seen.has(k) || reclaimed.has(k) || used.get(r.character.trim().toLowerCase())?.has(r.code.trim().toLowerCase())) return false
+    seen.add(k)
+    return true
+  })
+  const retiredChanged = kept.length !== (p.retiredCodes?.length ?? 0)
+  if (!changed && !retiredChanged) return p
+  const { retiredCodes: _r, ...rest } = p
+  return { ...rest, updatedAt: now, picks: out, ...(kept.length ? { retiredCodes: kept } : {}) }
 }
 
-/** 코드를 모두 지우고 지금 순서대로 다시 매긴다 (채팅 프롬프트의 코드가 바뀌므로 화면에서 확인을 받는다) */
+/** 코드를 모두 지우고(비워 둔 코드도) 지금 순서대로 다시 매긴다 (채팅 프롬프트의 코드가 바뀌므로 화면에서 확인을 받는다) */
 export function renumberPickCodes(p: Project, now = Date.now()): Project {
-  const cleared = { ...p, picks: projectPicks(p).map((x) => (codeEligible(x) && x.code !== undefined ? (({ code: _c, ...rest }) => rest)(x) : x)) }
+  const { retiredCodes: _r, ...rest } = p
+  const cleared = { ...rest, picks: projectPicks(p).map((x) => (x.code !== undefined ? (({ code: _c, ...rest }) => rest)(x) : x)) }
   return assignPickCodes(cleared, now)
 }
 
