@@ -622,9 +622,9 @@ function SummaryView(props: { summary: RestoreSummary; onRollback: (b: SafetyBac
   const h = s.history
   return (
     <div className="flex flex-col gap-3" data-testid="restore-summary">
-      <Note tone={s.problems.length || s.historyError ? 'warn' : 'ok'}>
+      <Note tone={s.problems.length || s.historyError || s.failed.length ? 'warn' : 'ok'}>
         <p className="text-sm font-medium">
-          복원을 마쳤습니다{s.problems.length ? ` — 파일 문제 ${s.problems.length}개` : ''}
+          복원을 마쳤습니다{s.failed.length ? ` — 넣지 못한 항목 ${s.failed.length}개` : ''}{s.problems.length ? ` — 파일 문제 ${s.problems.length}개` : ''}
         </p>
       </Note>
       <Group title="넣은 것">

@@ -7,7 +7,8 @@
 import 'fake-indexeddb/auto'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-// 스토어들이 localStorage 를 쓴다 (node 에는 없다) — 가져오기 전에 메모리 것을 둔다. failKeys 의 키는 쓰기가 한도로 실패한다
+// 스토어들이 localStorage 를 쓴다 (node 에는 없다) — 가져오기 전에 메모리 것을 둔다. failKeys 의 키는 쓰기가 한도로 실패한다.
+// zustand persist 기본 저장소는 window.localStorage 라 window 도 둔다 (캐릭터·장면 스토어도 실제로 저장하게)
 const ls = vi.hoisted(() => {
   const m = new Map<string, string>()
   const failKeys = new Set<string>()
@@ -28,6 +29,7 @@ const ls = vi.hoisted(() => {
       return m.size
     }
   }
+  ;(globalThis as Record<string, unknown>).window = { localStorage: (globalThis as Record<string, unknown>).localStorage }
   return { m, failKeys }
 })
 
@@ -36,6 +38,8 @@ import { applyRestorePlan, collectStoreData, normalizeBackupData } from '../src/
 import { expandMatrix } from '../src/project/matrix'
 import { useProjects } from '../src/project/store'
 import type { Project } from '../src/project/types'
+import { useCharacters } from '../src/stores/characters'
+import { useScenes } from '../src/stores/scenes'
 
 /** 캐릭터 하나·표정 하나인 프로젝트를 만들고 그 조합 키를 돌려준다 */
 function makeProject(name: string): { id: string; key: string } {
@@ -77,6 +81,43 @@ describe('restore keeps the queue counts of this device', () => {
     const backup: BackupData = { projects: { projects: [{ ...empty, items: {} }], activeId: id } as never }
     applyRestorePlan(planRestore(collectStoreData(), normalizeBackupData(backup), { mode: 'overwrite' }))
     expect(projectOf(id).items[key]).toMatchObject({ key, images: [], queued: 12, generating: 0 })
+  })
+})
+
+describe('restore when the app storage is full', () => {
+  const char = (id: number, name: string) => ({ id, name, folderId: null, base: '', additional: '', detail: '', negative: '', variations: [] })
+  const scene = (id: number, name: string) => ({ id, name, prompt: '', count: 1, reserve: 0 })
+
+  it('a section whose save throws is rolled back, reported, and the later sections still go in', () => {
+    useCharacters.setState({ characters: [char(1, 'Mine')] as never })
+    useScenes.setState({ scenes: [] as never })
+    const backup = normalizeBackupData({
+      characters: { folders: [], characters: [char(2, 'Alice'), char(3, 'Bob')] } as never,
+      scenes: { scenes: [scene(9, '해변')] } as never
+    })
+    ls.failKeys.add('naip-characters')
+    const r = applyRestorePlan(planRestore(collectStoreData(), backup, { mode: 'overwrite' }))
+    expect(r.failed).toEqual([{ section: 'characters', detail: '저장 공간 부족' }])
+    expect(r.applied).toEqual(['scenes'])
+    // 기기에 저장된 것(넣기 전)과 화면이 같다
+    expect(useCharacters.getState().characters.map((c) => c.name)).toEqual(['Mine'])
+    expect(useScenes.getState().scenes.map((s) => s.name)).toEqual(['해변'])
+  })
+
+  it('the project store (which swallows save errors) is reported as not restored instead of a false success', () => {
+    makeProject('지금 것')
+    const before = useProjects.getState().projects
+    const other = JSON.parse(JSON.stringify({ ...before[0], id: 'other', name: '다른 폰' })) as Project
+    ls.failKeys.add('naip-projects')
+    const r = applyRestorePlan(planRestore(collectStoreData(), normalizeBackupData({ projects: { projects: [other], activeId: null } as never }), { mode: 'merge' }))
+    expect(r.applied).toEqual([])
+    expect(r.failed).toEqual([{ section: 'projects', detail: '저장 공간 부족' }])
+    expect(useProjects.getState().projects.map((p) => p.name)).toEqual(['지금 것'])
+    ls.failKeys.clear()
+    // 저장이 되면 그대로 들어간다
+    const ok = applyRestorePlan(planRestore(collectStoreData(), normalizeBackupData({ projects: { projects: [other], activeId: null } as never }), { mode: 'merge' }))
+    expect(ok).toMatchObject({ applied: ['projects'], failed: [] })
+    expect(JSON.parse(ls.m.get('naip-projects')!).state.projects.map((p: Project) => p.name)).toEqual(['지금 것', '다른 폰'])
   })
 })
 

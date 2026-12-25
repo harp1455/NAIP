@@ -415,6 +415,8 @@ export interface RestoreSummary {
   applied: { section: DataSectionId; label: string; action: 'overwrite' | 'merge'; stats: SectionStats; notes: string[] }[]
   /** 백업에 있었지만 복원하지 않은 섹션과 이유 */
   skipped: { section: DataSectionId; label: string; reason: string }[]
+  /** skipped 중 넣다가 저장하지 못한 섹션 (저장 공간 부족 등 — 지금 것은 그대로) */
+  failed: DataSectionId[]
   problems: EntryProblem[]
   history: SafeHistoryResult | null
   /** 히스토리 복원을 끝내지 못한 이유 (취소·오류) */
@@ -453,6 +455,7 @@ export async function applyRestore(
     safety: null,
     applied: [],
     skipped: [],
+    failed: [],
     problems: [...src.problems],
     history: null,
     historyError: null,
@@ -472,10 +475,21 @@ export async function applyRestore(
   const applied = new Set(done.applied)
   // 모양이 잘못돼 넣지 않은 섹션 (여는 단계에서 이미 빼므로 보통은 없다) — 그 스토어는 그대로다
   const invalid = new Set(done.invalid.map((x) => x.section))
+  const failed = new Map(done.failed.map((x) => [x.section, x.detail]))
+  summary.failed = [...failed.keys()]
   summary.problems.push(...done.invalid.map((x) => ({ path: sectionPath(x.section), kind: 'invalid-json' as const, detail: x.detail })))
+  if (failed.size) {
+    const labels = [...failed.keys()].map((id) => SECTION_LABELS[id]).join('·')
+    summary.warnings.push(
+      [...failed.values()].every((d) => d === '저장 공간 부족')
+        ? `앱 저장 공간이 모자라 ${labels}을(를) 넣지 못했습니다 — 지금 것은 그대로입니다. 끝난 프로젝트나 쓰지 않는 항목을 정리한 뒤 다시 복원하세요.`
+        : `${labels}을(를) 저장하지 못해 넣지 않았습니다 — 지금 것은 그대로입니다.`
+    )
+  }
   for (const id of DATA_SECTION_IDS) {
     const s = plan.sections[id]
     if (s && applied.has(id)) summary.applied.push({ section: id, label: SECTION_LABELS[id], action: s.action, stats: s.stats, notes: s.notes })
+    else if (s && failed.has(id)) summary.skipped.push({ section: id, label: SECTION_LABELS[id], reason: failed.get(id)! })
     else if (s && invalid.has(id)) summary.skipped.push({ section: id, label: SECTION_LABELS[id], reason: '형식이 잘못됨' })
     else if (src.data[id] != null)
       summary.skipped.push({
