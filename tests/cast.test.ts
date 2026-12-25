@@ -497,6 +497,27 @@ describe('cast: people-count tags', () => {
     expect(sexOfCaption('girl, red hair')).toBe('girl')
     expect(sexOfCaption('1boy, glasses')).toBe('boy')
     expect(sexOfCaption('red hair')).toBeNull()
+    // 성별 태그가 없으면 태그 안의 낱말로 (female 안의 male은 남성이 아니다)
+    expect(sexOfCaption('muscular male, beard')).toBe('boy')
+    expect(sexOfCaption('old man, grey hair')).toBe('boy')
+    expect(sexOfCaption('dilf, tan')).toBe('boy')
+    expect(sexOfCaption('muscular female')).toBe('girl')
+    expect(sexOfCaption('old woman')).toBe('girl')
+    expect(sexOfCaption('cat boy, magical girl')).toBeNull()
+  })
+
+  it('counts male characters without boy tags as boys and does not guess an unknown sex', () => {
+    expect(fixPeopleCount('solo, male focus, gym', [{ prompt: 'muscular male, beard' }, { prompt: 'old man, grey hair' }])?.prompt).toBe(
+      '2boys, male focus, gym'
+    )
+    expect(fixPeopleCount('solo, bara, gym', [{ prompt: 'dilf, muscular male' }, { prompt: 'muscular male, tan' }])?.prompt).toBe(
+      '2boys, bara, gym'
+    )
+    // 캡션으로 모르면 메인 프롬프트의 낱말로
+    expect(fixPeopleCount('solo, male focus', [{ prompt: 'red hair' }, { prompt: 'blue hair' }])?.prompt).toBe('2boys, male focus')
+    // 끝내 모르면 고치지 않는다 (충돌만 알린다)
+    expect(fixPeopleCount('solo, gym', [{ prompt: 'red hair' }, { prompt: 'blue hair' }])).toBeNull()
+    expect(checkPeopleCount('solo, gym', 2)?.conflict).toBe(true)
   })
 
   it('rewrites count tags in place to match the drawn characters', () => {
