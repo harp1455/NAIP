@@ -134,7 +134,7 @@ function SortAddressRules(props: { project: Project }): ReactNode {
               key={v}
               type="button"
               onClick={() => patchRemote({ pathTemplate: `${settings.pathTemplate}${settings.pathTemplate.endsWith('/') ? '' : '_'}{${v}}` })}
-              className="h-7 rounded-md border border-line px-1.5 font-mono text-[11px] text-dim active:bg-raised"
+              className="h-9 rounded-md border border-line px-2 font-mono text-[11px] text-dim active:bg-raised"
             >
               {`{${v}}`}
             </button>
@@ -234,7 +234,7 @@ function EntryRow(props: {
           aria-label="공개 주소 복사"
           title={url}
           onClick={() => void copyTextWithToast(url, '공개 주소를')}
-          className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md text-dim active:bg-raised"
+          className="flex h-10 w-10 shrink-0 items-center justify-center rounded-md text-dim active:bg-raised"
         >
           <Copy size={15} />
         </button>

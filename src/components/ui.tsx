@@ -210,12 +210,13 @@ export function Section(props: {
   }
   return (
     <section>
-      <div className="flex min-h-8 items-center gap-2">
+      {/* 머리는 40px, 펼치면 아래 칸과 4px 띄운다 — 칸 윗부분을 누르려다 머리를 눌러 접히지 않게 (접힘은 기억된다) */}
+      <div className={cx('flex min-h-10 items-center gap-2', open && 'mb-1')}>
         <button
           type="button"
           aria-expanded={open}
           onClick={() => setOpen(!open)}
-          className="flex min-h-8 min-w-0 flex-1 items-center gap-1 text-left text-xs text-dim"
+          className="flex min-h-10 min-w-0 flex-1 items-center gap-1 text-left text-xs text-dim"
         >
           <span className="shrink-0">{props.title}</span>
           {chevron}
@@ -410,7 +411,7 @@ export function Stepper(props: {
         aria-label={props.label}
         inputMode="numeric"
         disabled={props.disabled}
-        className="w-10 bg-transparent text-center font-mono text-sm tabular-nums outline-none disabled:text-dim"
+        className="h-full w-10 bg-transparent text-center font-mono text-sm tabular-nums outline-none disabled:text-dim"
         value={props.value}
         onChange={(e) => set(Number(e.target.value.replace(/\D/g, '')))}
       />
