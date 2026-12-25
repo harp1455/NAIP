@@ -28,7 +28,7 @@ import {
   type PlatformPreset,
   type Project
 } from '../../project'
-import { buildExportPlan, describeSummary, existingPaths, exportPreset, runExport, type ExportSettings, type ExportSummary, type ExportTarget } from '../../project/save'
+import { buildExportPlan, describeSummary, existingPaths, exportPreset, projectExportTarget, runExport, type ExportSettings, type ExportSummary, type ExportTarget } from '../../project/save'
 import { Button, Empty, IconButton, Row, Section, Select, Sheet, TextInput, Toggle } from '../ui'
 import { toast } from '../../stores/toast'
 import { Chip, DraftInput, Field, NumberInput, patchLatest, Segmented, useKept, useKeptScroll, type DraftHandle } from './common'
@@ -128,12 +128,18 @@ function startExport(project: Project, presets: readonly PlatformPreset[], setti
 export function ExportView(props: { project: Project }): ReactNode {
   const p = props.project
   const presets = useProjects((s) => s.presets)
-  // 대상 설정·"더 보기"·내려 본 자리는 탭을 바꿔도 프로젝트마다 남긴다
-  const [settings, setSettings] = useKept<ExportSettings>(`project:${p.id}:export`, () => ({
+  // 대상 설정·"더 보기"·내려 본 자리는 탭을 바꿔도 프로젝트마다 남긴다. 저장할 곳은 프로젝트에 적어 앱을 다시 열어도 그대로
+  const [kept, setKept] = useKept<ExportSettings>(`project:${p.id}:export`, () => ({
     target: isNative ? 'gallery' : 'zip',
     onlyNotExported: false,
     renameExported: false
   }))
+  const target = projectExportTarget(p, exportTargets().map((o) => o.value))
+  const settings = useMemo<ExportSettings>(() => ({ ...kept, target }), [kept, target])
+  const setSettings = (next: ExportSettings): void => {
+    if (next.target !== target) useProjects.getState().patch(p.id, { exportTarget: next.target })
+    setKept(next)
+  }
   const scrollRef = useKeptScroll(`project:${p.id}:export`)
   const [existing, setExisting] = useState<string[]>([])
   const [showAll, setShowAll] = useKept(`project:${p.id}:export-all`, false)

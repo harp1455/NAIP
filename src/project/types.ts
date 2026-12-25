@@ -491,6 +491,8 @@ export interface Project {
   sortRemote?: SortRemoteSettings
   /** 외부 저장소(R2) 선택 — 두 방식 공통 */
   remote?: ProjectRemoteSettings
+  /** 내보내기에서 마지막으로 고른 저장할 곳 — 두 방식 공통 (없거나 이 기기에서 못 쓰면 휴대폰 갤러리 · 브라우저 ZIP) */
+  exportTarget?: 'gallery' | 'zip' | 'r2'
   /** 채팅용 이미지 프로토콜 설정 (없으면 DEFAULT_PROTOCOL) */
   protocol?: ProtocolSettings
 }

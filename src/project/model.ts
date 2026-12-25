@@ -124,7 +124,9 @@ export function normalizeProject(p: Partial<Project> & Pick<Project, 'id' | 'nam
     items: itemRecords(p.items),
     ...(p.mode === 'sort' || p.mode === 'generate' ? { mode: p.mode } : {}),
     ...(p.picks !== undefined ? { picks: pickRecords(p.picks) } : {}),
-    ...remoteRecords(p)
+    ...remoteRecords(p),
+    // 모르는 저장할 곳은 지운다 (기본값으로)
+    ...(p.exportTarget === 'gallery' || p.exportTarget === 'zip' || p.exportTarget === 'r2' ? {} : { exportTarget: undefined })
   } as Project
 }
 

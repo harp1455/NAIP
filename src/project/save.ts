@@ -38,6 +38,14 @@ import type { PlatformPreset, Project } from './types'
 /** r2: 외부 저장소 — 실제 올리기는 src/remote/uploader.ts (이 파일의 runExport는 gallery·zip만) */
 export type ExportTarget = 'gallery' | 'zip' | 'r2'
 
+/**
+ * 프로젝트의 저장할 곳 — 마지막으로 고른 곳(이 기기에서 쓸 수 있으면), 아니면 고를 수 있는 첫 곳(휴대폰 갤러리 · 브라우저 ZIP).
+ * 프로젝트에 적어 두어 앱을 다시 열어도 그대로다
+ */
+export function projectExportTarget(project: Pick<Project, 'exportTarget'>, available: readonly ExportTarget[]): ExportTarget {
+  return project.exportTarget && available.includes(project.exportTarget) ? project.exportTarget : (available[0] ?? 'zip')
+}
+
 export interface ExportSettings {
   target: ExportTarget
   onlyNotExported: boolean

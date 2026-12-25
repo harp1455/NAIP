@@ -6,7 +6,6 @@ import { useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } 
 import { AlertTriangle, Check, ChevronLeft, ChevronRight, FileDown, FileImage, History, ImagePlus, Search, Star, Trash2, X } from 'lucide-react'
 import * as db from '../../lib/db'
 import { pickImageFiles } from '../../lib/image'
-import { isNative } from '../../lib/native'
 import { cx } from '../../lib/util'
 import {
   PICK_MARK_LABEL,
@@ -26,7 +25,7 @@ import {
   type Project,
   type ProjectMode
 } from '../../project'
-import { existingPaths, exportPreset, type ExportTarget } from '../../project/save'
+import { existingPaths, exportPreset, projectExportTarget, type ExportTarget } from '../../project/save'
 import { R2ExportPane } from '../remote/R2Target'
 import { describeAdded, importPickFiles, PICK_FILE_ACCEPT, pickFromMeta } from '../../project/sort-import'
 import { runSortExport, sortExportExt } from '../../project/sort-save'
@@ -607,7 +606,9 @@ function HistoryPickSheet(props: { project: Project; onClose: () => void }): Rea
 
 export function SortExportView(props: { project: Project }): ReactNode {
   const p = props.project
-  const [target, setTarget] = useKept<ExportTarget>(`project:${p.id}:sort-target`, isNative ? 'gallery' : 'zip')
+  // 저장할 곳은 프로젝트에 적어 둔다 (앱을 다시 열어도 그대로)
+  const target = projectExportTarget(p, exportTargets().map((o) => o.value))
+  const setTarget = (t: ExportTarget): void => useProjects.getState().patch(p.id, { exportTarget: t })
   const [existing, setExisting] = useState<string[]>([])
   const [showAll, setShowAll] = useState(false)
   const [presetSheet, setPresetSheet] = useState(false)
