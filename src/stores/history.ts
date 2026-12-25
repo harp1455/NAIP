@@ -429,6 +429,7 @@ export const useHistory = create<HistoryState>()((set, get) => ({
       // 보관 한도를 넘으면 즐겨찾기를 뺀 오래된 것부터 정리.
       // ── Phase 5: 프로젝트 그림(탈락 제외)·내보낸 그림은 자동으로 지우지 않는다 — 사용자가 직접 지울 때만
       const limit = useSettings.getState().historyLimit
+      // 정리가 실패해도 그림은 이미 저장됐다 — add를 실패로 끝내면 생성이 받은(과금한) 그림을 못 넣은 것으로 보고 멈춘다
       if (limit > 0) {
         // 즐겨찾기 고치기와 차례로 한다 — 여러 장 빼기가 쓰는 도중에 정리가 "남길 그림"을 먼저 읽고 방금 뺀 행을 그 뒤에 고르면
         // 되돌릴 틈 안의 그림을 지운다 (휴대폰은 DB 호출이 한 스레드에서 하나씩 돌아 그 틈이 넓다).
@@ -445,7 +446,7 @@ export const useHistory = create<HistoryState>()((set, get) => ({
           keep.add(meta.id)
           const ids = await (await getStorage()).history.oldestIds(over, keep)
           if (ids.length) await get().remove(ids)
-        })
+        }).catch((e: unknown) => console.warn('보관 한도 정리 실패', e))
       }
     } finally {
       // 프로젝트 그림은 조합에 들어갈 때까지 남겨 둔다 (freshKeep이 거둔다)

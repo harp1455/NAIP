@@ -51,7 +51,7 @@ import { cursorEpochOf, sequenceStart, snapshotCastPlan, useCharacters } from '.
 import { fragmentLibrary, fragmentSourceFrom, type FragmentLibrary } from './fragments'
 import { appendPrompt, useScenes } from './scenes'
 import { primeImageUrl, useHistory } from './history'
-import { cancelSavedProject, newRequestId, queueStore, resumeDrawFor, savedBatchCancelled, type ResumeEntry } from './queue-persist'
+import { cancelSavedProject, newRequestId, QueueRecordError, queueStore, resumeDrawFor, savedBatchCancelled, type ResumeEntry } from './queue-persist'
 import { lowSpaceWarning } from '../storage'
 import { mergePromptParts, usePrompt } from './prompt'
 import { countPromptTokens, type TokenCounts } from '../lib/tokens'
@@ -63,6 +63,7 @@ import { useSource } from './source'
 // 실패한 장 다시 생성 (src/stores/retry.ts) · 최근 가변 프롬프트 (src/stores/recentPrompts.ts)
 import { failedItemsOf, useRetry, withBatchPicks, type FailedItem } from './retry'
 import { rememberGeneratedAdditional } from './recentPrompts'
+import { holdUnsaved, unsavedMessage } from './unsaved'
 // ── Phase 5: 에셋 프로젝트 장의 진행을 프로젝트 조합에 알린다 (src/project/queue.ts)
 import {
   projectItemFailed,
@@ -152,6 +153,20 @@ export interface QueuedBatch {
 }
 
 const MAX_RETRIES = 3
+
+/**
+ * 받은(과금한) 그림을 히스토리에 넣는다 — 넣지 못하면(저장 공간 등) 버리지 않고 메모리에 들고 있다가 생성 막대의 "다시 저장"으로
+ * 넣는다 (unsaved.ts). 생성은 멈춘다: 그다음 장도 저장하지 못한다
+ */
+async function addReceived(meta: HistoryMeta, image: Blob, landed: () => void): Promise<void> {
+  try {
+    await useHistory.getState().add(meta, image)
+  } catch (e) {
+    holdUnsaved(meta, image, landed)
+    throw new Error(unsavedMessage(e))
+  }
+}
+
 /** 중간 미리보기를 그리는 최소 간격 — 매 단계 디코딩하면 발열·배터리 소모가 크다 */
 const PREVIEW_INTERVAL_MS = 250
 let controller: AbortController | null = null
@@ -1031,7 +1046,8 @@ export const useGeneration = create<GenerationState>()((set, get) => {
             break
           } catch (e) {
             lastResponseAt = performance.now()
-            if (isAbort(e)) throw e
+            // "보냄"을 남기지 못했으면 보내지 않았다 — 기록 없이 보내지 않고 배치를 멈춘다 (이 장은 보내지 못한 장으로 남는다)
+            if (isAbort(e) || e instanceof QueueRecordError) throw e
             if (e instanceof StreamInterruptedError) {
               // 생성이 시작된 뒤 끊겼다 — 서버가 이미 그렸을(과금했을) 수 있어 같은 장을 다시 요청하지 않는다
               queueStore.failed(batch.id, key, reqId)
@@ -1094,8 +1110,14 @@ export const useGeneration = create<GenerationState>()((set, get) => {
           timing.sentBytes += result.stats.sentBytes
           timing.receivedBytes += result.stats.receivedBytes
           const id = uid()
+          // 히스토리에 들어간 뒤 — 결과 화면 주소를 미리 만들고, ── Phase 5: 그림을 프로젝트 조합에 넣는다.
+          // 저장하지 못해 들고 있던 그림을 나중에 "다시 저장"으로 넣었을 때도 (unsaved.ts)
+          const landed = (): void => {
+            primeImageUrl(id, image)
+            projectItemLanded(item, { id, ts: Date.now(), seed, width: request.width, height: request.height, mime: image.type })
+          }
           post = (async () => {
-            await useHistory.getState().add(
+            await addReceived(
               {
                 id,
                 ts: Date.now(),
@@ -1148,12 +1170,11 @@ export const useGeneration = create<GenerationState>()((set, get) => {
                 ...(kind !== 't2i' && source.originId !== null ? { parentId: source.originId } : {}),
                 requestId: reqId
               },
-              image
+              image,
+              landed
             )
             queueStore.done(batch.id, key, reqId, id)
-            primeImageUrl(id, image)
-            // ── Phase 5: 히스토리에 들어간 그림을 조합에 넣는다
-            projectItemLanded(item, { id, ts: Date.now(), seed, width: request.width, height: request.height, mime: image.type })
+            landed()
             set((s) => ({ done: s.done + 1, latestId: id, error: null }))
             // 완성본이 결과 화면에 올라간 뒤에 미리보기를 거둔다 (그 사이 다음 장 미리보기가 왔으면 그대로 둔다)
             clearPreview(resultSeq)

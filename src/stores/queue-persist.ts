@@ -4,6 +4,7 @@ import { fragmentSourceFrom, type FragmentLibrary } from './fragments'
 import type { Batch, DrawSnapshot, PlanItem } from './generation'
 import { useScenes } from './scenes'
 import { adoptCutoff, adoptTaggedImages, projectItemsQueued, releaseProjectItems } from '../project/queue' // ── Phase 5
+import { toast } from './toast'
 
 /**
  * 생성 대기열을 앱이 죽어도 남게 한다.
@@ -34,7 +35,23 @@ export function deserializeBatch(data: string): Batch {
   return { ...raw, fragmentLib: lib, fragments: fragmentSourceFrom(lib) } as Batch
 }
 
-const warn = (e: unknown): void => console.warn('대기열 기록 실패', e)
+let lastWarned = 0
+/** 대기열 기록 실패 — 화면에도 1분에 한 번 알린다 (콘솔은 배포본에서 아무도 보지 못한다) */
+const warn = (e: unknown): void => {
+  console.warn('대기열 기록 실패', e)
+  const now = Date.now()
+  if (now - lastWarned < 60_000) return
+  lastWarned = now
+  toast('생성 진행 기록을 저장하지 못했습니다 — 저장 공간을 확인하세요 (앱이 꺼지면 이어서 생성이 정확하지 않을 수 있습니다)', true)
+}
+
+/** "보냄"을 남기지 못해 그 장을 보내지 않고 멈췄다 — 기록 없이 보내면 앱이 꺼졌을 때 보내지 않은 장으로 보고 다시 보낸다 */
+export class QueueRecordError extends Error {
+  constructor(cause: unknown) {
+    super(`진행 기록을 저장하지 못해 보내기 전에 멈췄습니다 — 저장 공간을 확인하세요 (${cause instanceof Error ? cause.message : String(cause)})`)
+    this.name = 'QueueRecordError'
+  }
+}
 /** 배치 내용을 쓰는 중인 것 — 그 배치의 첫 "보냄" 기록과 지우기(drop)는 이것이 끝난 뒤에 한다 */
 const saving = new Map<number, Promise<void>>()
 /**
@@ -53,7 +70,7 @@ const cancelledSaved = new Set<number>()
 /** 버린 저장 배치를 지우는 중 — 다시 읽기(loadResume)는 이것이 끝난 뒤에 읽는다 */
 const cancelling = new Set<Promise<void>>()
 
-/** 대기열 기록 — 기록이 실패해도 생성은 멈추지 않는다 (sending만 기다린다) */
+/** 대기열 기록 — 기록이 실패해도 생성은 멈추지 않는다. sending만 기다리고, 그것을 남기지 못하면 보내지 않는다 (QueueRecordError) */
 export const queueStore = {
   save(batch: Batch): Promise<void> {
     live.add(batch.id)
@@ -66,13 +83,23 @@ export const queueStore = {
   },
   /**
    * 요청을 보내기 직전 — 이 기록이 디스크에 닿은 뒤에 보낸다.
-   * 배치 내용(수 MB일 수 있다)을 다 쓰기 전이면 기다린다: 진행 기록만 있고 배치가 없으면 이어서 할 수 없다
+   * 배치 내용(수 MB일 수 있다)을 다 쓰기 전이면 기다린다: 진행 기록만 있고 배치가 없으면 이어서 할 수 없다.
+   * 쓰지 못하면 한 번 더 써 보고, 그래도 못 쓰면 QueueRecordError를 던진다 — 부르는 쪽은 그 장을 보내지 않는다
    */
   async sending(batchId: number, key: number, reqId: string, seed: number, draw?: DrawRecord): Promise<void> {
     await saving.get(batchId)
-    return getStorage()
-      .then((s) => s.queue.mark(batchId, key, 'sending', reqId, { seed, ...(draw ? { draw: JSON.stringify(draw) } : {}) }))
-      .catch(warn)
+    const mark = async (): Promise<void> =>
+      (await getStorage()).queue.mark(batchId, key, 'sending', reqId, { seed, ...(draw ? { draw: JSON.stringify(draw) } : {}) })
+    try {
+      await mark()
+    } catch {
+      try {
+        await mark()
+      } catch (e) {
+        console.warn('대기열 기록 실패', e)
+        throw new QueueRecordError(e)
+      }
+    }
   },
   done(batchId: number, key: number, reqId: string, imageId: number): void {
     void getStorage()

@@ -8,6 +8,7 @@ import { useSettings } from '../stores/settings'
 import { toast } from '../stores/toast'
 import { uid } from '../lib/util'
 import { Button, Empty, IconButton, Sheet, Stepper } from './ui'
+import { UnsavedImages } from './UnsavedImages'
 
 const PHASE_LABEL = {
   idle: '',
@@ -196,6 +197,7 @@ export function GenerateBar(props: {
           {g.error}
         </p>
       )}
+      <UnsavedImages />
       <SeedChip />
       <div className="flex items-center gap-2">
         <IconButton label="생성 설정" onClick={props.openParams} className="h-11 w-11">
