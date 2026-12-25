@@ -340,20 +340,23 @@ function CreateGroup(props: {
 
 // ── 복원 미리보기 ───────────────────────────────────────────────────────
 
-function sectionLine(p: SectionPreview, action: SectionAction): string {
+export function sectionLine(p: SectionPreview, action: SectionAction): string {
   if (action === 'skip') return '건너뜀'
   const itemless = ITEMLESS.includes(p.section)
   if (action === 'overwrite') {
     if (itemless) return '백업 값으로 바꿈'
-    return `지금 ${p.current}개 → 백업 ${p.incoming}개${p.removedOnOverwrite ? ` (사라지는 것 ${p.removedOnOverwrite}개)` : ''}`
+    // 폴더·세트 같은 딸린 목록에서 사라지는 것도 함께
+    const gone = [...(p.removedOnOverwrite ? [`${p.removedOnOverwrite}개`] : []), ...p.others.filter((o) => o.removed).map((o) => `${o.label} ${o.removed}개`)]
+    return `지금 ${p.current}개 → 백업 ${p.incoming}개${gone.length ? ` (사라지는 것 ${gone.join(', ')})` : ''}`
   }
   if (p.mergePolicy === 'none') return '합칠 수 없어 지금 것을 유지'
   if (itemless) return '지금 값을 유지하고 없는 값만 더함'
-  const adds = p.incoming - p.identical - (p.mergePolicy === 'keep-current' ? p.idConflicts : 0)
-  const parts = [`더할 것 ${Math.max(0, adds)}개`]
+  const extra = p.others.filter((o) => o.adds).map((o) => `${o.label} ${o.adds}개`)
+  const parts = p.adds || !extra.length ? [`더할 것 ${p.adds}개`] : []
   if (p.identical) parts.push(`같은 것 ${p.identical}개`)
   if (p.idConflicts) parts.push(p.mergePolicy === 'keep-current' ? `같은 id ${p.idConflicts}개는 지금 것 유지` : `id 충돌 ${p.idConflicts}개는 새 id로`)
   if (p.nameConflicts) parts.push(`이름 바뀜 ${p.nameConflicts}개`)
+  if (extra.length) parts.push(`${extra.join('·')}도 더함`)
   return parts.join(' · ')
 }
 
@@ -380,8 +383,10 @@ function PreviewView(props: {
   const actionOf = (id: DataSectionId): SectionAction => (mode === 'selective' ? (sections[id] ?? 'skip') : mode)
   const needSpace = h && history !== 'skip' && originals ? h.originalBytes : 0
   const lowSpace = props.free !== null && needSpace > props.free
-  // 백업에도 지금에도 항목이 없는 섹션은 바뀌는 것이 없어 보여 주지 않는다
-  const shown = preview.filter((p) => ITEMLESS.includes(p.section) || p.incoming > 0 || p.current > 0)
+  // 백업에도 지금에도 항목이 없는 섹션은 바뀌는 것이 없어 보여 주지 않는다 (폴더·변환 프리셋 같은 딸린 목록만 있어도 보여 준다)
+  const shown = preview.filter(
+    (p) => ITEMLESS.includes(p.section) || p.incoming > 0 || p.current > 0 || p.others.some((o) => o.incoming > 0 || o.current > 0)
+  )
   const nothing = !shown.some((p) => actionOf(p.section) !== 'skip') && history === 'skip'
 
   return (
@@ -534,7 +539,7 @@ function ConfirmView(props: { src: RestoreSource; plan: RestorePlan; safety: boo
   // 백업에도 지금에도 항목이 없어 바뀌는 것이 없는 섹션은 줄이지 않고 뺀다
   const planned = DATA_SECTION_IDS.filter((id) => {
     const s = plan.sections[id]
-    return s && (ITEMLESS.includes(id) || s.stats.incoming > 0 || s.stats.current > 0)
+    return s && (ITEMLESS.includes(id) || s.stats.incoming > 0 || s.stats.current > 0 || s.stats.added > 0 || s.stats.removed > 0)
   })
   const skipped = DATA_SECTION_IDS.filter((id) => !plan.sections[id] && src.data[id] != null)
   return (
@@ -624,7 +629,7 @@ function SummaryView(props: { summary: RestoreSummary; onRollback: (b: SafetyBac
       </Note>
       <Group title="넣은 것">
         <ul className="flex flex-col gap-1 text-sm">
-          {s.applied.filter((a) => ITEMLESS.includes(a.section) || a.stats.incoming > 0 || a.stats.current > 0).map((a) => (
+          {s.applied.filter((a) => ITEMLESS.includes(a.section) || a.stats.incoming > 0 || a.stats.current > 0 || a.stats.added > 0 || a.stats.removed > 0).map((a) => (
             <li key={a.section}>
               <Check size={14} className="mr-1 inline text-ok" />
               {LABEL[a.section]} —{' '}

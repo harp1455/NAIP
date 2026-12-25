@@ -1,7 +1,7 @@
 /// <reference types="node" />
 /**
  * 합치기 복원의 규칙 — 같은 항목 알아보기(실행 상태·모양만 다른 값, 같은 .nais 두 번), 조각 이름(<이름> 이 찾는 것),
- * 활성 프리셋·프로토콜 프리셋, 덮어쓰기+합치기에서 끊기는 연결 경고.
+ * 미리보기 수(주 목록 기준), 활성 프리셋·프로토콜 프리셋, 덮어쓰기+합치기에서 끊기는 연결 경고.
  */
 import 'fake-indexeddb/auto'
 import { readFileSync } from 'node:fs'
@@ -23,10 +23,11 @@ vi.hoisted(() => {
   }
 })
 
-import { bytesSource, importNais3, memorySink, planRestore, readNaisArchive, writeNaipBackup, type BackupData } from '../src/backup'
+import { bytesSource, importNais3, memorySink, planRestore, previewRestore, readNaisArchive, writeNaipBackup, type BackupData } from '../src/backup'
 import { stableNais3Id } from '../src/backup/nais3/import'
 import type { BackupItem, DataSectionId } from '../src/backup/types'
 import { applyRestorePlan, collectStoreData, normalizeBackupData, normalizeCharactersSection } from '../src/backup/stores'
+import { sectionLine } from '../src/components/BackupSheet'
 import { createSqlJsDriver } from '../src/storage/sqljs'
 import { memoryFileStore } from '../src/storage/files'
 import { useCharacters } from '../src/stores/characters'
@@ -182,6 +183,42 @@ describe('합치기: 프롬프트·에셋 프로젝트의 그 밖의 값', () =>
     // 프로토콜 프리셋이 없는 예전 백업을 덮어써도 지금 것은 그대로라 "사라지는 것"으로 세지 않는다
     const old = planRestore({ projects: { projects: [], protocolPresets: [preset('mine', '내 것')] } }, { projects: { projects: [] } }, { mode: 'overwrite' })
     expect(old.sections.projects!.stats.removed).toBe(0)
+  })
+})
+
+describe('미리보기 수는 주 목록 기준', () => {
+  const folders = [
+    { id: 1, name: 'a' },
+    { id: 2, name: 'b' },
+    { id: 3, name: 'c' }
+  ]
+  const char = (id: number, name: string): BackupItem => ({ id, name, folderId: 1, base: name, additional: '', detail: '', negative: '', variations: [] })
+
+  it('같은 폴더 3개와 새 캐릭터 2명: 더할 것 2개, 같은 것 0개', () => {
+    const preview = previewRestore({ characters: { folders, characters: [] } }, { characters: { folders, characters: [char(11, 'A'), char(12, 'B')] } })
+    const ch = preview.find((p) => p.section === 'characters')!
+    expect(ch).toMatchObject({ incoming: 2, current: 0, adds: 2, identical: 0, idConflicts: 0 })
+    expect(sectionLine(ch, 'merge')).toBe('더할 것 2개')
+    expect(ch.others.find((o) => o.label === '폴더')).toMatchObject({ incoming: 3, current: 3, adds: 0 })
+  })
+
+  it('덮어쓰기의 "사라지는 것"은 주 목록과 딸린 목록을 나눠 센다', () => {
+    const preview = previewRestore({ characters: { folders, characters: [char(11, 'A')] } }, { characters: { folders: [], characters: [char(12, 'B')] } })
+    const ch = preview.find((p) => p.section === 'characters')!
+    expect(ch).toMatchObject({ removedOnOverwrite: 1, newItems: 1 })
+    expect(sectionLine(ch, 'overwrite')).toBe('지금 1개 → 백업 1개 (사라지는 것 1개, 폴더 3개)')
+  })
+
+  it('프로젝트는 없고 변환·프로토콜 프리셋만 든 백업도 무엇이 더해지는지 보인다', () => {
+    const incoming: BackupData = { projects: { projects: [], presets: [{ id: 'cv', name: '변환' }], protocolPresets: [{ id: 'pp', name: '크랙용', settings: {} }] } }
+    const preview = previewRestore({ projects: { projects: [], presets: [], protocolPresets: [] } }, incoming)
+    const pr = preview.find((p) => p.section === 'projects')!
+    expect(pr).toMatchObject({ incoming: 0, current: 0, adds: 0 })
+    expect(pr.others.map((o) => [o.label, o.incoming, o.adds])).toEqual([
+      ['변환 프리셋', 1, 1],
+      ['프로토콜 프리셋', 1, 1]
+    ])
+    expect(sectionLine(pr, 'merge')).toBe('변환 프리셋 1개·프로토콜 프리셋 1개도 더함')
   })
 })
 

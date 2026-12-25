@@ -50,6 +50,8 @@ export interface CollectionSchema {
    * 다음 생성에서 다시 인코딩해 2 Anlas 를 쓴다
    */
   unionOnSame?: string[]
+  /** 미리보기에서 주 목록 말고 함께 들어오는 목록을 부를 이름 (예: 폴더·출연 세트) */
+  label?: string
   /**
    * 프롬프트에서 <폴더/이름>·<이름> 으로 부르는 목록 (조각). folders = 같은 섹션의 폴더 목록 키.
    * 찾는 규칙(stores/fragments.ts fragmentSourceFrom)은 대소문자를 가리지 않고, 맨 이름으로도 찾는다 —
@@ -70,7 +72,7 @@ export interface SectionSchema {
    * id(문자열도 됨)로만 합치는 배열 — 지금 없는 id 의 항목만 더하고 같은 id 는 지금 것을 유지한다
    * (새 id·이름 바꾸기 없음). 에셋 프로젝트처럼 id 가 다른 데이터에 박혀 있어 바꿀 수 없는 것용 — Phase 4 UI
    */
-  addMissing?: { key: string; nameField?: string; keptWhenMissing?: boolean }[]
+  addMissing?: { key: string; nameField?: string; label?: string; keptWhenMissing?: boolean }[]
   /**
    * 짝으로 합치는 크기 목록 — 앱 설정의 내 해상도(sizes)와 숨긴 기본 해상도(hidden). 합치기에서 내 해상도는 크기(가로×세로)로
    * 합집합(지금 것 먼저, 50개까지)이고, 숨김은 지금 것을 그대로 둔다 — 백업의 숨김이 지금 보이는 기본 해상도를 가리지 않는다.
@@ -125,21 +127,21 @@ export const RESTORE_SCHEMA: { sections: Record<DataSectionId, SectionSchema>; r
     presets: { collections: [{ key: 'presets', nameField: 'name' }] },
     characters: {
       collections: [
-        { key: 'folders', nameField: 'name' },
+        { key: 'folders', nameField: 'name', label: '폴더' },
         { key: 'characters', nameField: 'name', scopeField: 'folderId' },
         // 0.14 출연 세트 — 캐릭터·폴더 다음에 (세트 안 슬롯이 바뀐 캐릭터·폴더 id 를 따라가게)
-        { key: 'castSets', nameField: 'name', keptWhenMissing: true }
+        { key: 'castSets', nameField: 'name', keptWhenMissing: true, label: '출연 세트' }
       ]
     },
     scenes: {
       collections: [
-        { key: 'folders', nameField: 'name' },
+        { key: 'folders', nameField: 'name', label: '폴더' },
         { key: 'scenes', nameField: 'name', scopeField: 'folderId', ignore: ['reserve'] }
       ]
     },
     fragments: {
       collections: [
-        { key: 'folders', nameField: 'name' },
+        { key: 'folders', nameField: 'name', label: '폴더' },
         { key: 'fragments', nameField: 'name', scopeField: 'folderId', promptNames: { folders: 'folders' } }
       ]
     },
@@ -155,8 +157,8 @@ export const RESTORE_SCHEMA: { sections: Record<DataSectionId, SectionSchema>; r
     projects: {
       addMissing: [
         { key: 'projects', nameField: 'name' },
-        { key: 'presets', nameField: 'name', keptWhenMissing: true },
-        { key: 'protocolPresets', nameField: 'name', keptWhenMissing: true }
+        { key: 'presets', nameField: 'name', label: '변환 프리셋', keptWhenMissing: true },
+        { key: 'protocolPresets', nameField: 'name', label: '프로토콜 프리셋', keptWhenMissing: true }
       ]
     }
   },
@@ -224,6 +226,8 @@ export interface SectionPlan {
   /** 적용할 섹션 상태 — 스토어에 setState 로 넣는다 (merge 결과에는 지금 항목도 들어 있다) */
   result: Record<string, unknown>
   stats: SectionStats
+  /** 목록(컬렉션·addMissing·맵·문자열 목록) 키마다의 수 — stats 는 그 합. 미리보기는 주 목록(섹션 이름과 같은 키) 수를 쓴다 */
+  byList?: Record<string, SectionStats>
   changes: PlanChange[]
   notes: string[]
 }
@@ -474,6 +478,17 @@ export function planRestore(current: BackupData, incoming: BackupData, opts: Pla
     const notes: string[] = []
     stats.incoming = countSection(id, incObj)
     stats.current = countSection(id, curObj)
+    /** 목록 키마다의 수 — 그 목록을 처리하는 동안(mark 부터) stats 가 는 만큼 */
+    const byList: Record<string, SectionStats> = {}
+    const mark = (): SectionStats => ({ ...stats })
+    const tally = (key: string, before: SectionStats): void => {
+      const d = emptyStats()
+      for (const k of Object.keys(d) as (keyof SectionStats)[]) d[k] = stats[k] - before[k]
+      const size = (v: unknown): number => (Array.isArray(v) ? v.length : isObj(v) ? Object.keys(v).length : 0)
+      d.incoming = size(incObj[key])
+      d.current = size(curObj[key])
+      byList[key] = d
+    }
     const collectionKeys = new Set((schema.collections ?? []).map((c) => c.key))
     const refs = RESTORE_SCHEMA.refs.filter((r) => r.section === id)
     /** 대상 섹션을 불러오지 못해 확인하지 않고 그대로 둔 연결 (대상 섹션별 수) */
@@ -524,6 +539,7 @@ export function planRestore(current: BackupData, incoming: BackupData, opts: Pla
       for (const c of [...(schema.collections ?? []), ...(schema.addMissing ?? [])]) {
         // 백업에 없는 칸이라 지금 것을 그대로 두는 목록 — 바뀌는 것이 없다
         if (c.keptWhenMissing && !Array.isArray(incObj[c.key])) continue
+        const counted = mark()
         const before = new Map(itemsOf(curObj[c.key]).map((x) => [keyOf(x), x]))
         const after = itemsOf(incObj[c.key])
         const afterIds = new Set(after.map(keyOf))
@@ -546,9 +562,10 @@ export function planRestore(current: BackupData, incoming: BackupData, opts: Pla
           const name = typeof prev[c.nameField ?? 'name'] === 'string' ? (prev[c.nameField ?? 'name'] as string) : undefined
           changes.push({ kind: 'removed', collection: c.key, id: bid, name })
         }
+        tally(c.key, counted)
       }
       noteUnverified()
-      plan.sections[id] = { section: id, action: 'overwrite', result, stats, changes, notes }
+      plan.sections[id] = { section: id, action: 'overwrite', result, stats, byList, changes, notes }
       planned.add(id)
       continue
     }
@@ -562,6 +579,7 @@ export function planRestore(current: BackupData, incoming: BackupData, opts: Pla
     }
     result = {}
     for (const c of schema.collections ?? []) {
+      const counted = mark()
       applyRefs((k) => k === c.key)
       const existing = itemsOf(curObj[c.key])
       const items = itemsOf(incObj[c.key])
@@ -631,6 +649,7 @@ export function planRestore(current: BackupData, incoming: BackupData, opts: Pla
       result[c.key] = out
       idMaps.set(`${id}.${c.key}`, map)
       finalIds.set(`${id}.${c.key}`, new Set(out.flatMap((x) => (idOf(x) === null ? [] : [idOf(x)!]))))
+      tally(c.key, counted)
       if (c.promptNames && nameField) {
         // 백업 프롬프트의 <이름> 이 합친 뒤에는 다른 조각을 찾거나 아무것도 못 찾는지
         const before = promptResolution(incOriginal[c.key], incOriginal[c.promptNames.folders], nameField)
@@ -651,6 +670,7 @@ export function planRestore(current: BackupData, incoming: BackupData, opts: Pla
 
     // ── Phase 4 UI: id 로만 합치는 배열 — 지금 없는 id 만 더하고, 같은 id 는 지금 것을 유지
     for (const c of schema.addMissing ?? []) {
+      const counted = mark()
       const existing = itemsOf(curObj[c.key])
       const byKey = new Map(existing.map((x) => [keyOf(x), x]))
       const out: Obj[] = [...existing]
@@ -680,6 +700,7 @@ export function planRestore(current: BackupData, incoming: BackupData, opts: Pla
         changes.push({ kind: 'added', collection: c.key, id: k, name })
       }
       result[c.key] = out
+      tally(c.key, counted)
       if (noId) notes.push(`${SECTION_LABELS[id]}: id 가 없는 항목 ${noId}개는 건너뜁니다`)
     }
     if (stats.kept) {
@@ -687,6 +708,7 @@ export function planRestore(current: BackupData, incoming: BackupData, opts: Pla
     }
 
     for (const m of schema.maps ?? []) {
+      const counted = mark()
       const a = isObj(curObj[m.key]) ? (curObj[m.key] as Obj) : {}
       const b = isObj(incObj[m.key]) ? (incObj[m.key] as Obj) : {}
       const merged: Obj = { ...a }
@@ -708,8 +730,10 @@ export function planRestore(current: BackupData, incoming: BackupData, opts: Pla
         if (deepEqual(merged[k], a[k])) stats.identical++
       }
       result[m.key] = merged
+      tally(m.key, counted)
     }
     for (const key of schema.lists ?? []) {
+      const counted = mark()
       const a = Array.isArray(curObj[key]) ? (curObj[key] as unknown[]) : []
       const b = Array.isArray(incObj[key]) ? (incObj[key] as unknown[]) : []
       const merged = [...a]
@@ -721,6 +745,7 @@ export function planRestore(current: BackupData, incoming: BackupData, opts: Pla
         }
       }
       result[key] = merged
+      tally(key, counted)
     }
     // 나머지 필드(출연·작업 중인 프롬프트·설정값 …): 지금 값을 유지하고, 지금 없는 것만 백업에서.
     // 지금 값이 빈 배열이나 null 이면(예: 출연 슬롯이 비었거나 고른 프로젝트가 없으면) 백업 것을 쓴다 — Phase 4 UI
@@ -784,7 +809,7 @@ export function planRestore(current: BackupData, incoming: BackupData, opts: Pla
     }
     if (keptCurrent) notes.push(`${SECTION_LABELS[id]}: 합치기라 지금 값을 유지한 항목 ${keptCurrent}개 (덮어쓰기를 고르면 백업 값으로 바뀝니다)`)
     noteUnverified()
-    plan.sections[id] = { section: id, action: 'merge', result, stats, changes, notes }
+    plan.sections[id] = { section: id, action: 'merge', result, stats, byList, changes, notes }
     planned.add(id)
   }
 
@@ -831,11 +856,25 @@ export function planRestore(current: BackupData, incoming: BackupData, opts: Pla
 
 // ── 미리보기 ────────────────────────────────────────────────────────────
 
+/** 주 목록 말고 함께 들어오는 목록 (캐릭터의 폴더·출연 세트, 프로젝트의 변환·프로토콜 프리셋 …) */
+export interface PreviewOther {
+  label: string
+  incoming: number
+  current: number
+  /** 합치면 더하는 것 */
+  adds: number
+  /** 덮어쓰면 사라지는 것 */
+  removed: number
+}
+
+/** 수는 모두 섹션의 주 목록(incoming·current 와 같은 목록) 것 — 폴더 등은 others */
 export interface SectionPreview {
   section: DataSectionId
   label: string
   incoming: number
   current: number
+  /** 합치면 더하는 항목 */
+  adds: number
   /** 지금 것과 똑같은 항목 */
   identical: number
   /** 같은 id 인데 내용이 다른 항목 (합치면 새 id, 덮어쓰면 백업 내용으로) */
@@ -846,6 +885,7 @@ export interface SectionPreview {
   newItems: number
   /** 덮어쓰면 사라지는 지금 항목 */
   removedOnOverwrite: number
+  others: PreviewOther[]
   /** 충돌 예시 (최대 50개) */
   conflicts: PlanChange[]
   mergeable: boolean
@@ -863,16 +903,30 @@ export function previewRestore(current: BackupData, incoming: BackupData): Secti
     const m = merged.sections[id]
     const o = over.sections[id]
     const schema = RESTORE_SCHEMA.sections[id]
+    // 주 목록 = 섹션 이름과 같은 키 (자주 쓴 태그는 entries 맵). 목록이 없는 섹션(앱 설정 등)은 섹션 전체 수
+    const main = id === 'tagUsage' ? 'entries' : id
+    const mm = m?.byList?.[main] ?? m?.stats
+    const om = o?.byList?.[main] ?? o?.stats
+    const inc = (incoming as Record<string, unknown>)[id]
+    const now = (current as Record<string, unknown>)[id]
+    const others: PreviewOther[] = []
+    for (const c of [...(schema.collections ?? []), ...(schema.addMissing ?? [])]) {
+      if (!c.label || c.key === main) continue
+      const len = (v: unknown): number => itemsOf(isObj(v) ? v[c.key] : undefined).length
+      others.push({ label: c.label, incoming: len(inc), current: len(now), adds: m?.byList?.[c.key]?.added ?? 0, removed: o?.byList?.[c.key]?.removed ?? 0 })
+    }
     out.push({
       section: id,
       label: SECTION_LABELS[id],
-      incoming: countSection(id, (incoming as Record<string, unknown>)[id]),
-      current: countSection(id, (current as Record<string, unknown>)[id]),
-      identical: m?.stats.identical ?? 0,
-      idConflicts: m?.stats.idConflicts ?? 0,
-      nameConflicts: m?.stats.renamed ?? 0,
-      newItems: o?.stats.added ?? 0,
-      removedOnOverwrite: o?.stats.removed ?? 0,
+      incoming: countSection(id, inc),
+      current: countSection(id, now),
+      adds: mm?.added ?? 0,
+      identical: mm?.identical ?? 0,
+      idConflicts: mm?.idConflicts ?? 0,
+      nameConflicts: mm?.renamed ?? 0,
+      newItems: om?.added ?? 0,
+      removedOnOverwrite: om?.removed ?? 0,
+      others,
       conflicts: (m?.changes ?? []).filter((c) => c.kind === 'new-id' || c.kind === 'renamed' || c.kind === 'kept').slice(0, 50),
       mergeable: schema.mergeable !== false,
       mergePolicy: schema.mergeable === false ? 'none' : schema.addMissing ? 'keep-current' : 'new-id'
