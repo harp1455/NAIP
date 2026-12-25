@@ -21,7 +21,8 @@ export interface PositionedCharacter {
 /**
  * 생성 해상도와 같은 비율의 배치 판. 마커를 끌어 위치를 정한다.
  * V5는 자유 위치(0.1%), V4/V4.5는 5×5 격자에 붙는다. 위치를 정하지 않은 캐릭터는 아래 칩에 남고(AI 선택)
- * 칩을 누르면 판에 올라온다.
+ * 칩을 누르면 판에 올라온다. NovelAI는 위치 사용을 요청 전체에 하나로만 정하므로, 한 명이라도 위치를 정하면
+ * 정하지 않은 캐릭터는 가운데(0.5, 0.5)로 보내진다 — 칩에도 'AI 선택' 대신 '가운데'로 보여 준다.
  */
 export function PositionCanvas(props: {
   characters: PositionedCharacter[]
@@ -35,6 +36,8 @@ export function PositionCanvas(props: {
   const [active, setActive] = useState<number | null>(null)
   const free = freePositions(props.model)
   const placed = props.characters.filter((c) => c.center)
+  /** 위치를 하나라도 정하면 정하지 않은 캐릭터는 AI가 아니라 가운데로 간다 (payload center 기본값) */
+  const centered = placed.length > 0 && placed.length < props.characters.length
   const color = (key: number): string =>
     MARKER_COLORS[Math.max(0, props.characters.findIndex((c) => c.key === key)) % MARKER_COLORS.length]
 
@@ -157,13 +160,14 @@ export function PositionCanvas(props: {
             >
               <span className="h-3 w-3 rounded-full" style={{ background: color(c.key) }} />
               {c.name}
-              <span className="text-[10px] text-dim">{c.center ? '위치 지정' : 'AI 선택'}</span>
+              <span className="text-[10px] text-dim">{c.center ? '위치 지정' : centered ? '가운데' : 'AI 선택'}</span>
             </button>
           </li>
         ))}
       </ul>
       <p className="mt-1.5 text-[11px] text-dim">
         위치는 2명 이상 출연할 때만 보냅니다. 대략적인 배치 힌트라 정확한 자세·겹침까지 보장하지는 않습니다.
+        {centered && ' 한 명이라도 위치를 정하면 정하지 않은 캐릭터는 가운데로 보냅니다.'}
       </p>
     </div>
   )
