@@ -1,10 +1,13 @@
-import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react'
+import { createPortal } from 'react-dom'
 import { Check, ChevronRight, Copy, Folder, GripVertical, Pencil, Trash2 } from 'lucide-react'
+import { useBackClose } from '../lib/back'
 import { sectionOpen, setSectionsOpen, useSectionOpen } from '../lib/sections'
 import { cx } from '../lib/util'
 import { useCharacters, type CharFolder, type Character } from '../stores/characters'
 import { toast } from '../stores/toast'
-import { Empty, IconButton } from './ui'
+import { charactersUsage } from './CharacterEditor'
+import { Button, Empty, IconButton, settleSuggestOffset } from './ui'
 
 /**
  * 캐릭터 라이브러리 — 폴더 아래에 캐릭터를 넣어 접고 펴며, 줄 왼쪽 ≡를 끌어 순서와 폴더를 바꾼다.
@@ -366,6 +369,7 @@ function FolderGroup(props: {
 }): ReactNode {
   const { folder } = props
   const [open, setOpen] = useSectionOpen(libraryFolderKey(folder?.id ?? null), true)
+  const [asking, setAsking] = useState(false)
   const name = folder?.name ?? '미분류'
   const dragging = props.dy !== undefined
   return (
@@ -416,22 +420,91 @@ function FolderGroup(props: {
             >
               <Pencil size={15} />
             </IconButton>
-            <IconButton label={`${name} 폴더 삭제`} onClick={() => deleteFolder(folder, props.count)}>
+            <IconButton label={`${name} 폴더 삭제`} onClick={() => setAsking(true)}>
               <Trash2 size={15} />
             </IconButton>
           </>
         )}
+        {folder && asking && <FolderDeleteDialog folder={folder} onDone={() => setAsking(false)} />}
       </div>
       {open && <ul className="ml-2 mt-1.5 flex flex-col gap-1.5 border-l border-line pl-2">{props.children}</ul>}
     </div>
   )
 }
 
-function deleteFolder(folder: CharFolder, count: number): void {
-  if (!window.confirm(`"${folder.name}" 폴더를 삭제할까요?`)) return
-  const withChars =
-    count > 0 && window.confirm(`폴더 안의 캐릭터 ${count}명도 함께 삭제할까요?\n취소를 누르면 캐릭터는 미분류로 옮깁니다.`)
-  useCharacters.getState().deleteFolder(folder.id, withChars)
+/** 폴더를 지우고 "되돌리기" 알림을 띄운다 (캐릭터까지 지웠으면 캐릭터·변형 그룹·출연 슬롯도 되돌린다) */
+export function removeFolder(folder: CharFolder, withCharacters: boolean): void {
+  const r = useCharacters.getState().deleteFolder(folder.id, withCharacters)
+  if (!r) return
+  const text = r.removed.length
+    ? `「${folder.name}」 폴더와 캐릭터 ${r.removed.length}명을 지웠습니다`
+    : r.moved.length
+      ? `「${folder.name}」 폴더를 지웠습니다 — 캐릭터 ${r.moved.length}명은 미분류로`
+      : `「${folder.name}」 폴더를 지웠습니다`
+  toast(text, false, { label: '되돌리기', run: () => useCharacters.getState().restoreFolder(r) })
+}
+
+/**
+ * 폴더 지우기 — 한 창에서 고른다: 폴더만(캐릭터는 미분류로) / 캐릭터까지 / 그만두기.
+ * 캐릭터까지 지울 때 그 캐릭터들을 쓰는 프로젝트·씬·출연 세트를 함께 알린다. 뒤로가기·바깥 누르기는 그만두기
+ */
+export function FolderDeleteDialog(props: { folder: CharFolder; onDone: () => void }): ReactNode {
+  useBackClose(props.onDone)
+  useLayoutEffect(() => void settleSuggestOffset(), [])
+  const ids = useCharacters((s) => s.characters).filter((c) => c.folderId === props.folder.id).map((c) => c.id)
+  const usage = ids.length ? charactersUsage(ids) : []
+  const run = (withCharacters: boolean): void => {
+    props.onDone()
+    removeFolder(props.folder, withCharacters)
+  }
+  const dialog = (
+    <div
+      className="sheet-overlay fixed inset-0 z-[60] flex items-end justify-center bg-black/60 p-3 sm:items-center"
+      onClick={(e) => e.target === e.currentTarget && props.onDone()}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="folder-delete-title"
+        className="sheet-in safe-bottom w-full max-w-md rounded-2xl border border-line bg-panel p-4"
+      >
+        <h2 id="folder-delete-title" className="break-words text-base font-semibold">
+          {`「${props.folder.name}」 폴더 지우기`}
+        </h2>
+        <p className="mt-1.5 break-words text-sm leading-relaxed">
+          {ids.length ? `안에 캐릭터 ${ids.length}명이 있습니다. 폴더만 지우면 캐릭터는 미분류로 옮깁니다.` : '빈 폴더입니다.'}
+        </p>
+        {usage.length > 0 && (
+          <div className="mt-2 rounded-lg bg-danger/10 p-2 text-xs leading-relaxed text-danger">
+            <p>캐릭터까지 지우면:</p>
+            <ul className="mt-0.5 list-disc pl-4">
+              {usage.map((u) => (
+                <li key={u}>{u}</li>
+              ))}
+            </ul>
+          </div>
+        )}
+        <div className="mt-4 flex flex-col gap-2">
+          {ids.length ? (
+            <>
+              <Button onClick={() => run(false)}>폴더만 지우기 (캐릭터는 미분류로)</Button>
+              <Button variant="danger" onClick={() => run(true)}>
+                {`캐릭터 ${ids.length}명까지 지우기`}
+              </Button>
+            </>
+          ) : (
+            <Button variant="danger" onClick={() => run(false)}>
+              폴더 지우기
+            </Button>
+          )}
+          <Button variant="ghost" onClick={props.onDone}>
+            그만두기
+          </Button>
+        </div>
+      </div>
+    </div>
+  )
+  return typeof document === 'undefined' ? dialog : createPortal(dialog, document.body)
 }
 
 function CharacterRow(

@@ -112,18 +112,27 @@ export function characterDraftDirty(initial: Partial<Character>, draft: Characte
 
 /** 이 캐릭터를 쓰는 곳 (지우기 전에 알린다) — 프로젝트 이름, 씬 수, 출연 세트 수 */
 export function characterUsage(id: number): string[] {
+  return charactersUsage([id])
+}
+
+/** 이 캐릭터들(폴더째 지울 때) 중 하나라도 쓰는 곳 — 프로젝트 이름, 씬 수, 출연 세트 수 */
+export function charactersUsage(ids: readonly number[]): string[] {
+  const has = new Set(ids)
+  const one = ids.length === 1 ? '이 캐릭터를' : '이 캐릭터들을'
   const projects = useProjects
     .getState()
-    .projects.filter((p) => p.characters.some((c) => c.libraryId === id))
+    .projects.filter((p) => p.characters.some((c) => c.libraryId !== null && has.has(c.libraryId)))
     .map((p) => `「${p.name}」`)
-  const scenes = useScenes.getState().scenes.filter((sc) => sc.cast?.includes(id)).length
+  const scenes = useScenes.getState().scenes.filter((sc) => sc.cast?.some((id) => has.has(id))).length
   const sets = useCharacters
     .getState()
-    .castSets.filter((cs) => cs.slots.some((sl) => sl.charId === id || sl.candidates.some((c) => c.kind === 'char' && c.id === id))).length
+    .castSets.filter((cs) =>
+      cs.slots.some((sl) => (sl.charId !== null && has.has(sl.charId)) || sl.candidates.some((c) => c.kind === 'char' && c.id !== null && has.has(c.id)))
+    ).length
   const out: string[] = []
   if (projects.length) {
     const names = projects.length > 3 ? `${projects.slice(0, 3).join(', ')} 외 ${projects.length - 3}개` : projects.join(', ')
-    out.push(`프로젝트 ${names}에서 이 캐릭터를 씁니다 — 지우면 그 프로젝트는 캐릭터 프롬프트 없이 프로젝트 조각만 보냅니다.`)
+    out.push(`프로젝트 ${names}에서 ${one} 씁니다 — 지우면 그 프로젝트는 캐릭터 프롬프트 없이 프로젝트 조각만 보냅니다.`)
   }
   if (scenes) out.push(`씬 ${scenes}개에 출연합니다 — 지우면 그 씬에서는 빠집니다.`)
   if (sets) out.push(`출연 세트 ${sets}개에 들어 있습니다 — 세트를 불러올 때 빼고 불러옵니다.`)
