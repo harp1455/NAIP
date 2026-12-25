@@ -33,6 +33,8 @@ export function UploadBar(props: {
   onRestart?: () => void
 }): ReactNode {
   const job = useUploads((s) => s.job)
+  // 새 올리기를 만들거나 실패한 장을 되돌리는 중 — 그사이 다른 단추로 작업이 둘 돌지 않게 끈다
+  const starting = useUploads((s) => s.starting)
   const [now, setNow] = useState(() => Date.now())
   const [open, setOpen] = useState(false)
   useEffect(() => {
@@ -116,11 +118,11 @@ export function UploadBar(props: {
               {describeJob(job, now)}
             </div>
             {c.failed > 0 && (
-              <Button className="h-9 px-3" onClick={() => void u.retryFailed()}>
+              <Button className="h-9 px-3" disabled={starting} onClick={() => void u.retryFailed()}>
                 실패만 다시
               </Button>
             )}
-            <IconButton label="올리기 결과 닫기" className="h-9 w-9" onClick={() => void u.dismiss()}>
+            <IconButton label="올리기 결과 닫기" className="h-9 w-9" disabled={starting} onClick={() => void u.dismiss()}>
               <X size={15} />
             </IconButton>
           </div>

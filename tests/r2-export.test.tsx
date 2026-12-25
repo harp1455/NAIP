@@ -517,6 +517,22 @@ describe('upload bar text', () => {
     expect(changed).toContain('멈춘 사이 올릴 목록이 바뀐 장 <!-- -->1')
   })
 
+  it('turns off retry and close while a new upload or a retry is being set up', () => {
+    // 그 글자가 든 단추의 여는 태그
+    const tag = (html: string, text: string): string => html.slice(html.lastIndexOf('<button', html.indexOf(text)), html.indexOf('>', html.indexOf(text)))
+    const idle = bar(job(['done', 'failed']))
+    expect(tag(idle, '실패만 다시')).not.toContain('disabled')
+    expect(tag(idle, '올리기 결과 닫기')).not.toContain('disabled')
+    useUploads.setState({ starting: true })
+    try {
+      const busy = bar(job(['done', 'failed']))
+      expect(tag(busy, '실패만 다시')).toContain('disabled=""')
+      expect(tag(busy, '올리기 결과 닫기')).toContain('disabled=""')
+    } finally {
+      useUploads.setState({ starting: false })
+    }
+  })
+
   it('tells harmless skips from skips that leave another picture at the address', () => {
     const j = job(['skipped', 'skipped', 'skipped', 'done'], { finished: true })
     j.items[0].note = '이미 같은 파일이 있음'

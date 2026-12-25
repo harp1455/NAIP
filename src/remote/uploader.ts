@@ -367,7 +367,10 @@ const realEnv: UploadEnv = {
 
 let env: UploadEnv = realEnv
 let control: RunControl = 'run'
-/** start()가 작업을 만드는 동안 — 빠르게 두 번 눌러도 작업이 둘 생기지 않게 (상태 갱신을 기다리지 않는 동기 잠금) */
+/**
+ * start()가 작업을 만들거나 retryFailed()가 실패한 장을 되돌리는 동안 — 빠르게 두 번 누르거나 올리기와 실패만 다시를
+ * 잇달아 눌러도 작업이 둘 돌지 않게 (상태 갱신을 기다리지 않는 동기 잠금)
+ */
 let starting = false
 
 /** 테스트: 저장소·S3를 바꿔 끼운다 (인자 없으면 원래대로) */
@@ -379,7 +382,7 @@ export function setUploadEnvForTests(e?: Partial<UploadEnv>): void {
 
 interface UploadState {
   job: JobView | null
-  /** 새 작업을 만드는 중 (키 읽기·DB 쓰기) — 그동안 올리기 단추를 끈다 */
+  /** 새 작업을 만들거나 실패한 장을 되돌리는 중 (키 읽기·DB 쓰기) — 그동안 올리기·실패만 다시·닫기 단추를 끈다 */
   starting: boolean
   /** 새 작업을 만들고 바로 올린다. 이미 올리는 중이면 Error */
   start: (profile: R2Profile, label: string, projectId: string | null, entries: readonly UploadEntry[], policy: ConflictPolicy) => Promise<number>
@@ -526,6 +529,8 @@ export const useUploads = create<UploadState>()((set, get) => {
         } catch (e) {
           throw new Error(describeS3Error(e))
         }
+        // 기다리는 사이 지난 작업이 다시 돌기 시작했으면 취소하지 않는다
+        if (get().job?.running) throw new Error('이미 올리는 중입니다 — 끝나거나 멈춘 뒤 다시 해 주세요')
         if (cur && !cur.finished) {
           await repo.setItemsState(cur.id, ['pending', 'failed'], 'cancelled')
           await repo.finishJob(cur.id, 'cancelled')
@@ -579,6 +584,8 @@ export const useUploads = create<UploadState>()((set, get) => {
         patchJob(j.id, () => ({ paused: false }))
         return
       }
+      // 새 작업을 만드는 중이면 이 작업은 곧 취소된다
+      if (starting) return
       await run()
     },
 
@@ -603,14 +610,22 @@ export const useUploads = create<UploadState>()((set, get) => {
 
     retryFailed: async () => {
       const j = get().job
-      if (!j || j.running) return
-      const repo = await env.repo()
-      await repo.setItemsState(j.id, ['failed'], 'pending')
-      patchJob(j.id, (x) => ({
-        finished: false,
-        error: null,
-        items: x.items.map((it) => (it.state === 'failed' ? { ...it, state: 'pending' as const, error: null } : it))
-      }))
+      if (!j || j.running || starting) return
+      // DB를 기다리는 사이 올리기(start)가 이 작업을 취소하고 새 작업을 돌리지 않게 잠근다 — run()이 곧바로 running으로 바꾼다
+      starting = true
+      set({ starting: true })
+      try {
+        const repo = await env.repo()
+        await repo.setItemsState(j.id, ['failed'], 'pending')
+        patchJob(j.id, (x) => ({
+          finished: false,
+          error: null,
+          items: x.items.map((it) => (it.state === 'failed' ? { ...it, state: 'pending' as const, error: null } : it))
+        }))
+      } finally {
+        starting = false
+        set({ starting: false })
+      }
       await run()
     },
 
@@ -650,7 +665,7 @@ export const useUploads = create<UploadState>()((set, get) => {
 
     dismiss: async () => {
       const j = get().job
-      if (!j || j.running) return
+      if (!j || j.running || starting) return
       if (!j.finished) {
         const repo = await env.repo()
         await repo.setItemsState(j.id, ['pending', 'failed'], 'cancelled')

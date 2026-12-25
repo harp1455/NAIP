@@ -395,6 +395,62 @@ describe('useUploads', () => {
     await expect(useUploads.getState().start(profile, '봇B', 'b', [entry(3)], 'skip')).rejects.toThrow(/끝나지 않은 올리기/)
   })
 
+  it('never runs a retry and a new upload at once, whichever is tapped first', async () => {
+    let failing = '02.webp'
+    f = fakeS3((key) => (failing && key.endsWith(failing) ? new S3Error(400, 'InvalidRequest') : undefined))
+    // 실패만 다시가 실패한 장을 되돌리는(DB) 사이에 올리기를 누른다
+    let slowState = false
+    const slow: RemoteRepo = {
+      ...repo,
+      setItemsState: async (...a) => {
+        if (slowState) await new Promise((r) => setTimeout(r, 30))
+        return repo.setItemsState(...a)
+      }
+    }
+    setUploadEnvForTests({
+      repo: async () => slow,
+      profile: (id) => (id === 'r' ? profile : null),
+      deps: async (_p, r) => ({ s3: f.s3, repo: r, prepare: async (e) => prepared(e), check: null, sleep: async () => {}, now: () => 1 })
+    })
+    const a = await useUploads.getState().start(profile, '봇A', 'a', [entry(1), entry(2)], 'skip')
+    await settle()
+    failing = ''
+    slowState = true
+    const retry = useUploads.getState().retryFailed()
+    expect(useUploads.getState().starting).toBe(true)
+    await new Promise((r) => setTimeout(r, 5))
+    await expect(useUploads.getState().start(profile, '봇B', 'b', [entry(3)], 'skip')).rejects.toThrow(/시작하는 중/)
+    // 닫기·이어 올리기도 그사이에는 아무것도 하지 않는다
+    await useUploads.getState().dismiss()
+    expect(useUploads.getState().job?.id).toBe(a)
+    await retry
+    await settle()
+    expect(useUploads.getState().starting).toBe(false)
+    expect(useUploads.getState().job?.id).toBe(a)
+    expect(jobCounts(useUploads.getState().job!)).toMatchObject({ done: 2, failed: 0 })
+    expect((await repo.job(a))?.state).toBe('done')
+    expect(f.puts.map((p) => p.key)).toEqual(['cast/GM/01.webp', 'cast/GM/02.webp', 'cast/GM/02.webp'])
+
+    // 거꾸로: 새 올리기를 만드는 사이에 누른 실패만 다시·이어 올리기는 지난 작업을 다시 돌리지 않는다
+    failing = '06.webp'
+    slowState = false
+    const c = await useUploads.getState().start(profile, '봇C', 'c', [entry(4), entry(6)], 'skip')
+    await settle()
+    expect(jobCounts(useUploads.getState().job!)).toMatchObject({ done: 1, failed: 1 })
+    failing = ''
+    slowState = true
+    const d = useUploads.getState().start(profile, '봇D', 'd', [entry(5)], 'skip')
+    await new Promise((r) => setTimeout(r, 5))
+    await useUploads.getState().retryFailed()
+    await useUploads.getState().resume()
+    const dId = await d
+    await settle()
+    expect(useUploads.getState().job?.id).toBe(dId)
+    expect((await repo.job(c))?.state).toBe('cancelled')
+    expect((await repo.jobItems(c)).map((x) => x.state)).toEqual(['done', 'cancelled'])
+    expect(f.puts.slice(3).map((p) => p.key)).toEqual(['cast/GM/04.webp', 'cast/GM/06.webp', 'cast/GM/05.webp'])
+  })
+
   it('cancels the rest when paused', async () => {
     await repo.createJob({ id: 9, profileId: 'r', label: 'x', projectId: null, policy: 'skip', created: 9 }, [entry(1), entry(2)].map((e) => ({ key: e.key, entry: JSON.stringify(e) })))
     await useUploads.getState().resumeOpen()
