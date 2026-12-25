@@ -125,7 +125,13 @@ function setRemote(p: Project, profile: R2Profile | null, patch: Partial<Project
   useProjects.getState().patch(p.id, { remote: { ...cur, ...patch } })
 }
 
-function useCompare(profile: R2Profile | null, entries: readonly UploadEntry[], refresh: number, projectId: string): { result: CompareResult | null; busy: boolean } {
+function useCompare(
+  profile: R2Profile | null,
+  entries: readonly UploadEntry[],
+  refresh: number,
+  projectId: string,
+  prefix: string
+): { result: CompareResult | null; busy: boolean } {
   const sig = entries.map((e) => `${e.key}|${sourceSig(e)}`).join('\n')
   const [state, setState] = useState<{ sig: string; result: CompareResult } | null>(null)
   const [busy, setBusy] = useState(false)
@@ -146,7 +152,8 @@ function useCompare(profile: R2Profile | null, entries: readonly UploadEntry[], 
               prefixRecords: (prefix) => repo.prefixRecords(profile.id, prefix)
             },
             undefined,
-            projectId
+            projectId,
+            prefix
           )
           if (live) setState({ sig, result })
         } catch (e) {
@@ -351,7 +358,7 @@ export function R2ExportPane(props: { project: Project; header: ReactNode; onPre
   useEffect(() => {
     if (!jobRunning) setRefresh((n) => n + 1)
   }, [jobRunning])
-  const { result: cmp, busy } = useCompare(profile, plan.entries, refresh, p.id)
+  const { result: cmp, busy } = useCompare(profile, plan.entries, refresh, p.id, prefix)
   // 이 프로젝트·연결의 마지막 올리기에서 실패한 것은 "업로드 실패"로 덮는다
   const failed = useMemo(
     () =>

@@ -55,7 +55,7 @@ import { sourceSig, type RemoteStatus, type UploadEntry } from '../src/project/r
 import { addPicks, assignPickCodes, patchPick, renumberPickCodes } from '../src/project/sort'
 import { useProjects } from '../src/project/store'
 import type { Project } from '../src/project/types'
-import { compareFolders, compareWithRemote, entriesToSend, statusCounts } from '../src/remote/compare'
+import { COMPARE_MAX_BASE_FOLDERS, compareFolders, compareWithRemote, entriesToSend, statusCounts } from '../src/remote/compare'
 import { DEFAULT_PROTOCOL } from '../src/project/protocol'
 import type { RemoteRecord } from '../src/storage/remote-repo'
 import { BLANK_PROFILE, useR2, type R2Profile } from '../src/remote/profiles'
@@ -395,6 +395,58 @@ describe('compare with remote', () => {
     const many = Array.from({ length: 10 }, (_, i) => `cast/c${i}/01.webp`)
     expect(compareFolders(many)).toEqual(['cast/'])
     expect(compareFolders(['cast/GM/a/1.webp', 'cast/GM/b/1.webp', 'cast/JH/1.webp'], 2)).toEqual(['cast/GM/', 'cast/JH/'])
+  })
+
+  it('never groups character folders into the shared base folder, unless there are very many', async () => {
+    const nine = Array.from({ length: 9 }, (_, i) => `cast/${'ABCDEFGHI'[i]}/01.webp`)
+    // 캐릭터 9명 — 기본 경로 cast/로 묶지 않고 캐릭터 폴더마다
+    expect(compareFolders(nine, undefined, 'cast/')).toEqual(nine.map((k) => k.replace('01.webp', '')))
+    // 캐릭터 폴더 안의 폴더는 여전히 캐릭터 폴더로 묶는다
+    const deep = Array.from({ length: 12 }, (_, i) => `cast/GM/s${i}/01.webp`)
+    expect(compareFolders([...deep, 'cast/JH/01.webp'], undefined, 'cast/')).toEqual(['cast/GM/', 'cast/JH/'])
+    // 생성 프로젝트(기본 경로/프로젝트/캐릭터)는 프로젝트 폴더까지 묶는다
+    const gen = Array.from({ length: 9 }, (_, i) => `cast/spring/c${i}/A001.png`)
+    expect(compareFolders(gen, undefined, 'cast/')).toEqual(['cast/spring/'])
+    // 기본 경로가 없으면 버킷 맨 위로 묶지 않는다
+    expect(compareFolders(nine.map((k) => k.slice(5)), undefined, '')).toHaveLength(9)
+    // 캐릭터 폴더가 아주 많을 때만 기본 경로를 읽는다
+    const many = Array.from({ length: COMPARE_MAX_BASE_FOLDERS + 1 }, (_, i) => `cast/c${i}/01.webp`)
+    expect(compareFolders(many, undefined, 'cast/')).toEqual(['cast/'])
+    expect(compareFolders(many.slice(1), undefined, 'cast/')).toHaveLength(COMPARE_MAX_BASE_FOLDERS)
+
+    // 다른 봇 파일이 한도를 넘게 쌓인 공용 폴더를 읽지 않아 모두 원격 목록으로 비교한다
+    const listed: string[] = []
+    let open = 0
+    let peak = 0
+    const remote = [...nine, ...Array.from({ length: 30 }, (_, i) => `cast/other-bot/${i}.webp`)]
+    const r = await compareWithRemote(
+      nine.map(entry),
+      {
+        records: async () => new Map(),
+        list: async (prefix, limit) => {
+          listed.push(prefix)
+          peak = Math.max(peak, ++open)
+          await new Promise((res) => setTimeout(res, 2))
+          open--
+          return remote
+            .filter((k) => k.startsWith(prefix))
+            .slice(0, limit)
+            .map((key) => ({ key, size: 1, etag: 'x', lastModified: 0 }))
+        }
+      },
+      20,
+      'p',
+      'cast/'
+    )
+    expect(listed).not.toContain('cast/')
+    expect(listed).toHaveLength(9)
+    expect(r.listed).toBe(true)
+    expect(r.error).toBeNull()
+    expect([...r.status.values()].every((st) => st === 'conflict')).toBe(true)
+    // 목록 요청은 몇 개씩만 한꺼번에
+    expect(peak).toBeLessThanOrEqual(4)
+    // 미리보기는 프로젝트의 올릴 폴더를 기본 경로로 넘긴다
+    expect(readFileSync(join(__dirname, '../src/components/remote/R2Target.tsx'), 'utf8')).toMatch(/compareWithRemote\([\s\S]{0,400}projectId,\s*prefix\s*\)/)
   })
 
   it('finds files this project uploaded earlier that are no longer planned, and only those', async () => {
