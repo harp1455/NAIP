@@ -231,7 +231,7 @@ export function ExportView(props: { project: Project }): ReactNode {
                     type="button"
                     title={v.label}
                     onClick={() => insertVar(v.name)}
-                    className="h-7 rounded-md border border-line px-1.5 font-mono text-[11px] text-dim active:bg-raised"
+                    className="h-9 rounded-md border border-line px-2 font-mono text-[11px] text-dim active:bg-raised"
                   >
                     {`{${v.name}}`}
                   </button>

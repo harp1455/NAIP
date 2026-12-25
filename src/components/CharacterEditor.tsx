@@ -1,6 +1,8 @@
-import { useMemo, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { ArrowDown, ArrowUp, ChevronDown, ChevronUp, ListPlus, Plus, RefreshCw, RotateCcw, Trash2, TriangleAlert } from 'lucide-react'
 import {
+  comboCursorKey,
+  comboGroups,
   createDrawState,
   DEFAULT_CAST_OPTIONS,
   fixedSlots,
@@ -14,6 +16,7 @@ import {
 } from '../nai/cast'
 import { dropDisabledLines } from '../nai/disabled'
 import {
+  comboSequenceNext,
   EMPTY_TEXT,
   groupSequenceNext,
   textExcerpt,
@@ -60,6 +63,7 @@ const MODE_HINT: Record<VariationGroup['mode'], string> = {
   fixed: '고른 항목 하나를 매번 씁니다',
   random: '비중에 따라 장마다 하나를 뽑습니다',
   sequential: '위에서부터 차례로 하나씩 씁니다 — 1장씩 생성해도 다음 항목으로 이어 갑니다',
+  combo: '조합으로 둔 그룹끼리 모든 조합을 한 번씩 차례로 씁니다 (앞 그룹이 천천히 바뀝니다)',
   off: '이 그룹은 넣지 않습니다'
 }
 
@@ -112,18 +116,27 @@ export function characterDraftDirty(initial: Partial<Character>, draft: Characte
 
 /** 이 캐릭터를 쓰는 곳 (지우기 전에 알린다) — 프로젝트 이름, 씬 수, 출연 세트 수 */
 export function characterUsage(id: number): string[] {
+  return charactersUsage([id])
+}
+
+/** 이 캐릭터들(폴더째 지울 때) 중 하나라도 쓰는 곳 — 프로젝트 이름, 씬 수, 출연 세트 수 */
+export function charactersUsage(ids: readonly number[]): string[] {
+  const has = new Set(ids)
+  const one = ids.length === 1 ? '이 캐릭터를' : '이 캐릭터들을'
   const projects = useProjects
     .getState()
-    .projects.filter((p) => p.characters.some((c) => c.libraryId === id))
+    .projects.filter((p) => p.characters.some((c) => c.libraryId !== null && has.has(c.libraryId)))
     .map((p) => `「${p.name}」`)
-  const scenes = useScenes.getState().scenes.filter((sc) => sc.cast?.includes(id)).length
+  const scenes = useScenes.getState().scenes.filter((sc) => sc.cast?.some((id) => has.has(id))).length
   const sets = useCharacters
     .getState()
-    .castSets.filter((cs) => cs.slots.some((sl) => sl.charId === id || sl.candidates.some((c) => c.kind === 'char' && c.id === id))).length
+    .castSets.filter((cs) =>
+      cs.slots.some((sl) => (sl.charId !== null && has.has(sl.charId)) || sl.candidates.some((c) => c.kind === 'char' && c.id !== null && has.has(c.id)))
+    ).length
   const out: string[] = []
   if (projects.length) {
     const names = projects.length > 3 ? `${projects.slice(0, 3).join(', ')} 외 ${projects.length - 3}개` : projects.join(', ')
-    out.push(`프로젝트 ${names}에서 이 캐릭터를 씁니다 — 지우면 그 프로젝트는 캐릭터 프롬프트 없이 프로젝트 조각만 보냅니다.`)
+    out.push(`프로젝트 ${names}에서 ${one} 씁니다 — 지우면 그 프로젝트는 캐릭터 프롬프트 없이 프로젝트 조각만 보냅니다.`)
   }
   if (scenes) out.push(`씬 ${scenes}개에 출연합니다 — 지우면 그 씬에서는 빠집니다.`)
   if (sets) out.push(`출연 세트 ${sets}개에 들어 있습니다 — 세트를 불러올 때 빼고 불러옵니다.`)
@@ -321,6 +334,10 @@ function GroupCard(props: {
   count: number
   /** 라이브러리에 저장된 캐릭터의 id (새 캐릭터면 없음) — 순차의 다음 차례를 보여 준다 */
   charId?: number
+  /** 조합 그룹들의 조합 수와 다음 조합 (groups = 조합 그룹 수) */
+  combo?: { at: number; total: number; next: string; groups: number } | null
+  /** 캐릭터 패널에서 이 그룹을 눌러 열었다 — 펼쳐서 보이는 곳으로 */
+  focus?: boolean
   onChange: (g: VariationGroup) => void
   onMove: (dir: -1 | 1) => void
   onRemove: () => void
@@ -329,7 +346,12 @@ function GroupCard(props: {
   const cursors = useCharacters((s) => s.cursors)
   const resetCursors = useCharacters((s) => s.resetCursors)
   const seq = props.charId === undefined ? null : groupSequenceNext(g, props.charId, cursors)
-  const [open, setOpen] = useState(g.items.length === 0)
+  const [open, setOpen] = useState(g.items.length === 0 || !!props.focus)
+  const root = useRef<HTMLLIElement>(null)
+  useEffect(() => {
+    if (props.focus) root.current?.scrollIntoView?.({ block: 'start' })
+    // 연 순간 한 번만
+  }, []) // eslint-disable-line react-hooks/exhaustive-deps
   const [openItem, setOpenItem] = useState<number | null>(null)
   const [bulk, setBulk] = useState<string | null>(null)
   const totalWeight = g.items.reduce((a, x) => a + Math.max(0, x.weight), 0)
@@ -339,7 +361,7 @@ function GroupCard(props: {
   const problem = variationProblem(g)
 
   return (
-    <li className="rounded-lg border border-line bg-field">
+    <li ref={root} className="scroll-mt-2 rounded-lg border border-line bg-field">
       <div className="flex items-center gap-1 pr-1">
         <button
           type="button"
@@ -387,6 +409,21 @@ function GroupCard(props: {
           </div>
           <Segmented label={`${label} 모드`} value={g.mode} options={VARIATION_MODES} onChange={(mode) => set({ mode })} />
           <p className="text-xs text-dim">{MODE_HINT[g.mode]}</p>
+          {g.mode === 'combo' && props.combo && (
+            <p className="text-xs text-accent">
+              {props.combo.groups > 1
+                ? `조합 ${props.combo.total}가지 — ${props.combo.total}장이면 모두 한 번씩 나옵니다`
+                : `항목 ${props.combo.total}개 — 다른 그룹도 조합으로 두면 함께 곱합니다`}
+            </p>
+          )}
+          {g.mode === 'combo' && props.combo && props.combo.at > 0 && props.charId !== undefined && (
+            <Row label={`다음 조합: ${props.combo.next}`} hint="다음 생성은 이 조합부터 씁니다 (조합 그룹 모두 함께)">
+              <Button onClick={() => resetCursors([comboCursorKey(props.charId!)])}>
+                <RotateCcw size={16} />
+                처음부터
+              </Button>
+            </Row>
+          )}
           {seq && seq.at > 0 && (
             <Row label={`다음 차례: ${seq.next}`} hint="다음 생성은 이 항목부터 씁니다">
               <Button onClick={() => resetCursors([`var:${props.charId}:${g.id}`])}>
@@ -501,8 +538,8 @@ function GroupCard(props: {
   )
 }
 
-/** 캐릭터 편집: 고정 · 가변 · 디테일 · 네거티브 + 변형 그룹 */
-export function CharacterEditor(props: { initial: Partial<Character>; onClose: () => void }): ReactNode {
+/** 캐릭터 편집: 고정 · 가변 · 디테일 · 네거티브 + 변형 그룹 (focusGroup = 캐릭터 패널에서 누른 변형 그룹 — 펼쳐 그 자리로) */
+export function CharacterEditor(props: { initial: Partial<Character>; onClose: () => void; focusGroup?: number }): ReactNode {
   const { folders, saveCharacter, deleteCharacter } = useCharacters()
   const [name, setName] = useState(props.initial.name ?? '')
   const [folderId, setFolderId] = useState<number | null>(props.initial.folderId ?? null)
@@ -519,7 +556,7 @@ export function CharacterEditor(props: { initial: Partial<Character>; onClose: (
   const keys = useFreshKeys(EDITOR_KEYS, () =>
     id === undefined
       ? { base: true, additional: true, detail: true, negative: true, variations: true, sample: true }
-      : { base: !(props.initial.base ?? '').trim() }
+      : { base: !(props.initial.base ?? '').trim(), variations: props.focusGroup !== undefined }
   )
   const sections: SectionEntry[] = Object.values(keys).map((key) => ({ key }))
   const [sampleOpen] = useSectionOpen(keys.sample)
@@ -545,6 +582,10 @@ export function CharacterEditor(props: { initial: Partial<Character>; onClose: (
     ).chars[0]
     // roll: "다시 뽑기"
   }, [id, name, folderId, base, additional, detail, negative, variations, roll, cursors]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  // 조합 그룹의 조합 수와 다음 조합 — 고친 내용 기준 (새 캐릭터는 저장한 자리가 없어 첫 조합부터)
+  const comboNext = comboSequenceNext({ id: id ?? -1, variations }, id === undefined ? {} : cursors)
+  const combo = comboNext && { ...comboNext, groups: comboGroups({ variations }).length }
 
   const patchGroup = (gid: number, g: VariationGroup): void =>
     setVariations((vs) => vs.map((x) => (x.id === gid ? g : x)))
@@ -627,6 +668,8 @@ export function CharacterEditor(props: { initial: Partial<Character>; onClose: (
                     index={i}
                     count={variations.length}
                     charId={id}
+                    combo={combo}
+                    focus={g.id === props.focusGroup}
                     onChange={(next) => patchGroup(g.id, next)}
                     onMove={(dir) =>
                       setVariations((vs) => {

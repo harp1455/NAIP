@@ -1,6 +1,7 @@
-import { useState, type ReactNode } from 'react'
-import { ChevronRight, Plus, Settings2 } from 'lucide-react'
-import { castSlotsSummary } from '../lib/castSummary'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { ChevronRight, Pencil, Plus } from 'lucide-react'
+import { castSlotsSummary, variationChipText } from '../lib/castSummary'
+import { createDraftSaver } from '../lib/draftSave'
 import { cx } from '../lib/util'
 import { useCharacters, type Character } from '../stores/characters'
 import { toast } from '../stores/toast'
@@ -22,10 +23,101 @@ export function fieldSummary(value: string): string {
   return line ? (line.length > 60 ? `${line.slice(0, 60)}…` : line) : '비어 있음'
 }
 
-/** 치는 대로 라이브러리의 그 캐릭터에 저장한다 — 그 사이 바뀐 것(변형 그룹 등)을 덮지 않게 지금 저장된 것에 덧쓴다 */
+/** 라이브러리의 그 캐릭터에 저장한다 — 그 사이 바뀐 것(변형 그룹 등)을 덮지 않게 지금 저장된 것에 덧쓴다 */
 function saveCharacterPatch(id: number, patch: Partial<Character>): void {
   const now = useCharacters.getState().characters.find((x) => x.id === id)
   if (now) useCharacters.getState().saveCharacter({ ...now, ...patch })
+}
+
+/**
+ * 프롬프트 칸은 치는 동안 저장하지 않고 이만큼 멈추거나 칸을 떠날 때 저장한다 — 글자마다 라이브러리 전체(변형 그룹 포함)를
+ * localStorage에 쓰면 캐릭터가 많을 때 입력이 늦게 따라온다
+ */
+export const PANEL_SAVE_MS = 300
+
+/** 지금 칸의 글 — 치는 동안은 이 칸에만 두고, 멈추거나 떠날 때·패널을 닫을 때·앱이 가려질 때 저장한다 */
+function useDraftText(value: string, commit: (v: string) => void): { text: string; set: (v: string) => void; flush: () => void } {
+  const commitRef = useRef(commit)
+  commitRef.current = commit
+  const [saver] = useState(() => createDraftSaver<string>((v) => commitRef.current(v), PANEL_SAVE_MS))
+  const [text, setText] = useState(value)
+  // 밖에서 바뀐 값(편집 창에서 저장 등)은 미뤄 둔 글이 없을 때만 따라간다
+  const [seen, setSeen] = useState(value)
+  if (value !== seen) {
+    setSeen(value)
+    if (!saver.pending()) setText(value)
+  }
+  useEffect(() => {
+    const hidden = (): void => {
+      if (document.visibilityState === 'hidden') saver.flush()
+    }
+    document.addEventListener('visibilitychange', hidden)
+    return () => {
+      document.removeEventListener('visibilitychange', hidden)
+      saver.flush()
+    }
+  }, [saver])
+  return {
+    text,
+    set: (v) => {
+      setText(v)
+      saver.set(v)
+    },
+    flush: saver.flush
+  }
+}
+
+/** 고른 캐릭터를 패널을 닫았다 열어도, 탭을 오가도 기억한다 (이 기기 화면 설정 — 백업에 넣지 않는다) */
+export const CAST_PICK_KEY = 'naip-cast-pick'
+let lastPick: number | null | undefined
+
+export function rememberedPick(): number | null {
+  if (lastPick === undefined) {
+    try {
+      const raw = typeof localStorage === 'undefined' ? null : localStorage.getItem(CAST_PICK_KEY)
+      const v = raw === null ? NaN : Number(raw)
+      lastPick = Number.isFinite(v) ? v : null
+    } catch {
+      lastPick = null
+    }
+  }
+  return lastPick
+}
+
+export function rememberPick(id: number | null): void {
+  lastPick = id
+  try {
+    if (typeof localStorage === 'undefined') return
+    if (id === null) localStorage.removeItem(CAST_PICK_KEY)
+    else localStorage.setItem(CAST_PICK_KEY, String(id))
+  } catch {
+    // 기억하지 못해도 이번 실행 동안은 기억한다
+  }
+}
+
+/** 시험용: 기억한 것을 다시 읽게 한다 */
+export function reloadPick(): void {
+  lastPick = undefined
+}
+
+/** 새로 만들 캐릭터 이름 — "새 캐릭터"가 이미 있으면 "새 캐릭터 2", "새 캐릭터 3" … */
+export function newCharacterName(names: readonly string[]): string {
+  const taken = new Set(names.map((n) => n.trim()))
+  if (!taken.has('새 캐릭터')) return '새 캐릭터'
+  let n = 2
+  while (taken.has(`새 캐릭터 ${n}`)) n++
+  return `새 캐릭터 ${n}`
+}
+
+/** 고른 칩이 칩 줄 밖에 있으면 보이게 옆으로 밀 거리 (보이면 0) — 위아래로는 움직이지 않는다 */
+export function chipScrollDelta(
+  list: { left: number; right: number },
+  chip: { left: number; right: number },
+  pad = 12
+): number {
+  if (chip.left < list.left) return chip.left - list.left - pad
+  if (chip.right > list.right) return chip.right - list.right + pad
+  return 0
 }
 
 /** 캐릭터가 고정 슬롯으로 출연 중인가 (켜진 고정 슬롯이 있다) */
@@ -57,26 +149,126 @@ function setCast(c: Character, on: boolean): void {
 }
 
 /**
+ * 패널의 "새 캐릭터" — 번호를 붙인 이름("새 캐릭터 2")으로 만들어 고르고, "되돌리기" 알림을 띄운다.
+ * 아무도 나오지 않을 때만 바로 출연시킨다 — 이미 나오는 캐릭터가 있으면 모르는 새 2인 그림이 되지 않게.
+ * 되돌리면 지우고 앞서 고르던 캐릭터(before)로 돌아간다. 만든 캐릭터 id
+ */
+export function addPanelCharacter(before: number | null, pick: (id: number | null) => void): number {
+  const st = useCharacters.getState()
+  const id = st.saveCharacter({
+    name: newCharacterName(st.characters.map((x) => x.name)),
+    folderId: null,
+    base: '',
+    additional: '',
+    detail: '',
+    negative: ''
+  })
+  const cast = !st.slots.some((x) => x.enabled)
+  if (cast) useCharacters.getState().toggleFixed(id)
+  pick(id)
+  toast(cast ? '새 캐릭터를 만들어 출연시켰습니다' : '새 캐릭터를 만들었습니다 — 출연은 꺼 두었습니다', false, {
+    label: '되돌리기',
+    run: () => {
+      useCharacters.getState().deleteCharacter(id)
+      if (rememberedPick() === id) pick(before)
+    }
+  })
+  return id
+}
+
+/**
+ * 패널의 이름 칸 — 누르기 전에는 저장된 이름을 그대로 보이고(편집 창에서 바꾼 이름도 바로), 누른 동안만 따로 고친다.
+ * 포커스를 받을 때의 이름에서 바꿨을 때만 저장한다 — 눌렀다 떼기만 해도 옛 이름으로 되돌리지 않게. 비우면 그대로 둔다
+ */
+function NameField(props: { c: Character; focus: boolean; onFocused: () => void }): ReactNode {
+  const { c } = props
+  const ref = useRef<HTMLInputElement>(null)
+  const [draft, setDraft] = useState<string | null>(null)
+  const from = useRef(c.name)
+  useEffect(() => {
+    if (!props.focus) return
+    const el = ref.current
+    if (el) {
+      el.focus()
+      el.select()
+    }
+    props.onFocused()
+  }, [props.focus]) // eslint-disable-line react-hooks/exhaustive-deps
+  const commit = (): void => {
+    if (draft === null) return
+    const next = draft.trim()
+    setDraft(null)
+    if (next && next !== from.current.trim()) saveCharacterPatch(c.id, { name: next })
+  }
+  return (
+    <input
+      ref={ref}
+      aria-label="캐릭터 이름"
+      value={draft ?? c.name}
+      maxLength={60}
+      placeholder="캐릭터 이름"
+      onFocus={() => {
+        from.current = c.name
+        setDraft(c.name)
+      }}
+      onChange={(e) => setDraft(e.target.value)}
+      onBlur={commit}
+      onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()}
+      className="h-11 min-w-0 flex-1 rounded-t-md border-b border-dashed border-dim/60 bg-transparent px-1 text-sm font-medium outline-none focus:border-solid focus:border-accent focus:bg-panel"
+    />
+  )
+}
+
+/** 패널의 프롬프트 칸 하나 — 치는 동안은 칸에만 두고 멈추거나 떠날 때 저장한다 (useDraftText) */
+function PromptField(props: { charId: number; field: 'base' | 'additional' | 'detail' | 'negative'; value: string; label: string; rows: number; placeholder: string }): ReactNode {
+  const { charId, field } = props
+  const draft = useDraftText(props.value, (v) => saveCharacterPatch(charId, { [field]: v }))
+  return (
+    <div onBlur={draft.flush}>
+      <TextArea label={props.label} rows={props.rows} value={draft.text} onChange={draft.set} placeholder={props.placeholder} />
+    </div>
+  )
+}
+
+/**
  * 끌어올리는 캐릭터 패널의 내용 — 라이브러리의 모든 캐릭터를 칩으로 고르고, 고른 캐릭터의 출연·이름·프롬프트를 그 자리에서 고친다.
  * 무작위·순차·확률 슬롯, 뽑기 설정, 위치, 출연 세트, 폴더 정리 같은 것은 "출연 슬롯 · 고급"(캐릭터 창)에서 한다.
  */
 export function CastPanel(props: { openAdvanced: () => void }): ReactNode {
   const s = useCharacters()
-  const [picked, setPicked] = useState<number | null>(null)
-  const [editing, setEditing] = useState<Character | null>(null)
+  const [picked, setPicked] = useState<number | null>(rememberedPick)
+  /** 편집 창 — group: 패널에서 누른 변형 그룹 (그 그룹을 펼쳐 연다) */
+  const [editing, setEditing] = useState<{ c: Character; group?: number } | null>(null)
+  /** 방금 만든 캐릭터 — 이름 칸에 커서를 두고 이름을 고른다 */
+  const [focusName, setFocusName] = useState<number | null>(null)
+  const chips = useRef<HTMLDivElement>(null)
   const c = pickedCharacter(s.characters, s.slots, picked)
   const drawn = s.slots.filter((x) => x.mode !== 'fixed').length
+  const pick = (id: number | null): void => {
+    rememberPick(id)
+    setPicked(id)
+  }
+  const edit = (x: Character, group?: number): void =>
+    setEditing({ c: useCharacters.getState().characters.find((y) => y.id === x.id) ?? x, group })
+
+  // 고른 칩이 칩 줄 밖에 있으면(다시 열었을 때, 새로 만들었을 때) 보이게 옆으로 민다
+  useEffect(() => {
+    const list = chips.current
+    const chip = list?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')
+    if (!list || !chip) return
+    const d = chipScrollDelta(list.getBoundingClientRect(), chip.getBoundingClientRect())
+    if (d) list.scrollLeft += d
+  }, [c?.id])
 
   const add = (): void => {
-    const id = s.saveCharacter({ name: '새 캐릭터', folderId: null, base: '', additional: '', detail: '', negative: '' })
-    useCharacters.getState().toggleFixed(id)
-    setPicked(id)
-    toast('새 캐릭터를 만들어 출연시켰습니다 — 이름과 프롬프트를 적으세요')
+    const id = addPanelCharacter(c?.id ?? null, pick)
+    setFocusName(id)
   }
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <div
+        ref={chips}
         role="tablist"
         aria-label="캐릭터 고르기"
         className="no-scrollbar flex shrink-0 gap-1.5 overflow-x-auto px-3 py-2"
@@ -84,7 +276,7 @@ export function CastPanel(props: { openAdvanced: () => void }): ReactNode {
         <button
           type="button"
           onClick={add}
-          className="flex h-9 shrink-0 items-center gap-1 rounded-full border border-dashed border-line px-3 text-[13px] text-dim"
+          className="flex h-11 shrink-0 items-center gap-1 rounded-full border border-dashed border-line px-3 text-[13px] text-dim"
         >
           <Plus size={14} />새 캐릭터
         </button>
@@ -98,9 +290,9 @@ export function CastPanel(props: { openAdvanced: () => void }): ReactNode {
               role="tab"
               aria-selected={active}
               title={on ? '출연 중' : undefined}
-              onClick={() => setPicked(x.id)}
+              onClick={() => pick(x.id)}
               className={cx(
-                'flex h-9 max-w-40 shrink-0 items-center gap-1.5 rounded-full border px-3 text-[13px]',
+                'flex h-11 max-w-40 shrink-0 items-center gap-1.5 rounded-full border px-3 text-[13px]',
                 active ? 'border-accent bg-accent/15 text-fg' : 'border-line text-dim'
               )}
             >
@@ -118,46 +310,51 @@ export function CastPanel(props: { openAdvanced: () => void }): ReactNode {
           </p>
         ) : (
           <div key={c.id} className="rounded-lg border border-line bg-field">
-            <div className="flex items-center gap-2 py-1.5 pl-3 pr-1">
-              <input
-                aria-label="캐릭터 이름"
-                defaultValue={c.name}
-                maxLength={60}
-                onBlur={(e) => {
-                  if (e.target.value.trim() !== c.name) saveCharacterPatch(c.id, { name: e.target.value })
-                  e.target.value = useCharacters.getState().characters.find((x) => x.id === c.id)?.name ?? e.target.value
-                }}
-                onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()}
-                className="h-9 min-w-0 flex-1 rounded-md bg-transparent px-1 text-sm font-medium outline-none focus:bg-panel"
-              />
+            <div className="flex items-center gap-2 py-1 pl-3 pr-1">
+              <NameField c={c} focus={focusName === c.id} onFocused={() => setFocusName(null)} />
               <span className="shrink-0 text-xs text-dim">출연</span>
               <Toggle label={`${c.name} 출연`} checked={isCast(s.slots, c.id)} onChange={(on) => setCast(c, on)} />
               <button
                 type="button"
-                aria-label={`${c.name} 변형·폴더·지우기`}
-                title="변형 그룹·폴더·복제·지우기"
-                onClick={() => setEditing(c)}
-                className="ml-1 flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-dim active:bg-raised"
+                aria-label={`${c.name} 편집`}
+                title="편집 — 변형 그룹·폴더·지우기"
+                onClick={() => edit(c)}
+                className="ml-1 flex h-11 w-11 shrink-0 items-center justify-center rounded-lg text-dim active:bg-raised"
               >
-                <Settings2 size={17} />
+                <Pencil size={17} />
               </button>
             </div>
             <div className="flex flex-col gap-0.5 px-3 pb-3">
               {FIELDS.map((f) => (
                 <Section key={f.key} title={f.title} persistKey={f.fold} summary={fieldSummary(c[f.key])}>
-                  <TextArea
+                  <PromptField
+                    charId={c.id}
+                    field={f.key}
                     label={`${c.name} ${f.title} 프롬프트`}
                     rows={f.rows}
                     value={c[f.key]}
-                    onChange={(v) => saveCharacterPatch(c.id, { [f.key]: v })}
                     placeholder={f.placeholder}
                   />
                 </Section>
               ))}
               {c.variations.length > 0 && (
-                <button type="button" className="text-left text-xs text-dim" onClick={() => setEditing(c)}>
-                  변형 그룹 {c.variations.length}개 — 눌러서 편집
-                </button>
+                // 변형 그룹마다 지금 모드를 보이고, 누르면 편집 창을 그 그룹을 펼친 채 연다
+                <div role="group" aria-label="변형 그룹" className="mt-1.5 flex flex-wrap gap-1.5">
+                  {c.variations.map((g) => (
+                    <button
+                      key={g.id}
+                      type="button"
+                      title="눌러서 편집"
+                      onClick={() => edit(c, g.id)}
+                      className={cx(
+                        'flex h-11 min-w-0 max-w-full items-center rounded-lg border border-line bg-panel px-3 text-[13px] active:bg-raised',
+                        g.mode === 'off' || !g.items.length ? 'text-dim' : 'text-fg'
+                      )}
+                    >
+                      <span className="truncate">{variationChipText(g)}</span>
+                    </button>
+                  ))}
+                </div>
               )}
             </div>
           </div>
@@ -176,7 +373,7 @@ export function CastPanel(props: { openAdvanced: () => void }): ReactNode {
           <ChevronRight size={16} className="shrink-0 text-dim" />
         </button>
       </div>
-      {editing && <CharacterEditor initial={editing} onClose={() => setEditing(null)} />}
+      {editing && <CharacterEditor initial={editing.c} focusGroup={editing.group} onClose={() => setEditing(null)} />}
     </div>
   )
 }

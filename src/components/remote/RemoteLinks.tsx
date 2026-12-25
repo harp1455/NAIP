@@ -46,7 +46,7 @@ export function RemoteLinks(props: { imageId: number }): ReactNode {
                 type="button"
                 aria-label="R2 주소 복사"
                 onClick={() => void copyTextWithToast(url, '공개 주소를')}
-                className="flex h-8 shrink-0 items-center gap-1 rounded-md px-2 text-[11px] text-accent active:bg-raised"
+                className="flex h-10 shrink-0 items-center gap-1 rounded-md px-2 text-[11px] text-accent active:bg-raised"
               >
                 <Copy size={12} />
                 복사

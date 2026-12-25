@@ -1,5 +1,9 @@
 import { removeComments } from '../nai/presets'
 import {
+  comboCount,
+  comboCursorKey,
+  comboGroups,
+  comboIndices,
   liveCursorKeys,
   orderedCandidates,
   slotCarriesOver,
@@ -11,7 +15,8 @@ import {
   type CastResolution,
   type CastSlot,
   type CountCheck,
-  type VariationGroup
+  type VariationGroup,
+  type VariationItem
 } from '../nai/cast'
 
 /**
@@ -185,4 +190,34 @@ export function groupSequenceNext(
   const at = Math.max(0, Math.floor(cursors[`var:${charId}:${g.id}`] ?? 0))
   const item = g.items[at % g.items.length]
   return { at, next: item.label.trim() || item.prompt.trim() || '(빈 항목)' }
+}
+
+const itemName = (item: VariationItem): string => item.label.trim() || item.prompt.trim() || '(빈 항목)'
+
+/**
+ * 조합 그룹의 다음 조합 (그 캐릭터의 저장된 순서 자리 기준) — at = 지나간 장 수(0이면 아직 처음), total = 조합 수,
+ * next = 그룹마다 다음에 쓸 항목 ("정장 + 미소"). 조합 그룹이 없으면 null
+ */
+export function comboSequenceNext(
+  c: Pick<CastCharacter, 'id' | 'variations'>,
+  cursors: Readonly<Record<string, number>>
+): { at: number; total: number; next: string } | null {
+  const groups = comboGroups(c)
+  if (!groups.length) return null
+  const saved = cursors[comboCursorKey(c.id)]
+  const at = Math.max(0, Math.floor(typeof saved === 'number' && Number.isFinite(saved) ? saved : 0))
+  const idx = comboIndices(
+    groups.map((g) => g.items.length),
+    at
+  )
+  return { at, total: comboCount(c), next: groups.map((g, i) => itemName(g.items[idx[i]])).join(' + ') }
+}
+
+/** 캐릭터 패널의 변형 그룹 단추 — 복장: 정장(고정), 표정: 순차 4개, 자세: 미사용 */
+export function variationChipText(g: VariationGroup): string {
+  const label = variationGroupLabel(g)
+  if (g.mode === 'off') return `${label}: 미사용`
+  if (!g.items.length) return `${label}: 항목 없음`
+  if (g.mode === 'fixed') return `${label}: ${itemName(g.items.find((x) => x.id === g.fixedId) ?? g.items[0])}`
+  return `${label}: ${VARIATION_MODES.find((m) => m.value === g.mode)?.label ?? ''} ${g.items.length}개`
 }

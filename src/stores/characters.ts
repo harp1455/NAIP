@@ -4,6 +4,8 @@ import { uid } from '../lib/util'
 import {
   advanceCursors,
   cleanCursors,
+  comboCursorKey,
+  comboGroups,
   DEFAULT_CAST_OPTIONS,
   liveCursorKeys,
   referencedCharacterIds,
@@ -63,6 +65,22 @@ export interface RemovedSlots {
   epoch: number
 }
 
+/** 지운 폴더 — 토스트 "되돌리기"가 폴더·안의 캐릭터·슬롯을 되돌린다 */
+export interface FolderRemoval {
+  folder: CharFolder
+  /** 폴더 목록에서의 자리 */
+  index: number
+  /** 함께 지운 캐릭터와 원래 자리 (앞에서부터) */
+  removed: { character: Character; index: number }[]
+  /** 미분류로 옮긴 캐릭터 */
+  moved: number[]
+  /** 지우기 전·뒤의 슬롯 — 그사이 슬롯을 바꾸지 않았을 때만 지우기 전으로 */
+  slotsBefore: CastSlot[]
+  slotsAfter: CastSlot[]
+  /** 지운 캐릭터의 변형 그룹 순서 자리 */
+  cursors: CastCursors
+}
+
 /** 세트를 불러오기 전의 출연 설정 — "되돌리기"가 통째로 되돌린다 */
 export interface SlotSetup {
   slots: CastSlot[]
@@ -98,7 +116,10 @@ interface CharactersState extends CharactersData {
   cursorResets: CursorResets
   addFolder: (name: string) => number
   renameFolder: (id: number, name: string) => void
-  deleteFolder: (id: number, deleteCharacters: boolean) => void
+  /** 폴더를 지운다 (deleteCharacters면 안의 캐릭터도, 아니면 미분류로) — 되돌릴 것을 돌려준다 (없는 폴더면 null) */
+  deleteFolder: (id: number, deleteCharacters: boolean) => FolderRemoval | null
+  /** deleteFolder 되돌리기 — 그사이 다시 만든 것·옮긴 것은 그대로 둔다 */
+  restoreFolder: (r: FolderRemoval) => void
   saveCharacter: (c: Omit<Character, 'id' | 'variations'> & { id?: number; variations?: VariationGroup[] }) => number
   duplicateCharacter: (id: number) => void
   deleteCharacter: (id: number) => void
@@ -198,7 +219,7 @@ function normalizeItem(raw: unknown): VariationItem {
 function normalizeGroup(raw: unknown): VariationGroup {
   const r = (raw ?? {}) as Record<string, unknown>
   const kinds = ['outfit', 'expression', 'pose', 'action', 'accessory', 'custom']
-  const modes = ['fixed', 'random', 'sequential', 'off']
+  const modes = ['fixed', 'random', 'sequential', 'combo', 'off']
   return {
     id: num(r.id, uid()),
     kind: (kinds.includes(r.kind as string) ? r.kind : 'custom') as VariationGroup['kind'],
@@ -414,7 +435,11 @@ function pruneDead(
 /** 순서 자리의 열쇠가 가리키는 슬롯·변형 그룹이 아직 있는지 (열쇠는 resolveCast가 만드는 것과 같은 모양) */
 function cursorTargetExists(key: string, s: Pick<CharactersData, 'slots' | 'characters'>): boolean {
   if (key.startsWith('slot:')) return s.slots.some((x) => `slot:${x.id}` === key)
-  return s.characters.some((c) => key.startsWith(`var:${c.id}:`) && c.variations.some((g) => `var:${c.id}:${g.id}` === key))
+  return s.characters.some(
+    (c) =>
+      key.startsWith(`var:${c.id}:`) &&
+      (key === comboCursorKey(c.id) ? comboGroups(c).length > 0 : c.variations.some((g) => `var:${c.id}:${g.id}` === key))
+  )
 }
 
 /** 지운 슬롯·캐릭터의 순서 자리를 뺀다 (바뀐 것이 없으면 그대로) */
@@ -658,19 +683,50 @@ export const useCharacters = create<CharactersState>()(
         set((s) => ({
           folders: s.folders.map((f) => (f.id === id ? { ...f, name: name.trim() || f.name } : f))
         })),
-      deleteFolder: (id, deleteCharacters) =>
+      deleteFolder: (id, deleteCharacters) => {
+        const s = get()
+        const index = s.folders.findIndex((f) => f.id === id)
+        if (index < 0) return null
+        const gone = new Set(
+          deleteCharacters ? s.characters.filter((c) => c.folderId === id).map((c) => c.id) : []
+        )
+        // 폴더 후보는 폴더가 없어지면 뜻이 바뀌므로(미분류로 옮겨진 캐릭터) 후보에서 뺀다
+        const slots = pruneSlots(s.slots, gone, id)
+        const record: FolderRemoval = {
+          folder: s.folders[index],
+          index,
+          removed: s.characters.flatMap((character, i) => (gone.has(character.id) ? [{ character, index: i }] : [])),
+          moved: s.characters.filter((c) => c.folderId === id && !gone.has(c.id)).map((c) => c.id),
+          slotsBefore: s.slots,
+          slotsAfter: slots,
+          cursors: Object.fromEntries(Object.entries(cleanCursors(s.cursors)).filter(([k]) => gone.has(varOf(k))))
+        }
+        set({
+          folders: s.folders.filter((f) => f.id !== id),
+          characters: s.characters
+            .filter((c) => !gone.has(c.id))
+            .map((c) => (c.folderId === id ? { ...c, folderId: null } : c)),
+          slots,
+          cursors: pruneCursors(s.cursors, (k) => !gone.has(varOf(k)))
+        })
+        return record
+      },
+      restoreFolder: (r) =>
         set((s) => {
-          const gone = new Set(
-            deleteCharacters ? s.characters.filter((c) => c.folderId === id).map((c) => c.id) : []
-          )
+          const folders = [...s.folders]
+          if (!folders.some((f) => f.id === r.folder.id)) folders.splice(Math.min(r.index, folders.length), 0, r.folder)
+          const moved = new Set(r.moved)
+          const characters = s.characters.map((c) => (moved.has(c.id) && c.folderId === null ? { ...c, folderId: r.folder.id } : c))
+          for (const { character, index } of r.removed) {
+            if (!characters.some((c) => c.id === character.id)) characters.splice(Math.min(index, characters.length), 0, character)
+          }
+          const cur = cleanCursors(s.cursors)
+          const back = Object.entries(r.cursors).filter(([k]) => !(k in cur))
           return {
-            folders: s.folders.filter((f) => f.id !== id),
-            characters: s.characters
-              .filter((c) => !gone.has(c.id))
-              .map((c) => (c.folderId === id ? { ...c, folderId: null } : c)),
-            // 폴더 후보는 폴더가 없어지면 뜻이 바뀌므로(미분류로 옮겨진 캐릭터) 후보에서 뺀다
-            slots: pruneSlots(s.slots, gone, id),
-            cursors: pruneCursors(s.cursors, (k) => !gone.has(varOf(k)))
+            folders,
+            characters,
+            ...(s.slots === r.slotsAfter ? { slots: r.slotsBefore } : {}),
+            ...(back.length ? { cursors: { ...s.cursors, ...Object.fromEntries(back) } } : {})
           }
         }),
       saveCharacter: (c) => {

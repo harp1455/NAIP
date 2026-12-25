@@ -11,6 +11,7 @@ import { usePrompt } from '../stores/prompt'
 import { useRefs } from '../stores/refs'
 import { MAX_RESERVE, useScenes, type Scene } from '../stores/scenes'
 import { useSource } from '../stores/source'
+import { toast } from '../stores/toast'
 import { Check } from 'lucide-react'
 import { Button, Empty, IconButton, Row, Select, Sheet, TextArea, TextInput, Toggle } from './ui'
 import { UnsavedDialog } from './UnsavedDialog'
@@ -241,6 +242,23 @@ function SceneEditor(props: { initial: Partial<Scene>; onClose: () => void }): R
   )
 }
 
+/** 예약 비우기 — "되돌리기"는 그사이 다시 예약하지 않은 씬(아직 0장)만 비우기 전 장수로 */
+export function clearReserveWithUndo(ids: readonly number[]): void {
+  const st = useScenes.getState()
+  const hit = new Set(ids)
+  const kept = st.scenes.filter((x) => hit.has(x.id) && x.reserve > 0).map((x) => [x.id, x.reserve] as const)
+  if (!kept.length) return
+  st.clearReserve([...ids])
+  const total = kept.reduce((a, [, n]) => a + n, 0)
+  toast(`예약 ${total}장을 비웠습니다`, false, {
+    label: '되돌리기',
+    run: () => {
+      const now = useScenes.getState()
+      for (const [id, n] of kept) if (now.scenes.find((x) => x.id === id)?.reserve === 0) now.setReserve(id, n)
+    }
+  })
+}
+
 /** 씬 탭: 장면별 프롬프트에 장수를 예약해 두고 한 번에 돌린다 */
 export function ScenePane(props: { bar: (sceneIds: number[], count: number, cost: number) => ReactNode }): ReactNode {
   const s = useScenes()
@@ -297,7 +315,7 @@ export function ScenePane(props: { bar: (sceneIds: number[], count: number, cost
             <span className="min-w-0 flex-1 truncate">묶음: {folder.name}</span>
             <button
               type="button"
-              className="h-8 rounded-md px-2 active:bg-raised"
+              className="h-10 rounded-md px-2 active:bg-raised"
               onClick={() => {
                 const name = window.prompt('묶음 이름', folder.name)
                 if (name !== null) s.renameFolder(folder.id, name)
@@ -307,7 +325,7 @@ export function ScenePane(props: { bar: (sceneIds: number[], count: number, cost
             </button>
             <button
               type="button"
-              className="h-8 rounded-md px-2 text-danger active:bg-raised"
+              className="h-10 rounded-md px-2 text-danger active:bg-raised"
               onClick={() => {
                 if (!window.confirm(`"${folder.name}" 묶음을 삭제할까요? 안의 씬은 묶음 없음으로 옮깁니다.`)) return
                 s.deleteFolder(folder.id)
@@ -320,10 +338,10 @@ export function ScenePane(props: { bar: (sceneIds: number[], count: number, cost
         ) : (
           <span className="flex-1">보이는 씬 전체</span>
         )}
-        <button type="button" className="h-8 rounded-md px-2 active:bg-raised" disabled={!ids.length} onClick={() => s.bumpReserve(ids, 1)}>
+        <button type="button" className="h-10 rounded-md px-2 active:bg-raised" disabled={!ids.length} onClick={() => s.bumpReserve(ids, 1)}>
           모두 +1
         </button>
-        <button type="button" className="h-8 rounded-md px-2 active:bg-raised" disabled={!est.count} onClick={() => s.clearReserve(ids)}>
+        <button type="button" className="h-10 rounded-md px-2 active:bg-raised" disabled={!est.count} onClick={() => clearReserveWithUndo(ids)}>
           예약 비우기
         </button>
       </div>
