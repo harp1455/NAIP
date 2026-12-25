@@ -6,6 +6,7 @@ import { describe, expect, it } from 'vitest'
 import { adjustEmphasis, WEIGH_REASON, weighTarget, type WeighTarget } from '../src/nai/emphasis'
 import { toggleDisabled } from '../src/nai/disabled'
 import { removeComments } from '../src/nai/presets'
+import { parseWeights } from '../src/nai/weights'
 
 const at = (text: string, needle: string, offset = 0): number => text.indexOf(needle) + offset
 const target = (text: string, a: number, b = a): WeighTarget => {
@@ -147,6 +148,59 @@ describe('커서만 둔 태그에도 강조·약화가 뜬다', () => {
     s = step(s.text, s.c, -1)
     s = step(s.text, s.c, -1)
     expect(s).toEqual({ text: 'a, smile, ', c: 10 })
+  })
+
+  it('emoticon tags (;) :) >:) :]) are weighed whole — the ) or ] is part of the tag', () => {
+    const t = '1girl, ;), blush'
+    for (let c = 7; c <= 9; c++) {
+      const r = target(t, c)
+      expect({ start: r.start, end: r.end }).toEqual({ start: 7, end: 9 })
+    }
+    for (const emo of [';)', ':)', '>:)', '^)', ':]']) {
+      const text = `1girl, ${emo}, blush`
+      let s = { text, a: 8, b: 8 }
+      s = press(s.text, s.a, s.b, 1)
+      expect(s.text).toBe(`1girl, 1.1::${emo}::, blush`)
+      const sent = removeComments(s.text)
+      const w = (needle: string): number | undefined => parseWeights(sent).find((g) => g.start <= sent.indexOf(needle) && sent.indexOf(needle) < g.end)?.weight
+      expect(w(emo)).toBeCloseTo(1.1)
+      expect(w('blush')).toBe(1)
+      s = press(s.text, s.a, s.b, 1)
+      expect(s.text).toBe(`1girl, 1.2::${emo}::, blush`)
+    }
+  })
+
+  it('stepping the tag at the caret never changes the weight of another tag', () => {
+    let seed = 5
+    const rnd = (): number => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648
+    const pick = <T,>(a: readonly T[]): T => a[Math.floor(rnd() * a.length)]
+    const name = (i: number): string => `q${String.fromCharCode(97 + (i % 26))}${i >= 26 ? String.fromCharCode(97 + Math.floor(i / 26)) : ''}`
+    const weights = (sent: string): Map<string, number> => {
+      const segs = parseWeights(sent)
+      return new Map([...sent.matchAll(/\bq[a-z]+\b/g)].map((m) => [m[0], segs.find((g) => g.start <= m.index && m.index < g.end)?.weight ?? 1]))
+    }
+    for (let n = 0; n < 300; n++) {
+      let k = 0
+      const list = (depth: number): string =>
+        Array.from({ length: 1 + Math.floor(rnd() * 3) }, () => {
+          const r = rnd()
+          if (depth < 2 && r < 0.25) return pick([`1.2::${list(depth + 1)}::`, `0.8::${list(depth + 1)}::`, `{${list(depth + 1)}}`, `[${list(depth + 1)}]`])
+          return r < 0.4 ? pick([';)', ':)', '>:)', ':]', '>:(']) : name(k++)
+        }).join(pick([', ', ',']))
+      const text = list(0)
+      const before = weights(text)
+      for (let c = 0; c <= text.length; c++) {
+        for (const dir of [1, -1] as const) {
+          const t = weighTarget(text, c, c)
+          if (!t || !('info' in t)) continue
+          const r = adjustEmphasis(text, t.start, t.end, dir)
+          if (!r) continue
+          // 바뀐 것은 다룬 글자(묶음 안에서 괄호째 넓힌 것 포함)뿐
+          const stepped = new Set([...r.text.slice(r.start, r.end).matchAll(/\bq[a-z]+\b/g)].map((m) => m[0]))
+          for (const [tag, w] of weights(r.text)) if (!stepped.has(tag)) expect(w, `${text} @${c} → ${r.text}: ${tag}`).toBeCloseTo(before.get(tag)!, 9)
+        }
+      }
+    }
   })
 
   it('after turning a tag back on, its weight buttons come back', () => {

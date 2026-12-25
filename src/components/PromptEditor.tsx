@@ -396,6 +396,29 @@ export function PromptEditor(props: {
   const pasteCompact = compact || (focused && offCount > 0)
   const iconWide = cx(tool, 'w-10 justify-center px-0')
   const iconTool = pasteCompact ? iconWide : tool
+  const turnAllOn = (): void => {
+    setCleared(null)
+    props.onChange(enableAll(props.value))
+  }
+  // 강조·약화 단추나 까닭이 자리를 차지해도 꺼 둔 것이 있다는 것과 모두 켜기는 남긴다 — 눈 아이콘과 수만.
+  // 이것까지 놓으면 좁은 칸에는 한 줄에 다 들어가지 않아, 툴바 안쪽이 320px보다 좁으면(360px 폭 휴대폰의 캐릭터 칸·변형 항목) 강조·약화를 아이콘만으로
+  const narrowIcon = '@max-[20rem]:w-10 @max-[20rem]:justify-center @max-[20rem]:px-0'
+  const narrowHide = '@max-[20rem]:hidden'
+  const offChip = offCount > 0 && (
+    <button
+      type="button"
+      // tool과 같되 좌우 여백·사이를 줄인다 (같은 속성의 클래스를 덧붙이면 tool 쪽이 이긴다) — 폭 40px
+      className="relative flex h-8 min-w-10 shrink-0 items-center justify-center gap-0.5 whitespace-nowrap rounded-md px-1 text-xs text-dim active:bg-raised before:absolute before:inset-x-0 before:-inset-y-1 before:content-['']"
+      aria-label={`${props.label} 모두 켜기`}
+      title={`꺼 둔 ${offCount}곳(/* … */)을 모두 켭니다`}
+      onPointerDown={keepFocus}
+      onMouseDown={keepFocus}
+      onClick={turnAllOn}
+    >
+      <Eye size={14} />
+      <span className="font-mono tabular-nums">{offCount}</span>
+    </button>
+  )
 
   // 입력 칸 아래 여백은 6px로 줄인다 — 툴바 위아래 여백 8px를 더해도 편집기 높이는 4px만 는다 (뒤 글자 칠하기 층도 같은 여백)
   const text = 'px-2.5 pt-2.5 pb-1.5 font-mono text-[13px] leading-relaxed whitespace-pre-wrap break-words'
@@ -515,41 +538,46 @@ export function PromptEditor(props: {
         </div>
       )}
       </div>
-      <div className="relative flex items-center justify-end gap-0.5 border-t border-line/60 px-1 py-1">
+      <div className="@container relative flex items-center justify-end gap-0.5 border-t border-line/60 px-1 py-1">
         {reason ? (
-          <span
-            className="mr-auto min-w-0 truncate pl-1.5 text-[11px] text-dim"
-            title="강조·약화할 수 없는 곳입니다. 숫자 가중치 묶음(N::…::)은 묶음 안의 태그나 묶음 전체를, 주석 줄(#)·꺼 둔 곳(/* */) 밖의 태그를 고르세요."
-          >
-            {reason}
-          </span>
+          <div className="mr-auto flex min-w-0 items-center gap-0.5">
+            <span
+              className="min-w-0 truncate pl-1.5 text-[11px] text-dim"
+              title="강조·약화할 수 없는 곳입니다. 숫자 가중치 묶음(N::…::)은 묶음 안의 태그나 묶음 전체를, 주석 줄(#)·꺼 둔 곳(/* */) 밖의 태그를 고르세요."
+            >
+              {reason}
+            </span>
+            {offChip}
+          </div>
         ) : emphasis ? (
           <div className="mr-auto flex min-w-0 items-center gap-0.5" onPointerDown={keepFocus} onMouseDown={keepFocus}>
             <button
               type="button"
-              className={cx(tool, 'text-fg')}
+              className={cx(tool, 'text-fg', offChip && narrowIcon)}
               aria-label={`${props.label} 강조`}
               disabled={!canWeigh(1)}
               onClick={() => weigh(1)}
             >
               <ArrowUp size={14} />
-              강조
+              <span className={offChip ? narrowHide : undefined}>강조</span>
             </button>
             <button
               type="button"
-              className={cx(tool, 'text-fg')}
+              className={cx(tool, 'text-fg', offChip && narrowIcon)}
               aria-label={`${props.label} 약화`}
               disabled={!canWeigh(-1)}
               onClick={() => weigh(-1)}
             >
               <ArrowDown size={14} />
-              약화
+              <span className={offChip ? narrowHide : undefined}>약화</span>
             </button>
             {emphasis.kind && (
-              <span className="shrink-0 font-mono text-[11px] tabular-nums text-accent" title="고른 글자의 가중치">
+              // 그래도 넘치면(가장 좁은 칸에 긴 가중치와 꺼짐 수) 이것이 줄어든다 — 단추끼리 겹치지 않게
+              <span className="min-w-0 truncate font-mono text-[11px] tabular-nums text-accent" title="고른 글자의 가중치">
                 ×{formatWeight(emphasis.weight)}
               </span>
             )}
+            {offChip}
           </div>
         ) : pasteError ? (
           <span className="mr-auto pl-1.5 text-xs text-danger">클립보드를 읽지 못했습니다</span>
@@ -559,15 +587,7 @@ export function PromptEditor(props: {
               <span className="shrink-0 pl-1.5 text-[11px] text-dim" title="꺼 둔 부분(/* … */)은 보내지 않습니다">
                 꺼짐 {offCount}
               </span>
-              <button
-                type="button"
-                className={cx(tool, 'text-accent')}
-                aria-label={`${props.label} 모두 켜기`}
-                onClick={() => {
-                  setCleared(null)
-                  props.onChange(enableAll(props.value))
-                }}
-              >
+              <button type="button" className={cx(tool, 'text-accent')} aria-label={`${props.label} 모두 켜기`} onClick={turnAllOn}>
                 모두 켜기
               </button>
             </div>
