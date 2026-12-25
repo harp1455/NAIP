@@ -174,6 +174,15 @@ describe('R2 browser', () => {
     expect(renderToString(<R2Browser profileId={id} initialPrefix="" onClose={() => {}} />)).not.toContain('>cast<')
   })
 
+  it('clears the upload progress when the connection fails before uploading', () => {
+    const src = readFileSync(join(__dirname, '../src/components/remote/R2Browser.tsx'), 'utf8')
+    const start = src.indexOf('const uploadFiles')
+    const fn = src.slice(start, src.indexOf('if (!profile) {', start))
+    // 키를 못 읽으면(ops가 거부) 진행 표시째 멈추지 않고 지운 뒤 알린다
+    expect(fn).toMatch(/try \{\s*d = await ops\(\)\s*\} catch \(e\) \{[^}]*setBusy\(null\)[\s\S]{0,120}return\s*\}/)
+    expect(fn).not.toMatch(/const d = await ops\(\)/)
+  })
+
   it('says so when there is no connection', () => {
     expect(renderToString(<R2Browser profileId="none" onClose={() => {}} />)).toContain('R2 연결이 없습니다')
   })

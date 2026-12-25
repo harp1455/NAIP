@@ -349,7 +349,15 @@ export default function R2Browser(props: { profileId: string; onClose: () => voi
   const uploadFiles = async (files: readonly File[]): Promise<void> => {
     if (!profile || !files.length) return
     setBusy({ label: '올리기', done: 0, total: files.length })
-    const d = await ops()
+    let d: OpsDeps
+    try {
+      d = await ops()
+    } catch (e) {
+      // 키를 못 읽는 등 연결 오류 — 진행 표시를 지워 아래 단추가 돌아오게
+      setBusy(null)
+      toast(`올리지 못했습니다: ${errorText(e)}`, true)
+      return
+    }
     const clashes: { key: string; bytes: Uint8Array; type: string; sha: string }[] = []
     let ok = 0
     const failed: string[] = []
