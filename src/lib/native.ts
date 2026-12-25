@@ -41,11 +41,16 @@ interface NaipNativePlugin extends Plugin {
 const NaipNative = registerPlugin<NaipNativePlugin>('NaipNative')
 export const isNative = Capacitor.isNativePlatform()
 
+/** 밖으로 내보낼 파일 이름의 확장자 — 내용 형식과 맞춘다 (분류로 가져온 JPEG은 jpg) */
+export function imageExt(mime: string): 'png' | 'webp' | 'jpg' {
+  return mime === 'image/webp' ? 'webp' : mime === 'image/jpeg' ? 'jpg' : 'png'
+}
+
 export function fileNameFor(id: number, seed: number, mime: string): string {
   const d = new Date(id)
   const p = (n: number, l = 2): string => String(n).padStart(l, '0')
   const stamp = `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}_${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}${p(d.getMilliseconds(), 3)}`
-  return `NAIP_${stamp}_${seed}.${mime === 'image/webp' ? 'webp' : 'png'}`
+  return `NAIP_${stamp}_${seed}.${imageExt(mime)}`
 }
 
 /** 파일·폴더 이름에 쓸 수 없는 문자를 걷어 낸다 */

@@ -5,7 +5,7 @@
 import * as db from './db'
 import type { HistoryMeta } from './db'
 import { STRIP_CONCURRENCY, stripMetadata } from './strip'
-import { cleanFileName, isNative, saveToGallery } from './native'
+import { cleanFileName, imageExt, isNative, saveToGallery } from './native'
 import { assignName, bumpCounters, startPlan, type NameOptions, type NamePlan } from './saveNames'
 import { getStorage } from '../storage'
 import { saveStoredToGallery } from '../storage/export'
@@ -43,7 +43,7 @@ async function saveOne(m: HistoryMeta, name: string, opts: SaveOptions): Promise
   let ext: string
   if (isNative && !opts.strip) {
     // 메타데이터를 남길 때는 원본 파일을 그대로 복사한다 (웹뷰로 읽어 오지 않는다)
-    ext = m.mime === 'image/webp' ? 'webp' : 'png'
+    ext = imageExt(m.mime)
     try {
       await saveStoredToGallery(m.id, m.mime, `${name}.${ext}`, opts.folder || undefined)
     } catch (e) {
@@ -53,7 +53,7 @@ async function saveOne(m: HistoryMeta, name: string, opts: SaveOptions): Promise
     const original = await db.getBlob(m.id, m.mime)
     if (!original) throw new MissingOriginalError()
     const blob = opts.strip ? await stripMetadata(original) : original
-    ext = blob.type === 'image/webp' ? 'webp' : 'png'
+    ext = imageExt(blob.type)
     await saveToGallery(blob, `${name}.${ext}`, opts.folder || undefined)
   }
   return `${opts.folder ? `${opts.folder}/` : ''}${name}.${ext}`

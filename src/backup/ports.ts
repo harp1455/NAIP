@@ -110,7 +110,9 @@ export function recordToMeta(record: HistoryRecord, original: Uint8Array | null)
   if (typeof id !== 'number' || !Number.isSafeInteger(id) || id <= 0) throw new Error(`기록 id 가 잘못됐습니다: ${String(id)}`)
   // 원본이 있으면 내용으로 형식을 정한다 (파일 이름 확장자가 여기에 따라 정해진다)
   const sniffed = original ? sniffImage(original)?.mime : undefined
-  const mime = sniffed === 'image/png' || sniffed === 'image/webp' ? sniffed : r.mime === 'image/webp' ? 'image/webp' : 'image/png'
+  // 분류로 가져온 JPEG도 그대로 JPEG으로 남긴다 (저장·공유 이름이 .jpg가 되게 — 원본 경로는 extOf 규칙대로 .png)
+  const known = (v: unknown): v is string => v === 'image/png' || v === 'image/webp' || v === 'image/jpeg'
+  const mime = known(sniffed) ? sniffed : r.mime === 'image/webp' || r.mime === 'image/jpeg' ? r.mime : 'image/png'
   return {
     ...(r as object),
     id,
