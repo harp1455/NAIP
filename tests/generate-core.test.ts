@@ -93,6 +93,7 @@ import { useHistory } from '../src/stores/history'
 import { useSettings } from '../src/stores/settings'
 import { useCharacters } from '../src/stores/characters'
 import { useFragments } from '../src/stores/fragments'
+import { useFragmentSeq } from '../src/stores/fragmentSeq'
 import { useScenes } from '../src/stores/scenes'
 import { useSource } from '../src/stores/source'
 import { useRefs, type CharRef } from '../src/stores/refs'
@@ -166,6 +167,7 @@ async function reset(): Promise<void> {
     cursors: {}
   })
   useFragments.setState({ folders: [], fragments: [] })
+  useFragmentSeq.setState({ next: {}, epoch: 0 })
   useScenes.setState({ scenes: [], folders: [] })
   useSource.setState({ image: null, mask: null, width: 0, height: 0, strength: 0.7, noise: 0, originId: null })
   useRefs.setState({ vibes: [], charRefs: [] })
@@ -473,20 +475,20 @@ describe('send preview uses the real request builder', () => {
     expect(i.inpaint).toBe(true)
   })
 
-  it('previewing does not use up sequential fragments, and shows the first one the next batch will use', async () => {
+  it('previewing does not use up sequential fragments, and shows the line the next batch will use', async () => {
     useFragments.setState({ fragments: [{ id: 1, name: 'pose', folderId: null, content: 'standing\nsitting' }] })
     usePrompt.setState({ base: '1girl, <*pose>', count: 1 })
     await useGeneration.getState().start()
     await idle()
-    // 지난 배치가 카운터를 1로 남겨 두어도 미리보기는 다음 배치의 첫 차례(standing)를 보여 준다
+    // 순차 조각은 배치를 넘어 이어 간다 — 미리보기는 다음 배치가 쓸 줄(sitting)을 보여 주고, 몇 번 봐도 넘기지 않는다
     for (let k = 0; k < 3; k++) {
       const p = previewNextSend(() => 0)
       if (typeof p === 'string') throw new Error(p)
-      expect(p.payload.input.startsWith('1girl, standing')).toBe(true)
+      expect(p.payload.input.startsWith('1girl, sitting')).toBe(true)
     }
     await useGeneration.getState().start()
     await idle()
-    expect(calls.map((c) => c.request.prompt)).toEqual(['1girl, standing', '1girl, standing'])
+    expect(calls.map((c) => c.request.prompt)).toEqual(['1girl, standing', '1girl, sitting'])
   })
 
   it('composeItem gives the same request the store sends', async () => {

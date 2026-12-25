@@ -37,6 +37,7 @@ import { SourceSheet } from './components/SourceSheet'
 import { V5Gauge } from './components/V5Gauge'
 import { Toast } from './components/Toast'
 import { TokenLimitDialog } from './components/SendPreviewSheet'
+import { PaidAskDialog } from './components/PaidAskDialog'
 import { FolderKanban } from 'lucide-react' // ── Phase 5
 import { ProjectPane } from './components/project/ProjectPane' // ── Phase 5
 import { StorageScreens } from './components/StorageScreens'
@@ -68,13 +69,26 @@ function useWide(): boolean {
 
 /** 보유 Anlas와 이번 배치의 예상 사용량 */
 function AnlasChip(): ReactNode {
-  const { subscription, token, refreshSubscription } = useSettings()
+  const { subscription, token, secretsLoaded, refreshSubscription } = useSettings()
   // 예상치에 영향을 주는 상태를 구독해 다시 계산한다
   usePrompt()
   useRefs()
   useSource()
   const anlas = anlasOf(subscription)
   const est = estimateCurrent()
+  // 토큰이 없으면 구독을 몰라 유료로 셈한다 — 빨간 예상치 대신 "토큰 없음"만, 누르면 설정 탭
+  if (!token)
+    return (
+      <button
+        type="button"
+        title="토큰 넣기 — 설정 탭"
+        onClick={() => window.dispatchEvent(new CustomEvent('naip:tab', { detail: 'settings' }))}
+        className="flex h-9 items-center gap-2 rounded-full border border-line bg-field px-3 text-xs text-dim"
+      >
+        <Coins size={14} />
+        {secretsLoaded ? '토큰 없음' : '…'}
+      </button>
+    )
   return (
     <button
       type="button"
@@ -83,7 +97,7 @@ function AnlasChip(): ReactNode {
       className="flex h-9 items-center gap-2 rounded-full border border-line bg-field px-3 font-mono text-xs tabular-nums"
     >
       <Coins size={14} className="text-accent" />
-      <span>{anlas === null ? (token ? '…' : '토큰 없음') : anlas.toLocaleString()}</span>
+      <span>{anlas === null ? '…' : anlas.toLocaleString()}</span>
       <span
         className={cx(
           'rounded px-1.5 py-0.5',
@@ -160,8 +174,8 @@ export default function App(): ReactNode {
         void useSettings.getState().refreshSubscription()
         void useUpdate.getState().check(true)
       })
-    // 진행 알림의 "중지" — 지금 배치와 대기열을 모두 멈춘다
-    return onStopRequested(() => useGeneration.getState().stop())
+    // 진행 알림의 "중지" — 대기열을 비우고 지금 배치를 멈춘다 (받는 중인 장은 받은 뒤)
+    return onStopRequested(() => useGeneration.getState().requestStop())
   }, [])
 
   // 생성을 시작하면 씬 화면에서만 결과 탭으로 넘어간다. 프롬프트 화면에서는 그대로 머물고, 위의 결과 줄에서
@@ -320,6 +334,7 @@ export default function App(): ReactNode {
       <StorageScreens />
       <Toast />
       <TokenLimitDialog />
+      <PaidAskDialog />
     </div>
   )
 }

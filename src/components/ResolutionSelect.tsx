@@ -1,6 +1,6 @@
 import { useMemo, useState, type ReactNode } from 'react'
 import { ChevronDown } from 'lucide-react'
-import { findResolution, resolutionGroups, sizeKey, sizeProblem, sizeText, type ResolutionPrefs } from '../nai/resolutionList'
+import { exceedsFreeArea, findResolution, resolutionGroups, sizeKey, sizeProblem, sizeText, type ResolutionPrefs } from '../nai/resolutionList'
 import { cx } from '../lib/util'
 import { useSettings } from '../stores/settings'
 import { ResolutionListSheet } from './ResolutionListSheet'
@@ -66,7 +66,8 @@ export function ResolutionSelect(props: {
           <optgroup key={g.label} label={g.label}>
             {g.items.map((o) => (
               <option key={o.key} value={o.key}>
-                {o.text}
+                {/* 무료 범위(Opus 1024×1024)를 넘는 크기는 목록 편집처럼 표시한다 */}
+                {exceedsFreeArea(o.width, o.height) ? `${o.text} · Anlas` : o.text}
               </option>
             ))}
           </optgroup>
