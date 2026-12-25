@@ -266,6 +266,11 @@ let balanceReading: Promise<void> | null = null
 let skipCurrent = false
 /** 마지막으로 서버 응답(성공·실패)을 받은 시각 (performance.now, 0 = 아직 없음) — 배치가 바뀌어도 요청 간격을 지킨다 */
 let lastResponseAt = 0
+/**
+ * 그림 없이 끝난 장이 연달아 몇 장인지 (MAX_FAIL_STREAK) — 배치를 넘어 센다: +로 한두 장씩 넣은 배치가 이어져도 멈추게.
+ * 그림을 받거나 새 실행이 시작되면 0
+ */
+let failStreak = 0
 
 let lastSaveWarning = 0
 
@@ -1187,8 +1192,6 @@ export const useGeneration = create<GenerationState>()((set, get) => {
 
       // ── 1장씩 count번 요청 (요청당 n_samples: 1)
       loopStarted = performance.now()
-      /** 그림 없이 끝난 장이 연달아 몇 장인지 (MAX_FAIL_STREAK) */
-      let failStreak = 0
       for (let i = 0; i < count; i++) {
         untilStopped()
         const item = plan[i]
@@ -1337,7 +1340,7 @@ export const useGeneration = create<GenerationState>()((set, get) => {
             break
           }
         }
-        // 그림 없이 끝난 장이 연달아 이어지면(서버·통신이 계속 안 된다) 남은 장·대기열을 다 실패로 넘기지 않고 멈춘다
+        // 그림 없이 끝난 장이 연달아 이어지면(서버·통신이 계속 안 된다) 남은 장·대기열을 다 실패로 넘기지 않고 멈춘다 (앞 배치에서 이어 센다)
         if (result) failStreak = 0
         else if (++failStreak >= MAX_FAIL_STREAK && (i < count - 1 || pendingBatches.length > 0)) {
           set((s) => ({ error: `${MAX_FAIL_STREAK}장 연달아 실패해 멈췄습니다 — ${s.error ?? '생성 실패'}` }))
@@ -1533,6 +1536,7 @@ export const useGeneration = create<GenerationState>()((set, get) => {
     skipCurrent = false
     paidApproved = false
     paidStopped = false
+    failStreak = 0
     // 지난 실행의 "실패 N장 다시 생성"은 새 실행이 시작되면 닫는다 (다시 생성 자체도 새 실행이다)
     useRetry.getState().reset()
     for (let batch: Batch | undefined = first; batch; batch = pendingBatches.shift()) {

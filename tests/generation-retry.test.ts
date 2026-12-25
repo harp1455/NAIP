@@ -15,6 +15,8 @@ interface Request {
 const calls: { via: 'zip' | 'stream'; seed: number }[] = []
 /** n번째(0부터) 생성 요청에 던질 오류 — null이면 그림을 돌려준다 */
 let gen: ((n: number, request: Request) => Error | null) | null = null
+/** 첫 생성 요청을 이것이 풀릴 때까지 붙잡아 둔다 (그사이 대기열에 배치를 넣는다) */
+let holdFirst: Promise<void> | null = null
 let vibeCalls = 0
 /** n번째(0부터) 바이브 인코딩에 던질 오류 */
 let vibe: ((n: number) => Error | null) | null = null
@@ -23,6 +25,7 @@ vi.mock('../src/nai/client', async () => {
   const run = (via: 'zip' | 'stream') => async (_t: string, request: Request) => {
     const n = calls.length
     calls.push({ via, seed: request.seed })
+    if (n === 0 && holdFirst) await holdFirst
     const err = gen ? gen(n, request) : null
     if (err) throw err
     return {
@@ -119,6 +122,7 @@ beforeEach(async () => {
   calls.length = 0
   waits.length = 0
   gen = null
+  holdFirst = null
   vibe = null
   vibeCalls = 0
   await setStorageForTests(await createSqlJsDriver(), memoryFileStore())
@@ -307,6 +311,36 @@ describe('a long lock (429) does not burn the whole batch as failed', () => {
     gen = (n) => (n < 4 ? new NaiHttpError('busy', 429, 2000) : null)
     await press(1)
     expect(waits).toEqual([2000, 2000, 2000, 2000])
+  })
+
+  it('counts across small batches queued one after another (1 image each with +)', async () => {
+    let release!: () => void
+    holdFirst = new Promise<void>((r) => (release = r))
+    gen = () => new NaiHttpError('생성 실패 (429) Concurrent generation is locked', 429)
+    usePrompt.setState({ count: 1 })
+    const run = useGeneration.getState().start()
+    await until(() => calls.length === 1)
+    for (let k = 0; k < 4; k++) await useGeneration.getState().start()
+    expect(useGeneration.getState().queue).toHaveLength(4)
+    release()
+    await run
+    await idle()
+    // 고치기 전: 배치마다 0부터 세어 5장 모두 7번씩(약 8분씩) 보내고 "0장 생성 완료 (배치 5개) · 실패 5장"으로 끝났다
+    expect(calls).toHaveLength(3 * ATTEMPTS)
+    expect(useGeneration.getState().error).toMatch(/^3장 연달아 실패해 멈췄습니다 — /)
+    // 돌지 못한 배치 2개는 "못 만든 5장 다시 생성"에
+    expect(useRetry.getState().summary).toEqual({ failed: 3, unsent: 2, interrupted: 0, sameSeed: false })
+    expect(stopSummary()).toBe('오류로 중단 — 0장 완료 · 실패 3장')
+  })
+
+  it('a new run starts counting again', async () => {
+    gen = () => new StreamInterruptedError('끊겼습니다')
+    await press(2)
+    expect(stopSummary()).toBe('0장 생성 완료 · 실패 2장')
+    // 지난 실행의 2장을 이어 세면 새 실행의 첫 장에서 멈춘다
+    await press(2)
+    expect(calls).toHaveLength(4)
+    expect(stopSummary()).toBe('0장 생성 완료 · 실패 2장')
   })
 
   it('a success in between resets the count', async () => {
