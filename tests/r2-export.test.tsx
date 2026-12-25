@@ -151,7 +151,7 @@ describe('resuming a stopped upload after the list changed', () => {
     const old = planForProject(p, presets, 'cast/').entries
     expect(old.map((e) => e.key)).toEqual(['cast/GM/01.webp', 'cast/GM/02.webp', 'cast/재혁/01.webp'])
     // 도윤 01(평상시)을 빼고 번호를 다시 매기면 02였던 미소가 01이 된다
-    const after = renumberPickCodes(patchPick(p, 1, { mark: 'rejected' }))
+    const after = renumberPickCodes(patchPick(p, 1, { mark: 'dropped' }))
     useProjects.setState({ projects: [after], presets })
     const planned = plannedEntries(p.id, profile)
     expect(old.map((e) => staleReason(e, planned))).toEqual(['그사이 이 주소에 갈 그림이 바뀌어 건너뜀', '그사이 올릴 목록에서 빠져 건너뜀', null])
