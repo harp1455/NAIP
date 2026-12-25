@@ -8,7 +8,7 @@ import { cx } from '../lib/util'
 import { useGeneration } from '../stores/generation'
 import { useHistory } from '../stores/history'
 import { useMarkSeenWhile, useUnseenCount } from '../stores/resultSeen'
-import { PreviewPane } from './Panes'
+import { PreviewPane, usePickHeld } from './Panes'
 
 /** 이만큼 넘게 끌고 놓으면 열고(끌어내림) 닫는다(밀어 올림). 그보다 적으면 제자리로 */
 export const RESULT_PULL_PX = 120
@@ -56,7 +56,9 @@ export function ResultPull(props: { enabled: boolean; children: ReactNode }): Re
   const pointer = useRef<{ id: number; y: number; moved: boolean } | null>(null)
   const [gate] = useState(tapGate)
   const shown = props.enabled && open
-  useMarkSeenWhile(shown)
+  // 고른 지난 그림을 보고 있는 동안 나온 새 그림은 본 것으로 치지 않는다 (줄의 "새 결과 N장"이 그대로)
+  const held = usePickHeld()
+  useMarkSeenWhile(shown && !held)
 
   if (!props.enabled) return <>{props.children}</>
   const text = pullStripText(g, unseen)

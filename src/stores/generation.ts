@@ -1552,7 +1552,8 @@ export const useGeneration = create<GenerationState>()((set, get) => {
   /** 첫 배치를 돌리고, 대기열에 쌓인 배치를 차례로 이어서 돌린다 */
   const runQueue = async (first: Batch, token: string): Promise<void> => {
     const settings = useSettings.getState()
-    set({ running: true })
+    // 결과 탭에서 지난 그림을 골라 둔 것은 그 실행까지 — 새로 누른 생성은 새 그림을 따라간다 (씬 탭이 넘겨 주는 결과 탭·끌어내린 결과)
+    set(get().pinned ? { running: true, latestId: null, pinned: false, newSincePin: 0 } : { running: true })
     if (settings.keepAwake) setKeepAwake(true)
     if (settings.background) job.start(`${first.label} · 준비 중`)
     let totalDone = 0

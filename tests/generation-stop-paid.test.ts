@@ -517,21 +517,47 @@ describe('sequential fragments continue across batches', () => {
 })
 
 describe('the result tab keeps an older image the user picked', () => {
-  it('follows new images until an older one is picked, then counts them', async () => {
+  it('follows new images until an older one is picked during the run, then counts them', async () => {
     await press(2)
     const [newest, older] = useHistory.getState().recent
     expect(useGeneration.getState().latestId).toBe(newest.id)
+    // 생성 중에(새 실행의 첫 장을 기다리는 사이) 지난 그림을 고른다
+    let release!: () => void
+    hold = (n) => (n === 2 ? new Promise<void>((r) => (release = r)) : Promise.resolve())
+    usePrompt.setState({ count: 3 })
+    const run = useGeneration.getState().start()
+    await until(() => calls.length === 3)
     useGeneration.getState().setLatest(older.id, true)
-    await press(2)
+    release()
+    await run
+    await idle()
     const g = useGeneration.getState()
     // 고치기 전: 새 그림이 나올 때마다 최신으로 넘어갔다
     expect(g.latestId).toBe(older.id)
-    expect(g.newSincePin).toBe(2)
+    expect(g.newSincePin).toBe(3)
     // 가장 새 그림을 고르면 다시 따라간다
     useGeneration.getState().setLatest(useHistory.getState().recent[0].id)
     await press(1)
     expect(useGeneration.getState().latestId).toBe(useHistory.getState().recent[0].id)
     expect(useGeneration.getState().newSincePin).toBe(0)
+  })
+
+  it('a pick does not carry over to the next press', async () => {
+    await press(2)
+    const older = useHistory.getState().recent[1]
+    useGeneration.getState().setLatest(older.id, true)
+    let release!: () => void
+    hold = (n) => (n === 2 ? new Promise<void>((r) => (release = r)) : Promise.resolve())
+    usePrompt.setState({ count: 1 })
+    const run = useGeneration.getState().start()
+    await until(() => calls.length === 3)
+    // 새로 누른 생성은 새 그림을 따라간다 — 씬 탭이 넘겨 준 결과 탭·끌어내린 결과가 지난 그림을 붙잡고 있지 않게
+    expect(useGeneration.getState()).toMatchObject({ pinned: false, newSincePin: 0, latestId: null })
+    release()
+    await run
+    await idle()
+    // 고치기 전: 지난 그림에 머물고 "새 그림 1장"을 셌다
+    expect(useGeneration.getState()).toMatchObject({ latestId: useHistory.getState().recent[0].id, pinned: false, newSincePin: 0 })
   })
 })
 

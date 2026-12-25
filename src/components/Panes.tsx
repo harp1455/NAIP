@@ -28,6 +28,13 @@ const SHARE_MAX = 100
 const OVERLAY_BUTTON =
   'no-callout flex h-10 w-10 items-center justify-center rounded-full bg-black/60 text-white active:bg-black/80 disabled:opacity-50'
 
+/** 결과 화면이 고른 지난 그림을 붙잡고 있다 (PreviewPane) — 그동안 나온 새 그림은 보지 않았다 (useMarkSeenWhile에 넘긴다) */
+export function usePickHeld(): boolean {
+  const pinned = useGeneration((g) => g.pinned)
+  const latestId = useGeneration((g) => g.latestId)
+  return useHistory((h) => pinned && h.recent.some((m) => m.id === latestId))
+}
+
 /**
  * 결과 탭: 가장 최근 결과를 크게 + 최근 결과 스트립.
  * 히스토리 탭의 필터(씬·즐겨찾기·검색·미저장)와 상관없이 최근 목록을 쓴다 — 방금 만든 그림이 늘 보이게

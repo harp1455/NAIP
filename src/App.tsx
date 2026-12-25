@@ -28,7 +28,7 @@ import { FragmentSheet } from './components/FragmentSheet'
 import { ScenePane } from './components/ScenePane'
 import { GenerateBar } from './components/GenerateBar'
 import { ImageViewer } from './components/ImageViewer'
-import { HistoryPane, PreviewPane } from './components/Panes'
+import { HistoryPane, PreviewPane, usePickHeld } from './components/Panes'
 import { ParamsSheet } from './components/ParamsSheet'
 import { PresetSheet } from './components/PresetSheet'
 import { PromptPanel, type SheetName } from './components/PromptPanel'
@@ -163,8 +163,10 @@ export default function App(): ReactNode {
   const importing = useImporter((s) => s.data !== null)
   const saving = useSaver((s) => s.items !== null)
   const shown: Tab = wide && tab === 'prompt' ? 'result' : tab
-  // 결과가 보이는 동안(결과 탭, 넓은 화면의 옆 결과) 나온 그림은 본 것으로 — 아래 결과 탭의 숫자는 그 뒤의 것만 센다
-  useMarkSeenWhile(shown === 'result')
+  // 결과가 보이는 동안(결과 탭, 넓은 화면의 옆 결과) 나온 그림은 본 것으로 — 아래 결과 탭의 숫자는 그 뒤의 것만 센다.
+  // 고른 지난 그림을 보고 있는 동안은 아니다 (새 그림은 화면에 없다)
+  const held = usePickHeld()
+  useMarkSeenWhile(shown === 'result' && !held)
   const unseen = useUnseenCount()
 
   useEffect(() => {

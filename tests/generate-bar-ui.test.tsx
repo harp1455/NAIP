@@ -37,7 +37,7 @@ vi.mock('zustand', async () => {
 import { renderToString } from 'react-dom/server'
 import { GenerateBar, SWAP_GUARD_MS, tapTooSoon } from '../src/components/GenerateBar'
 import { PaidAskDialog } from '../src/components/PaidAskDialog'
-import { PreviewPane } from '../src/components/Panes'
+import { PreviewPane, usePickHeld } from '../src/components/Panes'
 import { ResolutionSelect } from '../src/components/ResolutionSelect'
 import { SendPreviewSheet } from '../src/components/SendPreviewSheet'
 import { stepperCommit, stepperTyped } from '../src/components/ui'
@@ -200,6 +200,18 @@ describe('the result tab while generating', () => {
     expect(html).toContain('미리보기 · 5/23단계')
     // 단추들도 그대로 보인다
     expect(html).toContain('즐겨찾기')
+  })
+
+  it('new images are not counted as seen while a picked older image is shown', () => {
+    // 결과 탭·끌어내린 결과가 본 것으로 치는 것을 멈춘다 (useMarkSeenWhile(보임 && !usePickHeld()))
+    useGeneration.setState({ latestId: 1, pinned: true, newSincePin: 2 })
+    expect(usePickHeld()).toBe(true)
+    // 가장 새 그림을 따라가는 중이면 보인 것으로 친다
+    useGeneration.setState({ latestId: 3, pinned: false, newSincePin: 0 })
+    expect(usePickHeld()).toBe(false)
+    // 고른 그림이 지워졌으면 가장 새 그림이 보인다
+    useGeneration.setState({ latestId: 99, pinned: true })
+    expect(usePickHeld()).toBe(false)
   })
 
   it('following the newest image, the stream preview can be closed to see the finished image', () => {
