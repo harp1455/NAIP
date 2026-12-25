@@ -3,6 +3,7 @@ import type { CastSent, CastSnapshot } from '../nai/cast'
 import { getStorage } from '../storage'
 import { matchesSearch, searchTerms, searchText, type HistoryRepo } from '../storage/history-repo'
 import type { ProjectImageTag } from '../project/types' // ── Phase 5
+import { toast } from '../stores/toast'
 
 /** 생성 당시의 설정 원본(조각 치환 전) — "설정 적용"으로 그대로 되돌리기 위해 보관 */
 export interface SettingsSnapshot {
@@ -227,6 +228,35 @@ export const idbStorage = {
   }
 }
 
+/** debouncedIdbStorage가 값을 실제로 읽고 쓰는 방법 — 기본은 kv 한 칸에 JSON 한 덩어리 */
+export interface KvCodec<S> {
+  read: (name: string) => Promise<{ state: S; version?: number } | null>
+  write: (name: string, value: { state: S; version?: number }) => Promise<void>
+  remove: (name: string) => Promise<void>
+}
+
+function jsonCodec<S>(): KvCodec<S> {
+  return {
+    read: async (name) => {
+      const raw = await idbStorage.getItem(name)
+      return raw ? (JSON.parse(raw) as { state: S; version?: number }) : null
+    },
+    write: (name, value) => idbStorage.setItem(name, JSON.stringify(value)),
+    remove: (name) => idbStorage.removeItem(name)
+  }
+}
+
+const lastSaveWarning = new Map<string, number>()
+
+/** 저장(IndexedDB 쓰기)이 실패했다고 알린다 — 같은 것은 1분에 한 번만 */
+function warnSaveFailed(label: string, e: unknown): void {
+  console.warn(`${label} 저장 실패`, e)
+  const now = Date.now()
+  if (now - (lastSaveWarning.get(label) ?? 0) < 60_000) return
+  lastSaveWarning.set(label, now)
+  toast(`${label}을(를) 저장하지 못했습니다 (저장 공간 부족 등) — 앱을 닫으면 최근 변경이 사라질 수 있습니다. 다음에 바꿀 때 다시 저장합니다`, true)
+}
+
 /**
  * zustand persist용 저장소 — 레퍼런스처럼 큰 그림(base64)을 품은 상태를 위해 쓰기를 모아서 한다.
  * 슬라이더를 끄는 동안 바뀔 때마다 수 MB를 직렬화·저장하면 화면이 끊기므로, 마지막 변경 후
@@ -234,17 +264,36 @@ export const idbStorage = {
  *
  * canWrite 가 false 인 동안의 쓰기는 버린다 — 저장된 것을 아직(또는 끝내) 불러오지 못한 스토어가
  * 빈 목록을 저장해 사용자 데이터를 덮어쓰지 않게 한다 (zustand persist 는 setState 마다 저장한다).
+ *
+ * 쓰기는 하나씩 차례로 한다. 쓰기가 실패하면(저장 공간 부족 등) 알리고(label), 그 뒤에 바뀐 것이 없으면 그 값을
+ * 다시 쓸 값으로 남겨 다음 변경이나 앱이 뒤로 갈 때 다시 쓴다 — 예전에는 실패를 버려, 화면에는 보이는데 다시 켜면 사라졌다
  */
-export function debouncedIdbStorage<S>(delayMs = 400, opts: { canWrite?: () => boolean } = {}): {
+export function debouncedIdbStorage<S>(
+  delayMs = 400,
+  opts: { canWrite?: () => boolean; label?: string; codec?: KvCodec<S> } = {}
+): {
   getItem: (name: string) => Promise<{ state: S; version?: number } | null>
   setItem: (name: string, value: { state: S; version?: number }) => void
   removeItem: (name: string) => Promise<void>
 } {
-  const pending = new Map<string, { state: S; version?: number }>()
+  const codec = opts.codec ?? jsonCodec<S>()
+  const label = opts.label ?? '앱 상태'
+  /** 아직 쓰지 않은 값과 그 차례 (같은 이름에서 몇 번째 값인지) */
+  const pending = new Map<string, { value: { state: S; version?: number }; n: number }>()
+  const latest = new Map<string, number>()
+  let chain: Promise<unknown> = Promise.resolve()
   let timer: ReturnType<typeof setTimeout> | undefined
   const flush = (): void => {
     clearTimeout(timer)
-    for (const [name, value] of pending) void idbStorage.setItem(name, JSON.stringify(value))
+    for (const [name, { value, n }] of pending) {
+      const job = chain.then(() => codec.write(name, value))
+      chain = job.catch(() => {})
+      job.catch((e: unknown) => {
+        // 그 뒤에 새 값이 없으면 다시 쓸 값으로 남긴다 (새 값이 있으면 그것이 대신 쓰인다)
+        if (latest.get(name) === n && !pending.has(name)) pending.set(name, { value, n })
+        warnSaveFailed(label, e)
+      })
+    }
     pending.clear()
   }
   if (typeof document !== 'undefined') {
@@ -255,19 +304,23 @@ export function debouncedIdbStorage<S>(delayMs = 400, opts: { canWrite?: () => b
   return {
     getItem: async (name) => {
       const pendingValue = pending.get(name)
-      if (pendingValue) return pendingValue
-      const raw = await idbStorage.getItem(name)
-      return raw ? (JSON.parse(raw) as { state: S; version?: number }) : null
+      if (pendingValue) return pendingValue.value
+      return codec.read(name)
     },
     setItem: (name, value) => {
       if (opts.canWrite && !opts.canWrite()) return
-      pending.set(name, value)
+      const n = (latest.get(name) ?? 0) + 1
+      latest.set(name, n)
+      pending.set(name, { value, n })
       clearTimeout(timer)
       timer = setTimeout(flush, delayMs)
     },
     removeItem: async (name) => {
       pending.delete(name)
-      await idbStorage.removeItem(name)
+      latest.set(name, (latest.get(name) ?? 0) + 1)
+      const job = chain.then(() => codec.remove(name))
+      chain = job.catch(() => {})
+      await job
     }
   }
 }
