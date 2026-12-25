@@ -668,8 +668,9 @@ public class NaipNativePlugin extends Plugin {
         JSObject headers = call.getObject("headers", new JSObject());
         String bodyBase64 = call.getString("bodyBase64");
         int timeout = call.getInt("timeoutMs", 60000);
-        if (!url.startsWith("https://") && !url.startsWith("http://")) {
-            call.reject("invalid url", "InvalidUrl");
+        // 휴대폰은 http(평문) 연결을 막는다 (targetSdk 28+) — 원인과 다른 "네트워크 끊김"이 되지 않게 먼저 거절한다
+        if (!url.startsWith("https://")) {
+            call.reject("https only", "InvalidUrl");
             return;
         }
         new Thread(() -> {

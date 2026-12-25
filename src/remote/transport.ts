@@ -27,7 +27,7 @@ export class NetworkError extends Error {
   /** 원인 종류 (UnknownHostException 등 — 주소를 못 찾았는지 가리는 데 쓴다) */
   readonly cause_: string
   constructor(cause: string) {
-    super(cause === 'UnknownHostException' ? '주소를 찾을 수 없습니다 (도메인 확인)' : cause === 'Timeout' ? '응답이 없어 시간이 다 됐습니다' : '네트워크 연결이 끊겼습니다')
+    super(cause === 'UnknownHostException' ? '주소를 찾을 수 없습니다 (도메인 확인)' : cause === 'Timeout' ? '응답이 없어 시간이 다 됐습니다' : cause === 'InvalidUrl' ? 'https:// 주소만 쓸 수 있습니다' : '네트워크 연결이 끊겼습니다')
     this.name = 'NetworkError'
     this.cause_ = cause
   }
