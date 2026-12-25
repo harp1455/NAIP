@@ -88,6 +88,23 @@ export function createS3(cfg: S3Config, transport: Transport, now: () => Date = 
     return transport({ method, url, headers: signed, ...(body ? { body } : {}), timeoutMs: body && body.length > 4 << 20 ? 180000 : 60000 })
   }
 
+  /**
+   * HEAD 응답에는 본문이 없어 401·403의 까닭(시계·Secret·권한)을 모른다 — 같은 주소를 1바이트만 GET해 오류 본문의 Code를 받는다.
+   * 그래도 모르면 서버 Date와 기기 시계를 견주어 15분 넘게 다르면 시계 오류로 본다
+   */
+  async function headAuthError(key: string, res: HttpResponse): Promise<S3Error> {
+    try {
+      const probe = await send('GET', objectUrl(key), { range: 'bytes=0-0' })
+      const code = probe.status >= 400 ? xmlText(probe.body, 'Code') : null
+      if (code) return new S3Error(probe.status, code, xmlText(probe.body, 'Message') ?? undefined)
+    } catch {
+      // 알아보지 못하면 아래로
+    }
+    const server = Date.parse(res.headers.date ?? '')
+    if (Number.isFinite(server) && Math.abs(server - now().getTime()) > 15 * 60_000) return new S3Error(res.status, 'RequestTimeTooSkewed')
+    return errorOf(res, 'HeadFailed')
+  }
+
   function query(params: Record<string, string | number | undefined>): string {
     const parts = Object.entries(params)
       .filter(([, v]) => v !== undefined && v !== '')
@@ -149,6 +166,7 @@ export function createS3(cfg: S3Config, transport: Transport, now: () => Date = 
     async head(key: string): Promise<RemoteHead | null> {
       const res = await send('HEAD', objectUrl(key))
       if (res.status === 404) return null
+      if (res.status === 401 || res.status === 403) throw await headAuthError(key, res)
       if (res.status !== 200) throw errorOf(res, 'HeadFailed')
       const meta: Record<string, string> = {}
       for (const [k, v] of Object.entries(res.headers)) if (k.startsWith('x-amz-meta-')) meta[k.slice(11)] = v

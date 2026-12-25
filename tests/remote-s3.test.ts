@@ -82,6 +82,25 @@ describe('s3 client', () => {
     expect(await s3.head('a.webp')).toMatchObject({ size: 412, etag: 'x', contentType: 'image/webp', meta: { sha256: 'aa' } })
   })
 
+  it('asks again with a 1-byte GET when HEAD is refused, to tell clock, secret and permission apart', async () => {
+    const refused = (body: string, date?: string) =>
+      fake((req): HttpResponse => (req.method === 'HEAD' ? { status: 403, headers: date ? { date } : {}, body: '' } : { status: 403, headers: {}, body }))
+    const sig = refused('<Error><Code>SignatureDoesNotMatch</Code><Message>bad</Message></Error>')
+    const e = await sig.s3.head('cast/GM/01.webp').catch((x: unknown) => x)
+    expect((e as S3Error).code).toBe('SignatureDoesNotMatch')
+    expect(isAuthError(e)).toBe(true)
+    expect(sig.sent.map((r) => [r.method, r.headers.range])).toEqual([
+      ['HEAD', undefined],
+      ['GET', 'bytes=0-0']
+    ])
+    // 본문으로도 모르면 서버 시계와 견준다 (기기 시계가 20분 틀림)
+    const clock = refused('', new Date(fixedNow().getTime() + 20 * 60_000).toUTCString())
+    expect(describeS3Error(await clock.s3.head('a').catch((x: unknown) => x))).toMatch(/시계/)
+    // 그것도 아니면 권한
+    const plain = refused('', fixedNow().toUTCString())
+    expect(describeS3Error(await plain.s3.head('a').catch((x: unknown) => x))).toMatch(/^권한이 없습니다/)
+  })
+
   it('copies with an encoded source and treats an <Error> body as failure', async () => {
     let n = 0
     const { s3, sent } = fake(() =>
