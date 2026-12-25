@@ -19,9 +19,18 @@ vi.hoisted(() => {
 
 import { addImage, emptyItem, setMarks, setSlotCodes } from '../src/project/curation'
 import { expandMatrix } from '../src/project/matrix'
-import { createProject } from '../src/project/model'
-import { protocolItems, urlPattern } from '../src/project/protocol'
-import { classifyEntries, commonPrefix, generateRemoteEntries, sortRemoteEntries, sourceSig, type UploadEntry } from '../src/project/remote-plan'
+import { createProject, normalizeProject } from '../src/project/model'
+import { DEFAULT_PROTOCOL, protocolItems, urlPattern } from '../src/project/protocol'
+import {
+  classifyEntries,
+  commonPrefix,
+  generateRemoteEntries,
+  genPathsOf,
+  legacyGenPaths,
+  sortRemoteEntries,
+  sourceSig,
+  type UploadEntry
+} from '../src/project/remote-plan'
 import { addPicks, assignPickCodes, patchPick, setPickCode } from '../src/project/sort'
 import type { PlatformPreset, Project } from '../src/project/types'
 import type { RemoteRecord } from '../src/storage/remote-repo'
@@ -141,6 +150,44 @@ describe('generate mode remote plan', () => {
   it('the old rule (export naming) is still there', () => {
     const p = { ...generated(), remote: { profileId: null, policy: 'skip' as const, genPaths: 'export' as const } }
     expect(generateRemoteEntries(p, [], '').entries.map((e) => e.key)).toEqual(['봄/minji/minji_웃음_01.png', '봄/minji/minji_웃음_02.png'])
+  })
+
+  it('a project saved before the address rule keeps the addresses it uploaded with (no silent re-upload to new keys)', () => {
+    // 0.18.0까지 저장한 프로젝트 — remote가 없거나 genPaths 없이 있다
+    const { remote: _, ...saved } = JSON.parse(JSON.stringify(generated())) as Project
+    const old = normalizeProject(saved)
+    expect(old.remote).toBeUndefined()
+    expect(genPathsOf(old)).toBe('export')
+    expect(generateRemoteEntries(old, [], 'cast/').entries.map((e) => e.key)).toEqual(['cast/봄/minji/minji_웃음_01.png', 'cast/봄/minji/minji_웃음_02.png'])
+    const touched = normalizeProject({ ...saved, remote: { profileId: 'r1', policy: 'skip' } })
+    expect(touched.remote).toEqual({ profileId: 'r1', policy: 'skip' })
+    expect(genPathsOf(touched)).toBe('export')
+    // 새 프로젝트는 처음부터 캐릭터/코드
+    expect(genPathsOf(createProject('새 프로젝트'))).toBe('code')
+    expect(genPathsOf(normalizeProject(JSON.parse(JSON.stringify(createProject('새 프로젝트')))))).toBe('code')
+  })
+
+  it('an old project gets project/character/code only when nothing says it was uploaded', () => {
+    const { remote: _, ...bare } = generated()
+    expect(legacyGenPaths(bare, false)).toBe('code')
+    // 이 프로젝트의 R2 기록·올리기 작업이 있다
+    expect(legacyGenPaths(bare, true)).toBe('export')
+    // R2 설정이나 채팅용 글 설정을 바꾼 적이 있다 (0.18.0의 R2 화면에서)
+    expect(legacyGenPaths({ ...bare, remote: { profileId: null, policy: 'overwrite' } }, false)).toBe('export')
+    expect(legacyGenPaths({ ...bare, protocol: DEFAULT_PROTOCOL }, false)).toBe('export')
+  })
+
+  it('code keys use the naming separator for spaces, so the URL gets no %20', () => {
+    const p = generated()
+    p.name = '봇 이미지 1차'
+    p.characters = [{ ...p.characters[0], name: '김 도윤', slug: undefined }]
+    expect(generateRemoteEntries(p, [], 'cast/').entries.map((e) => e.key)).toEqual(['cast/봇_이미지_1차/김_도윤/A001.png', 'cast/봇_이미지_1차/김_도윤/A002.png'])
+    // 내보내기 이름 규칙의 폴더와 같은 모양 (구분자 -)
+    expect(generateRemoteEntries({ ...p, naming: { ...p.naming, separator: '-' } }, [], '').entries[0].key).toBe('봇-이미지-1차/김-도윤/A001.png')
+    // 공백 바꾸기를 꺼도 주소에는 공백을 넣지 않는다
+    expect(generateRemoteEntries({ ...p, naming: { ...p.naming, replaceSpaces: false } }, [], '').entries[0].key).toBe('봇_이미지_1차/김_도윤/A001.png')
+    // 경고는 한글만 (공백 없음)
+    expect(generateRemoteEntries(p, [], 'cast/').warnings[0]).toContain('한글 같은 글자가')
   })
 })
 

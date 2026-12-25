@@ -78,6 +78,8 @@ export function createProject(name: string, params: Partial<ProjectParams> = {},
     manifest: { ...DEFAULT_MANIFEST, columns: [...DEFAULT_MANIFEST.columns] },
     codes: { ...DEFAULT_CODES },
     convertPresetId: null,
+    // 새 프로젝트의 R2 주소는 캐릭터/코드 (정하지 않은 예전 프로젝트는 올린 주소가 바뀌지 않게 내보내기 이름 그대로 — remote-plan.genPathsOf)
+    remote: { profileId: null, policy: 'skip', genPaths: 'code' },
     exportCounters: {},
     items: {}
   }

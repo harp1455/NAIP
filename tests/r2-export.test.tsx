@@ -36,7 +36,16 @@ vi.mock('zustand', async () => {
 import { renderToString } from 'react-dom/server'
 import { exportTargets, useExportRun } from '../src/components/project/ExportView'
 import { busyWork, confirmStopWork } from '../src/components/remote/stopWork'
-import { firstUnsafeUpload, overwriteQuestion, planForProject, projectPrefix, projectProfile, R2ExportPane } from '../src/components/remote/R2Target'
+import {
+  firstUnsafeUpload,
+  GEN_PATHS_SWITCH,
+  overwriteQuestion,
+  planForProject,
+  projectPrefix,
+  projectProfile,
+  R2ExportPane,
+  settleGenPaths
+} from '../src/components/remote/R2Target'
 import { ProtocolSheet } from '../src/components/remote/ProtocolSheet'
 import { describeJob, UploadBar } from '../src/components/remote/UploadBar'
 import { addImage, emptyItem, setMarks } from '../src/project/curation'
@@ -126,6 +135,47 @@ describe('R2 export pane', () => {
     const legacy = renderToString(<R2ExportPane project={old} header={null} />)
     expect(legacy).toContain('cast/spring/minji/minji_웃음_01.png')
     expect(legacy).toContain('번호가 밀려')
+  })
+
+  it('a generate project saved before the address rule keeps its uploaded addresses, and gets character/code only if it never uploaded', () => {
+    useR2.setState({ profiles: [profile], defaultId: 'r1' })
+    let base = createProject('봄', {}, 1)
+    base = { ...base, slug: 'spring', characters: [{ id: 'A', libraryId: null, name: '민지', slug: 'minji', vibeIds: [], refIds: [] }] }
+    base.axes = [{ id: 'e', kind: 'expression', name: '표정', target: 'character', values: [{ id: 's', label: '웃음', prompt: 'smile' }] }]
+    base.defaults = { count: 1, target: 1 }
+    const key = expandMatrix(base).combos[0].key
+    base.items = { [key]: setMarks(addImage(emptyItem(key), { id: 7, ts: 7, mime: 'image/png' }, { fromQueue: false }), [7], 'adopted') }
+    // 0.18.0까지 저장한 프로젝트 (주소 규칙이 없다) — 화면이 정하기 전에는 그때 올린 주소 그대로이고 올리기를 막는다
+    const { remote: _, ...saved } = base
+    const old = { ...saved, id: 'old' } as Project
+    useProjects.setState({ projects: [old], presets: [] })
+    const html = renderToString(<R2ExportPane project={old} header={null} />)
+    expect(html).toContain('cast/spring/minji/minji_웃음_01.png')
+    expect(html).toMatch(/aria-checked="true"[^>]*>내보내기 이름 그대로/)
+    const button = html.slice(html.lastIndexOf('<button', html.indexOf('1장 R2에 올리기')), html.indexOf('1장 R2에 올리기'))
+    expect(button).toContain('disabled=""')
+    // 올린 기록이 있으면 그대로 (연결·충돌 처리를 정한 것도 지킨다)
+    const touched = { ...old, id: 'touched', remote: { profileId: 'r1', policy: 'overwrite' as const } }
+    const fresh = { ...old, id: 'fresh' }
+    useProjects.setState({ projects: [old, touched, fresh] })
+    settleGenPaths('old', true)
+    settleGenPaths('touched', false)
+    settleGenPaths('fresh', false)
+    const after = (id: string): Project => useProjects.getState().projects.find((x) => x.id === id)!
+    expect(after('old').remote).toEqual({ profileId: null, policy: 'skip', genPaths: 'export' })
+    expect(after('touched').remote).toEqual({ profileId: 'r1', policy: 'overwrite', genPaths: 'export' })
+    expect(planForProject(after('old'), [], 'cast/').entries.map((e) => e.key)).toEqual(['cast/spring/minji/minji_웃음_01.png'])
+    // 올린 적이 없으면 캐릭터/코드 (한 번 정하면 다시 바꾸지 않는다)
+    expect(after('fresh').remote).toEqual({ profileId: null, policy: 'skip', genPaths: 'code' })
+    expect(planForProject(after('fresh'), [], 'cast/').entries.map((e) => e.key)).toEqual(['cast/spring/minji/A001.png'])
+    settleGenPaths('fresh', true)
+    expect(after('fresh').remote?.genPaths).toBe('code')
+  })
+
+  it('switching the address rule after an upload asks first and says the old files stay', () => {
+    expect(GEN_PATHS_SWITCH).toContain('새 주소로 다시 올라갑니다')
+    expect(GEN_PATHS_SWITCH).toContain('프로젝트에서 빠진 옛 파일')
+    expect(GEN_PATHS_SWITCH).toContain('채팅용 글을 새로 만들어')
   })
 
   it('builds the chat protocol from the planned addresses, with a UTF-16 count', () => {

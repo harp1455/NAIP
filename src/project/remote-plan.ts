@@ -2,7 +2,7 @@
  * 프로젝트 → 외부 저장소(R2)에 올릴 목록(UploadEntry). 화면·통신과 무관한 순수 함수.
  *
  * - 뽑아 둔 그림 정리: 남김이고 이름·코드가 있는 그림을 경로 템플릿(기본 {character}/{code})으로.
- * - 생성해서 고르기: 지금 내보내기 이름 규칙(planExport)의 경로를 그대로 키로.
+ * - 생성해서 고르기: 주소 규칙(genPathsOf) — {프로젝트}/{캐릭터}/{이미지 코드}, 또는 지금 내보내기 이름 규칙(planExport)의 경로 그대로.
  * 키 = 올릴 폴더(접두어) + 경로 + 확장자. 확장자는 변환 프리셋 형식, 메타데이터 지우기면 png, 아니면 원본 형식.
  * 원격 목록·기록과 비교해 새로·같음·바뀜·원격에 다른 파일을 가른다 (classifyEntries).
  */
@@ -14,7 +14,7 @@ import { assetVars } from './export'
 import { buildExportPlan, exportPreset } from './save'
 import { codeEligible, projectPicks, sortCodeSettings } from './sort'
 import { renderTemplate, sanitizeName } from './template'
-import { DEFAULT_SORT_REMOTE, type PlatformPreset, type Project, type SortRemoteSettings } from './types'
+import { DEFAULT_SORT_REMOTE, type NamingSettings, type PlatformPreset, type Project, type SortRemoteSettings } from './types'
 
 export interface UploadEntry {
   key: string
@@ -93,6 +93,31 @@ const UNSAFE_URL_ALL = /[^A-Za-z0-9\-._~/]/gu
  */
 export function keySegment(v: string): string {
   return sanitizeName(v).replace(/[?#%&]/g, '_')
+}
+
+/**
+ * 코드 주소의 한 단계 (프로젝트·캐릭터 파일 이름) — 공백은 내보내기 이름 규칙처럼 구분자로. 주소에 %20이 생기지 않게
+ * 공백 바꾸기를 끈 프로젝트도 바꾸고, 구분자가 주소에 그대로 못 들어가는 글자(공백 등)면 _로
+ */
+function codeSegment(v: string, naming: Pick<NamingSettings, 'separator' | 'replaceSpaces'>): string {
+  const sep = naming.replaceSpaces && /^[A-Za-z0-9\-._~]+$/.test(naming.separator) ? naming.separator : '_'
+  return keySegment(v.trim().replace(/\s+/g, sep))
+}
+
+/**
+ * 생성해서 고르기의 주소 규칙 — 정한 것(remote.genPaths), 정하지 않았으면 export. 정하지 않은 것은 0.18.0까지 만든 프로젝트라
+ * 그때 올린 주소가 export 규칙이다 (새 프로젝트는 createProject가 code로 정하고, 예전 프로젝트는 R2 화면이 legacyGenPaths로 정한다)
+ */
+export function genPathsOf(p: Pick<Project, 'remote'>): 'code' | 'export' {
+  return p.remote?.genPaths ?? 'export'
+}
+
+/**
+ * 주소 규칙을 정하지 않은 예전 생성 프로젝트에 붙일 규칙 — 올린 흔적(이 프로젝트의 R2 기록·올리기 작업, 바꾼 R2 설정·채팅용 글 설정)이
+ * 있으면 export(올린 주소가 바뀌지 않게), 없을 때만 code
+ */
+export function legacyGenPaths(p: Pick<Project, 'remote' | 'protocol'>, uploaded: boolean): 'code' | 'export' {
+  return uploaded || p.remote !== undefined || p.protocol !== undefined ? 'export' : 'code'
 }
 
 /** %로 바뀌는 글자 종류 — "한글·공백·'(' 같은 글자" */
@@ -186,13 +211,13 @@ export function sortRemoteEntries(p: Project, presets: readonly PlatformPreset[]
  * 생성해서 고르기 → 올릴 목록 (채택 전부). 주소는 기본이 {프로젝트 파일 이름}/{캐릭터 파일 이름}/{이미지 코드} — 코드는 채택 칸마다
  * 한 번 매기면 바뀌지 않아, 한 장을 탈락시키거나 바꿔도 다른 그림의 주소가 밀리지 않고(이름 규칙의 {index}는 지금 채택 순서로 다시
  * 매겨진다) 채팅용 글이 형식 줄 하나로 묶인다. 코드는 프로젝트마다 A001부터라 프로젝트 폴더로 나눈다 (같은 캐릭터를 쓴 다른 프로젝트의
- * 파일을 덮지 않게). remote.genPaths가 export면 예전처럼 내보내기 이름 규칙의 경로 그대로
+ * 파일을 덮지 않게). 주소 규칙(genPathsOf)이 export면 예전처럼 내보내기 이름 규칙의 경로 그대로
  */
 export function generateRemoteEntries(p: Project, presets: readonly PlatformPreset[], prefix: string): RemotePlan & { newCodes: { key: string; slot: number; code: string }[] } {
   const preset = exportPreset(p, presets)
   const strip = !preset && !!p.exportStripMeta
-  const byCode = p.remote?.genPaths !== 'export'
-  const root = keySegment(p.slug?.trim() || p.name)
+  const byCode = genPathsOf(p) === 'code'
+  const root = codeSegment(p.slug?.trim() || p.name, p.naming)
   const plan = buildExportPlan(p, presets, { target: 'r2', onlyNotExported: false, renameExported: false }, [])
   const errors: string[] = []
   const entries: UploadEntry[] = []
@@ -211,7 +236,7 @@ export function generateRemoteEntries(p: Project, presets: readonly PlatformPres
     const situation =
       e.candidate.image.description?.trim() || renderTemplate(p.manifest.descriptionTemplate, labels, { collapse: true, separators: ' ' }).text
     const character = e.candidate.character?.name?.trim() ?? ''
-    const folder = coded ? keySegment(String(e.vars.character ?? '')) : String(e.vars.character ?? character)
+    const folder = coded ? codeSegment(String(e.vars.character ?? ''), p.naming) : String(e.vars.character ?? character)
     const path = coded ? [root, folder, `${e.code}.${out.ext}`].filter(Boolean).join('/') : e.path.path
     entries.push({
       key: normalizeKey(joinKey(prefix, path)),

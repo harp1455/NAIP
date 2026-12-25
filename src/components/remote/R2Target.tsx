@@ -11,6 +11,8 @@ import { describePreset } from '../../project/presets'
 import {
   characterKeyFolder,
   generateRemoteEntries,
+  genPathsOf,
+  legacyGenPaths,
   REMOTE_STATUS_HINT,
   REMOTE_STATUS_LABEL,
   REMOTE_STATUSES,
@@ -97,6 +99,20 @@ export function overwriteQuestion(counts: Readonly<Record<RemoteStatus, number>>
     return `${why} 덮어쓸 파일 수를 모릅니다${known ? ` — 지금 아는 것만${known}` : ''}. 같은 주소에 있는 파일은 누가 올렸든 바뀌고 되돌릴 수 없습니다. 계속할까요?`
   }
   return total ? `원격에 있는 다른 파일 ${total}개를 덮어씁니다${known}. 되돌릴 수 없습니다. 계속할까요?` : null
+}
+
+/** 생성 방식의 주소 규칙을 바꾸기 전에 물을 말 (이미 올린 그림이 있을 때) */
+export const GEN_PATHS_SWITCH =
+  '주소 규칙을 바꾸면 올린 그림도 새 주소로 다시 올라갑니다. 지금 주소의 파일은 지우지 않고 "프로젝트에서 빠진 옛 파일"에 남으니, 채팅용 글을 새로 만들어 봇에 넣은 뒤에 지우세요. 바꿀까요?'
+
+/**
+ * 주소 규칙을 정하지 않은 예전 생성 프로젝트의 규칙을 정한다 — used: 이 프로젝트가 올린 적이 있다 (R2 기록·올리기 작업).
+ * 올린 흔적이 있으면 그때의 주소 그대로(내보내기 이름), 없으면 캐릭터/코드. 이미 정했으면 그대로 (연결·폴더·충돌 처리도 그대로)
+ */
+export function settleGenPaths(projectId: string, used: boolean): void {
+  const cur = useProjects.getState().projects.find((x) => x.id === projectId)
+  if (!cur || cur.mode === 'sort' || cur.remote?.genPaths !== undefined) return
+  useProjects.getState().patch(projectId, { remote: { ...(cur.remote ?? { profileId: null, policy: 'skip' }), genPaths: legacyGenPaths(cur, used) } })
 }
 
 function setRemote(p: Project, profile: R2Profile | null, patch: Partial<ProjectRemoteSettings>): void {
@@ -305,6 +321,30 @@ export function R2ExportPane(props: { project: Project; header: ReactNode; onPre
     if (sortMode && assignPickCodes(p) !== p) useProjects.getState().assignPickCodes(p.id)
   }, [p, sortMode])
 
+  // 생성 방식: 이 프로젝트가 올린 적이 있는가 (주소 규칙을 바꾸기 전에 묻는다). 주소 규칙을 정하지 않은 예전 프로젝트는
+  // 올린 적이 없을 때만 캐릭터/코드로, 있으면 그때 올린 주소 그대로(내보내기 이름)로 정한다 — 정할 때까지 올리기는 막는다
+  const [uploadedBefore, setUploadedBefore] = useState(false)
+  useEffect(() => {
+    if (sortMode) return
+    let live = true
+    void (async () => {
+      try {
+        const used = await (await getStorage()).remote.projectUploaded(p.id)
+        if (!live) return
+        setUploadedBefore(used)
+        settleGenPaths(p.id, used)
+      } catch {
+        // 모르면 올린 적이 있는 것으로 (주소를 바꾸지 않는다)
+        if (live) settleGenPaths(p.id, true)
+      }
+    })()
+    return () => {
+      live = false
+    }
+  }, [p.id, sortMode])
+  const genPaths = genPathsOf(p)
+  const settling = !sortMode && p.remote?.genPaths === undefined
+
   const plan = useMemo(() => planForProject(p, presets, prefix), [p, presets, prefix])
   // 올리기가 멈추거나 끝나면 다시 비교한다
   const jobRunning = job?.running ?? false
@@ -329,7 +369,7 @@ export function R2ExportPane(props: { project: Project; header: ReactNode; onPre
   const month = profile ? usageThisMonth(usage, profile.id) : null
   const clashes = sortMode ? pickCodeClashes(p) : []
   const picks = useMemo(() => new Map(projectPicks(p).map((x) => [x.id, x])), [p])
-  const blocked = !profile || plan.errors.length > 0 || clashes.length > 0
+  const blocked = !profile || plan.errors.length > 0 || clashes.length > 0 || settling
 
   const upload = (): void => {
     if (!profile || blocked || useUploads.getState().starting) return
@@ -467,17 +507,23 @@ export function R2ExportPane(props: { project: Project; header: ReactNode; onPre
                     <>
                       <Segmented<'code' | 'export'>
                         label="주소 규칙"
-                        value={p.remote?.genPaths ?? 'code'}
-                        onChange={(genPaths) => setRemote(p, profile, { genPaths })}
+                        value={genPaths}
+                        onChange={(v) => {
+                          if (v === genPaths) return
+                          if ((uploadedBefore || (uploaded?.size ?? 0) > 0) && !window.confirm(GEN_PATHS_SWITCH)) return
+                          setRemote(p, profile, { genPaths: v })
+                        }}
                         options={[
                           { value: 'code', label: '캐릭터/코드' },
                           { value: 'export', label: '내보내기 이름 그대로' }
                         ]}
                       />
                       <p className="text-[11px] text-dim">
-                        {(p.remote?.genPaths ?? 'code') === 'code'
+                        {genPaths === 'code'
                           ? '프로젝트/캐릭터 파일 이름/이미지 코드 (예: spring/minji/A001.webp) — 채택을 바꿔도 다른 그림의 주소는 그대로이고, 채팅용 글이 형식 줄 하나로 짧아집니다.'
-                          : '내보내기의 폴더·파일 이름 그대로 — 이름 규칙에 {index}가 있으면 채택을 바꿀 때 번호가 밀려 올린 주소가 다른 그림을 가리킬 수 있습니다.'}
+                          : `내보내기의 폴더·파일 이름 그대로 — 이름 규칙에 {index}가 있으면 채택을 바꿀 때 번호가 밀려 올린 주소가 다른 그림을 가리킬 수 있습니다.${
+                              uploadedBefore ? ' 이 프로젝트는 올린 적이 있어, 바꾸면 새 주소로 다시 올립니다.' : ''
+                            }`}
                       </p>
                     </>
                   )}

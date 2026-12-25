@@ -434,8 +434,9 @@ export interface ProjectRemoteSettings {
   /** 원격에 내 기록과 다른 파일이 있을 때 */
   policy: 'overwrite' | 'skip'
   /**
-   * 생성해서 고르기의 주소 — code(기본): {프로젝트}/{캐릭터 파일 이름}/{이미지 코드} (채택을 바꿔도 그대로, 채팅용 글이 짧다),
-   * export: 내보내기 이름 규칙의 경로 그대로 (예전 방식)
+   * 생성해서 고르기의 주소 — code(새 프로젝트): {프로젝트}/{캐릭터 파일 이름}/{이미지 코드} (채택을 바꿔도 그대로, 채팅용 글이 짧다),
+   * export: 내보내기 이름 규칙의 경로 그대로 (예전 방식). 없으면 export — 0.18.0까지 만든 프로젝트라 R2 화면이 정한다
+   * (remote-plan.genPathsOf·legacyGenPaths)
    */
   genPaths?: 'code' | 'export'
 }
