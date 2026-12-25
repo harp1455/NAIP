@@ -34,7 +34,9 @@ import {
 } from '../../project'
 import { existingPaths, exportPreset, projectExportTarget, type ExportTarget } from '../../project/save'
 import { R2ExportPane } from '../remote/R2Target'
-import { describeAdded, importPickFiles, PICK_FILE_ACCEPT, pickFromMeta } from '../../project/sort-import'
+import { describeAdded, importPickFiles, NO_PICK_FILTER, PICK_FILE_ACCEPT, pickFromMeta, pickHistoryQuery, type PickFilter } from '../../project/sort-import'
+import { getStorage } from '../../storage'
+import { useScenes } from '../../stores/scenes'
 import { runSortExport, sortExportExt } from '../../project/sort-save'
 import { imageUrl, toggleFavNoted, useHistory } from '../../stores/history'
 import { useCharacters } from '../../stores/characters'
@@ -687,58 +689,54 @@ function NameField(props: {
 
 const PAGE = 60
 
-function HistoryPickSheet(props: { project: Project; onClose: () => void }): ReactNode {
+export function HistoryPickSheet(props: { project: Project; onClose: () => void }): ReactNode {
   const p = props.project
   const inProject = useMemo(() => new Set(projectPicks(p).map((x) => x.id)), [p])
+  const scenes = useScenes((s) => s.scenes)
   const [items, setItems] = useState<db.HistoryMeta[]>([])
   const [more, setMore] = useState(false)
   const [loading, setLoading] = useState(false)
+  const [busy, setBusy] = useState(false)
   const [query, setQuery] = useState('')
-  const [searched, setSearched] = useState<string | null>(null)
+  /** 거르기 — 검색어(찾기를 누른 것)·즐겨찾기·오늘·씬 */
+  const [filter, setFilter] = useState<PickFilter>(NO_PICK_FILTER)
   const [picked, setPicked] = useState<Set<number>>(new Set())
-  const searchIds = useRef<number[]>([])
-  /** 히스토리 즐겨찾기만 보기 */
-  const [favOnly, setFavOnly] = useState(false)
-  /** 고른 그림의 meta — 거르기를 바꿔 목록에서 사라져도 넣을 수 있게 */
+  /** 마지막으로 누른 칸 — 꾹 누르면 여기서부터 그 칸까지 */
+  const anchor = useRef<number | null>(null)
+  /** 고른 그림의 meta — 거르기를 바꿔 목록에서 사라져도 넣을 수 있게 (모두 선택으로 고른 읽지 않은 그림은 넣을 때 읽는다) */
   const pickedMetas = useRef(new Map<number, db.HistoryMeta>())
+  /** 늦게 끝난 이전 조회는 버린다 */
+  const seq = useRef(0)
 
-  const load = async (reset: boolean, q = searched, fav = favOnly): Promise<void> => {
+  const load = async (reset: boolean, f = filter): Promise<void> => {
+    const my = ++seq.current
     setLoading(true)
     try {
-      let list: db.HistoryMeta[]
-      if (q || fav) {
-        if (reset) {
-          let ids = q ? await db.searchIds(q) : null
-          if (fav) {
-            const favs = await useHistory.getState().favoriteIds()
-            if (ids) {
-              const set = new Set(favs)
-              ids = ids.filter((id) => set.has(id))
-            } else ids = [...favs].sort((a, b) => b - a)
-          }
-          searchIds.current = ids ?? []
-        }
-        const from = reset ? 0 : items.length
-        list = await db.getMetas(searchIds.current.slice(from, from + PAGE))
-        setMore(from + PAGE < searchIds.current.length)
-      } else {
-        const last = reset ? undefined : items[items.length - 1]?.id
-        list = await db.listMeta(PAGE, last)
-        setMore(list.length === PAGE)
-      }
+      const { history } = await getStorage()
+      const last = reset ? undefined : items[items.length - 1]?.id
+      const list = await history.list(pickHistoryQuery(f), PAGE, last)
+      if (my !== seq.current) return
+      setMore(list.length === PAGE)
       setItems((old) => (reset ? list : [...old, ...list]))
+    } catch (e) {
+      toast(`히스토리를 읽지 못했습니다: ${(e as Error).message}`, true)
     } finally {
-      setLoading(false)
+      if (my === seq.current) setLoading(false)
     }
   }
   useEffect(() => {
-    void load(true, null)
+    void load(true)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
+  const refilter = (f: PickFilter): void => {
+    setFilter(f)
+    void load(true, f)
+  }
 
   const toggle = (id: number): void => {
     const m = items.find((x) => x.id === id)
     if (m) pickedMetas.current.set(id, m)
+    anchor.current = id
     setPicked((s) => {
       const n = new Set(s)
       if (n.has(id)) n.delete(id)
@@ -746,21 +744,70 @@ function HistoryPickSheet(props: { project: Project; onClose: () => void }): Rea
       return n
     })
   }
-
-  const add = (): void => {
-    const chosen = [...picked].sort((a, b) => b - a).flatMap((id) => {
-      const m = pickedMetas.current.get(id)
-      return m ? [m] : []
-    })
-    const r = useProjects.getState().addPicks(p.id, chosen.map((m) => pickFromMeta(m)))
-    toast(`히스토리: ${describeAdded(r)}`)
-    props.onClose()
+  /** 마지막으로 누른 칸부터 이 칸까지 (목록 순서대로, 이미 넣은 그림은 빼고) */
+  const selectRange = (id: number): void => {
+    const to = items.findIndex((m) => m.id === id)
+    const from = anchor.current === null ? -1 : items.findIndex((m) => m.id === anchor.current)
+    if (to < 0) return
+    if (from < 0) return toggle(id)
+    const n = new Set(picked)
+    for (let i = Math.min(from, to); i <= Math.max(from, to); i++) {
+      const m = items[i]
+      if (inProject.has(m.id)) continue
+      pickedMetas.current.set(m.id, m)
+      n.add(m.id)
+    }
+    anchor.current = id
+    haptic()
+    setPicked(n)
+  }
+  /** 지금 거르기에 맞는 것 전부 (읽어 둔 페이지 밖까지, 이미 넣은 그림은 빼고) */
+  const selectAll = async (): Promise<void> => {
+    setBusy(true)
+    try {
+      const { history } = await getStorage()
+      const ids = (await history.ids(pickHistoryQuery(filter))).filter((id) => !inProject.has(id))
+      for (const m of items) if (!inProject.has(m.id)) pickedMetas.current.set(m.id, m)
+      setPicked((s) => new Set([...s, ...ids]))
+    } catch (e) {
+      toast(`모두 고르지 못했습니다: ${(e as Error).message}`, true)
+    } finally {
+      setBusy(false)
+    }
   }
 
+  const add = async (): Promise<void> => {
+    setBusy(true)
+    try {
+      // 모두 선택으로 고른 읽지 않은 그림은 여기서 읽는다 (수천 장이어도 한꺼번에 읽지 않게)
+      const missing = [...picked].filter((id) => !pickedMetas.current.has(id))
+      for (let i = 0; i < missing.length; i += 200) {
+        for (const m of await db.getMetas(missing.slice(i, i + 200))) pickedMetas.current.set(m.id, m)
+      }
+      const chosen = [...picked].sort((a, b) => b - a).flatMap((id) => {
+        const m = pickedMetas.current.get(id)
+        return m ? [m] : []
+      })
+      const r = useProjects.getState().addPicks(p.id, chosen.map((m) => pickFromMeta(m)))
+      toast(`히스토리: ${describeAdded(r)}`)
+      props.onClose()
+    } catch (e) {
+      toast(`넣지 못했습니다: ${(e as Error).message}`, true)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const filtered = !!filter.search || filter.fav || filter.today || filter.sceneId !== null
   return (
     <Sheet
       title="히스토리에서 넣기"
       onClose={props.onClose}
+      actions={
+        <IconButton label="조건에 맞는 것 모두 선택" disabled={busy || loading || !items.length} onClick={() => void selectAll()}>
+          <CheckSquare size={18} />
+        </IconButton>
+      }
       footer={
         <>
           {picked.size > 0 && (
@@ -768,8 +815,8 @@ function HistoryPickSheet(props: { project: Project; onClose: () => void }): Rea
               선택 해제
             </Button>
           )}
-          <Button variant="primary" className="flex-1" disabled={!picked.size} onClick={add}>
-            {picked.size ? `${picked.size}장 넣기` : '그림을 고르세요'}
+          <Button variant="primary" className="flex-1" disabled={!picked.size || busy} onClick={() => void add()}>
+            {busy && picked.size ? '넣는 중…' : picked.size ? `${picked.size}장 넣기` : '그림을 고르세요'}
           </Button>
         </>
       }
@@ -779,9 +826,7 @@ function HistoryPickSheet(props: { project: Project; onClose: () => void }): Rea
           className="flex gap-2"
           onSubmit={(e) => {
             e.preventDefault()
-            const q = query.trim() || null
-            setSearched(q)
-            void load(true, q)
+            refilter({ ...filter, search: query.trim() || null })
           }}
         >
           <TextInput label="프롬프트로 찾기" value={query} onChange={setQuery} placeholder="프롬프트로 찾기 (쉼표로 여러 개)" />
@@ -789,48 +834,35 @@ function HistoryPickSheet(props: { project: Project; onClose: () => void }): Rea
             <Search size={18} />
           </button>
         </form>
-        <div className="flex">
-          <Chip
-            on={favOnly}
-            onClick={() => {
-              setFavOnly(!favOnly)
-              void load(true, searched, !favOnly)
-            }}
-            label="즐겨찾기만 보기"
-            className="h-10"
-          >
+        <div className="scroll-thin -mx-3 flex items-center gap-1.5 overflow-x-auto px-3" role="group" aria-label="거르기">
+          <Chip on={filter.fav} onClick={() => refilter({ ...filter, fav: !filter.fav })} label="즐겨찾기만 보기" className="h-10">
             ★ 즐겨찾기만
           </Chip>
+          <Chip on={filter.today} onClick={() => refilter({ ...filter, today: !filter.today })} label="오늘 만든 것만 보기" className="h-10">
+            오늘 만든 것
+          </Chip>
+          {scenes.length > 0 && (
+            <Select<string>
+              label="씬"
+              className="min-w-28 flex-1"
+              value={filter.sceneId === null ? '' : String(filter.sceneId)}
+              options={[{ value: '', label: '모든 씬' }, ...scenes.map((x) => ({ value: String(x.id), label: `씬: ${x.name}` }))]}
+              onChange={(v) => refilter({ ...filter, sceneId: v ? Number(v) : null })}
+            />
+          )}
         </div>
-        <p className="text-[11px] text-dim">눌러서 고르세요. 이미 넣은 그림은 표시되고 다시 넣지 않습니다. 원본은 복사하지 않고 가리키기만 합니다.</p>
+        <p className="text-[11px] text-dim">
+          눌러서 고르고, 꾹 누르면 마지막으로 누른 칸부터 거기까지 고릅니다. ☑는 조건에 맞는 것 전부. 이미 넣은 그림은 다시 넣지 않고, 원본은 가리키기만 합니다.
+        </p>
         {items.length === 0 && !loading ? (
-          <Empty>{searched ? '찾는 그림이 없습니다' : favOnly ? '즐겨찾기한 그림이 없습니다' : '히스토리가 비어 있습니다'}</Empty>
+          <Empty>{filter.search ? '찾는 그림이 없습니다' : filtered ? '조건에 맞는 그림이 없습니다' : '히스토리가 비어 있습니다'}</Empty>
         ) : (
           <ul className="grid grid-cols-3 gap-2 sm:grid-cols-4" aria-label="히스토리 그림">
-            {items.map((m) => {
-              const on = picked.has(m.id)
-              const have = inProject.has(m.id)
-              return (
-                <li key={m.id}>
-                  <button
-                    type="button"
-                    aria-pressed={on}
-                    aria-label={`히스토리 그림 ${m.id}${have ? ' (이미 넣음)' : ''}`}
-                    disabled={have}
-                    onClick={() => toggle(m.id)}
-                    className={cx('relative block w-full overflow-hidden rounded-lg border-2', on ? 'border-accent' : 'border-transparent')}
-                  >
-                    <Thumb meta={m} className={cx('aspect-[2/3] w-full', have && 'opacity-40')} />
-                    {on && (
-                      <span className="absolute right-1 top-1 flex h-6 w-6 items-center justify-center rounded-full bg-accent text-accent-fg">
-                        <Check size={14} />
-                      </span>
-                    )}
-                    {have && <span className="absolute inset-x-0 bottom-0 bg-black/60 py-0.5 text-center text-[10px] text-white">이미 넣음</span>}
-                  </button>
-                </li>
-              )
-            })}
+            {items.map((m) => (
+              <li key={m.id}>
+                <HistoryPickCell meta={m} on={picked.has(m.id)} have={inProject.has(m.id)} onPress={toggle} onHold={selectRange} />
+              </li>
+            ))}
           </ul>
         )}
         {more && (
@@ -840,6 +872,30 @@ function HistoryPickSheet(props: { project: Project; onClose: () => void }): Rea
         )}
       </div>
     </Sheet>
+  )
+}
+
+function HistoryPickCell(props: { meta: db.HistoryMeta; on: boolean; have: boolean; onPress: (id: number) => void; onHold: (id: number) => void }): ReactNode {
+  const m = props.meta
+  const press = useLongPress(() => !props.have && props.onHold(m.id))
+  return (
+    <button
+      type="button"
+      aria-pressed={props.on}
+      aria-label={`히스토리 그림 ${m.id}${props.have ? ' (이미 넣음)' : ''}`}
+      disabled={props.have}
+      onClick={() => props.onPress(m.id)}
+      {...press}
+      className={cx('no-callout relative block w-full overflow-hidden rounded-lg border-2', props.on ? 'border-accent' : 'border-transparent')}
+    >
+      <Thumb meta={m} className={cx('aspect-[2/3] w-full', props.have && 'opacity-40')} />
+      {props.on && (
+        <span className="absolute right-1 top-1 flex h-6 w-6 items-center justify-center rounded-full bg-accent text-accent-fg">
+          <Check size={14} />
+        </span>
+      )}
+      {props.have && <span className="absolute inset-x-0 bottom-0 bg-black/60 py-0.5 text-center text-[10px] text-white">이미 넣음</span>}
+    </button>
   )
 }
 

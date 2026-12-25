@@ -4,6 +4,7 @@
  * 그래서 백업·복원·썸네일·원본 읽기가 히스토리와 같은 길을 쓴다.
  */
 import type { HistoryMeta } from '../lib/db'
+import type { HistoryQuery } from '../storage/history-repo'
 import { crc32 } from '../backup/hash'
 import { loadImage, makeThumb } from '../lib/image'
 import { readImageSettings } from '../lib/metadata'
@@ -13,6 +14,30 @@ import type { NewPick } from './sort'
 import { pickHashes } from './sort'
 import { useProjects } from './store'
 import { CHARACTER_AXIS, type Project } from './types'
+
+/** "히스토리에서 넣기"의 거르기 — 프롬프트 검색, 즐겨찾기, 오늘 만든 것, 씬 */
+export interface PickFilter {
+  search: string | null
+  fav: boolean
+  today: boolean
+  sceneId: number | null
+}
+
+export const NO_PICK_FILTER: PickFilter = { search: null, fav: false, today: false, sceneId: null }
+
+/** 거르기 → 히스토리 조회 (오늘 = 이 기기 시간으로 오늘 0시부터) */
+export function pickHistoryQuery(f: PickFilter, now = Date.now()): HistoryQuery {
+  const q: HistoryQuery = {}
+  if (f.search?.trim()) q.search = f.search.trim()
+  if (f.fav) q.fav = true
+  if (f.sceneId !== null) q.sceneId = f.sceneId
+  if (f.today) {
+    const d = new Date(now)
+    d.setHours(0, 0, 0, 0)
+    q.from = d.getTime()
+  }
+  return q
+}
 
 /** 받는 파일 형식 */
 export const PICK_FILE_TYPES = ['image/png', 'image/jpeg', 'image/webp']
