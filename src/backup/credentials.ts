@@ -5,15 +5,15 @@
  * - 키 이름: token, githubToken, access_token, apiKey, secret, clientSecret, password, passwd,
  *   passphrase, authorization, credential(s), cookie(s) — 대소문자 무시, 이 단어로 끝나는 키는 제거
  * - 값 모양: NovelAI 영구 토큰(pst-…), GitHub 토큰(ghp_… / github_pat_…), Bearer … 은 키 이름과 상관없이 비운다
- * - 사용자 데이터가 키인 맵(태그 사용 기록·이름 번호·바이브 인코딩 등)의 키는 필드 이름이 아니므로
- *   키 이름 규칙에서 빼고 값만 검사한다 (예: "secret" 이라는 태그 기록을 지우지 않도록)
+ * - 사용자 데이터가 키인 맵(태그 사용 기록·이름 번호·바이브 인코딩, 프로젝트의 캐릭터 이름 → R2 폴더·내보내기 번호 등)의
+ *   키는 필드 이름이 아니므로 키 이름 규칙에서 빼고 값만 검사한다 (예: "secret" 이라는 태그 기록, "Secret" 캐릭터의 폴더를 지우지 않도록)
  */
 
 const SECRET_KEY = /(?:token|secrets?|password|passwd|passphrase|api[_-]?key|authorization|credentials?|cookies?)$/i
 const SECRET_VALUE = /^(?:pst-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|Bearer\s+\S{16,})$/
 
 /** 이 이름의 객체 아래 키들은 데이터 키(태그 이름 등)라서 키 이름 규칙을 적용하지 않는다 */
-export const DATA_KEYED_MAPS = new Set(['entries', 'nameCounters', 'castCenters', 'encodings', 'reserves', 'counts'])
+export const DATA_KEYED_MAPS = new Set(['entries', 'nameCounters', 'castCenters', 'encodings', 'reserves', 'counts', 'folders', 'exportCounters'])
 
 export function isSecretKey(key: string): boolean {
   return SECRET_KEY.test(key)
