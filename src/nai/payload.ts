@@ -142,25 +142,6 @@ export interface BuildOptions {
 }
 
 /**
- * 저장 이미지의 로컬 메타데이터(3분할 프롬프트 + 네거티브).
- * Medium effort는 사용자 UC를 보내지 않으므로 네거티브도 빈 값으로 기록한다 —
- * 실제로 보내지 않은 UC가 메타데이터 적용 시 복원되지 않도록.
- */
-export function localPromptMetadata(
-  req: GenerationRequest
-):
-  | { promptParts: NonNullable<GenerationRequest['promptParts']> & { negative: string } }
-  | undefined {
-  if (!req.promptParts) return undefined
-  return {
-    promptParts: {
-      ...req.promptParts,
-      negative: isMediumEffortModel(req.model) ? '' : req.negativePrompt
-    }
-  }
-}
-
-/**
  * 실제로 보낼 캐릭터 프롬프트 (순서대로) — 주석(#) 줄을 빼고, 켜져 있고 내용이 있는 것만 모델 한도까지.
  * Medium effort는 캐릭터 UC를 비운다. payload와 "보낼 문장 보기"(이름 표시)가 같이 쓴다
  */
