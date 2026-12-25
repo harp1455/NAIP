@@ -107,7 +107,11 @@ function UpdateBanner(): ReactNode {
   return (
     <div className="flex shrink-0 items-center gap-2 border-b border-line bg-accent/15 py-1.5 pl-3 pr-1 text-xs">
       <span className="min-w-0 flex-1 truncate">
-        {u.status === 'error' ? (u.error ?? '업데이트 실패') : `새 버전이 있습니다 · ${u.info.title}`}
+        {u.status === 'error'
+          ? (u.error ?? '업데이트 실패')
+          : u.status === 'ready'
+            ? `받아 두었습니다 · ${u.info.title}`
+            : `새 버전이 있습니다 · ${u.info.title}`}
       </span>
       <button
         type="button"
@@ -122,7 +126,9 @@ function UpdateBanner(): ReactNode {
             ? `${work} 후 가능`
             : u.status === 'error'
               ? '다시 시도'
-              : '업데이트'}
+              : u.status === 'ready'
+                ? '설치'
+                : '업데이트'}
       </button>
       <button type="button" aria-label="업데이트 알림 닫기" disabled={downloading} onClick={u.dismiss} className="flex h-9 w-9 shrink-0 items-center justify-center text-dim">
         <X size={16} />

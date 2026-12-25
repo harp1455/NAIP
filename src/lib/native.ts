@@ -222,22 +222,27 @@ export function nativeHttpRequest(opts: {
   return NaipNative.httpRequest(opts)
 }
 
-/** APK를 내려받아 설치 화면을 띄운다. 웹에서는 다운로드 주소를 연다 */
+/**
+ * APK를 내려받아 설치 화면을 띄운다. 웹에서는 다운로드 주소를 연다. sha256을 주면 받은 파일이 같아야 설치한다.
+ * false: 받는 사이 앱을 벗어나 설치 화면을 띄우지 못했다 ("업데이트 준비됨" 알림, 앱에서 다시 누르면 받은 파일로 바로 설치)
+ */
 export async function installUpdate(
   url: string,
   token: string | undefined,
   onProgress: (received: number, total: number) => void,
-  fallbackUrl: string
-): Promise<void> {
+  fallbackUrl: string,
+  sha256?: string | null
+): Promise<boolean> {
   if (!isNative) {
     window.open(fallbackUrl, '_blank')
-    return
+    return true
   }
   const handle = await NaipNative.addListener('updateProgress', (p: { received: number; total: number }) =>
     onProgress(p.received, p.total)
   )
   try {
-    await NaipNative.installUpdate({ url, ...(token ? { token } : {}) })
+    const r = await NaipNative.installUpdate({ url, ...(token ? { token } : {}), ...(sha256 ? { sha256 } : {}) })
+    return r?.launched !== false
   } finally {
     void handle.remove()
   }

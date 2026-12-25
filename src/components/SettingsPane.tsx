@@ -149,7 +149,9 @@ function UpdateGroup(): ReactNode {
           >
             {u.status === 'downloading'
               ? `내려받는 중 ${u.progress === null ? '…' : `${Math.round(u.progress * 100)}%`}`
-              : `내려받아 설치 (${(u.info!.size / 1048576).toFixed(1)}MB)`}
+              : u.status === 'ready'
+                ? '받은 업데이트 설치'
+                : `내려받아 설치 (${(u.info!.size / 1048576).toFixed(1)}MB)`}
           </Button>
           <p className="mt-1.5 text-[11px] text-dim">
             {work

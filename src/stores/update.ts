@@ -12,9 +12,12 @@ export interface UpdateInfo {
   assetApiUrl: string
   size: number
   pageUrl: string
+  /** 자산의 SHA-256 (GitHub digest "sha256:…") — 받은 파일이 같아야 설치한다. 릴리스가 주지 않으면 null (확인 못 함) */
+  sha256: string | null
 }
 
-type Status = 'idle' | 'checking' | 'latest' | 'available' | 'downloading' | 'error'
+/** ready: 다 받았지만 그 사이 앱을 벗어나 설치 화면을 띄우지 못했다 — 다시 누르면 받은 파일로 바로 설치 */
+type Status = 'idle' | 'checking' | 'latest' | 'available' | 'downloading' | 'ready' | 'error'
 
 interface UpdateState {
   status: Status
@@ -37,7 +40,7 @@ interface ReleaseJson {
   name?: string
   body?: string
   html_url?: string
-  assets?: { name: string; size: number; url: string; browser_download_url: string }[]
+  assets?: { name: string; size: number; url: string; browser_download_url: string; digest?: string | null }[]
 }
 
 /** 최신 릴리스(tag: build-번호)를 읽어 이 앱보다 새 빌드인지 판단한다 */
@@ -52,8 +55,39 @@ export function parseRelease(json: ReleaseJson): UpdateInfo | null {
     downloadUrl: apk.browser_download_url,
     assetApiUrl: apk.url,
     size: apk.size,
-    pageUrl: json.html_url ?? ''
+    pageUrl: json.html_url ?? '',
+    sha256: /^sha256:([0-9a-f]{64})$/i.exec(apk.digest ?? '')?.[1]?.toLowerCase() ?? null
   }
+}
+
+/**
+ * 저장소 이름이 바뀌었거나 옮겨졌으면 GitHub이 새 주소로 보내 주고(301), 받은 릴리스의 주소에 새 이름이 있다.
+ * 설정의 이름과 다르면 새 이름 (같은 저장소다 — GitHub이 저장소 번호로 보낸다). 같거나 알아볼 수 없으면 null
+ */
+export function movedRepo(htmlUrl: string | undefined, repo: string): string | null {
+  const now = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/releases(?:\/|$)/.exec(htmlUrl ?? '')?.[1]
+  return now && now.toLowerCase() !== repo.toLowerCase() ? now : null
+}
+
+/** 네이티브 거절 코드(NaipNativePlugin httpGet·installUpdate) → 한국어. 모르는 코드면 원래 메시지 */
+const UPDATE_TEXT: Record<string, string> = {
+  NETWORK: '네트워크 연결이 끊겼습니다 — 연결을 확인하고 다시 시도해 주세요',
+  TIMEOUT: '응답이 없어 시간이 다 됐습니다 — 다시 시도해 주세요',
+  INCOMPLETE: '내려받다 끊겼습니다 — 다시 시도해 주세요',
+  DIGEST_MISMATCH: '받은 파일이 릴리스의 파일과 다릅니다 (SHA-256) — 설치하지 않았습니다',
+  NOT_NAIP: '받은 파일이 NAIP 앱이 아닙니다 — 설치하지 않았습니다',
+  NO_SPACE: '저장 공간이 부족해 내려받지 못했습니다',
+  CACHE_DIR: '내려받을 곳을 만들지 못했습니다',
+  UPDATE_FAILED: '설치 화면을 열지 못했습니다'
+}
+
+export function updateErrorText(e: unknown): string {
+  const err = e as { code?: string; message?: string }
+  if (err?.code === 'DOWNLOAD_HTTP') {
+    const status = /\((\d{3})\)/.exec(err.message ?? '')?.[1]
+    return `내려받기 응답 오류${status ? ` (${status})` : ''}`
+  }
+  return (err?.code ? UPDATE_TEXT[err.code] : undefined) ?? err?.message ?? String(e)
 }
 
 export const useUpdate = create<UpdateState>()((set, get) => ({
@@ -84,13 +118,18 @@ export const useUpdate = create<UpdateState>()((set, get) => ({
         )
       }
       if (res.status === 403 || res.status === 429) throw new Error('GitHub 요청 한도를 넘었습니다. 잠시 뒤 다시 시도해 주세요')
+      // GitHub API 밖으로 보내는 리다이렉트는 따라가지 않는다 (NaipNativePlugin.httpGet)
+      if (res.status >= 300 && res.status < 400) throw new Error(`저장소가 옮겨진 것 같습니다 — 아래 저장소 이름을 확인해 주세요 (${res.status})`)
       if (res.status !== 200) throw new Error(`GitHub 응답 오류 (${res.status})`)
-      const info = parseRelease(JSON.parse(res.body) as ReleaseJson)
+      const json = JSON.parse(res.body) as ReleaseJson
+      const info = parseRelease(json)
       if (!info) throw new Error('최신 릴리스에 APK가 없습니다')
+      const moved = movedRepo(json.html_url, repo)
+      if (moved) useSettings.getState().patch({ updateRepo: moved })
       set({ info, status: info.build > CURRENT_BUILD ? 'available' : 'latest', error: null })
     } catch (e) {
       // 자동 확인은 조용히 실패한다 (오프라인 등) — 직접 눌렀을 때만 알린다
-      if (!silent) set({ status: 'error', error: (e as Error).message })
+      if (!silent) set({ status: 'error', error: updateErrorText(e) })
     }
   },
   install: async () => {
@@ -99,17 +138,19 @@ export const useUpdate = create<UpdateState>()((set, get) => ({
     const token = useSettings.getState().githubToken || undefined
     set({ status: 'downloading', progress: 0, error: null })
     try {
-      await installUpdate(
+      const launched = await installUpdate(
         // 토큰이 있으면(비공개 저장소) API 주소로, 없으면 공개 다운로드 주소로 받는다
         token ? info.assetApiUrl : info.downloadUrl,
         token,
         (received, total) => set({ progress: total > 0 ? received / total : info.size ? received / info.size : null }),
-        info.pageUrl || info.downloadUrl
+        info.pageUrl || info.downloadUrl,
+        info.sha256
       )
-      // 설치 화면이 떴다. 설치를 취소하고 돌아와도 다시 누를 수 있게 둔다
-      set({ status: 'available', progress: null })
+      // 설치 화면이 떴다. 설치를 취소하고 돌아와도 다시 누를 수 있게 둔다 (받은 파일은 다시 받지 않는다).
+      // 받는 사이 앱을 벗어났으면 설치 화면을 띄우지 못했다 — "설치"를 누르면 받은 파일로 바로 연다
+      set({ status: launched ? 'available' : 'ready', progress: null })
     } catch (e) {
-      set({ status: 'error', progress: null, error: `업데이트 실패: ${(e as Error).message}` })
+      set({ status: 'error', progress: null, error: `업데이트 실패: ${updateErrorText(e)}` })
     }
   }
 }))
