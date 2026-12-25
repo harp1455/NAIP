@@ -134,14 +134,21 @@ describe('the generate button', () => {
     expect(bar()).toContain('유료 확인 대기')
   })
 
-  it('the 장 사이 간격 line shows only while generating (it gives its height back to the prompt screen when idle)', () => {
+  it('장 사이 간격·지난 배치 장당 시간은 생성 중에만, 쉬는 동안은 요청 횟수·실패 안내만 (없으면 줄도 없다)', () => {
     usePrompt.setState({ count: 5 })
     useGeneration.setState({ failed: 2, lastBatch: { count: 3, perImageMs: 400, waitMs: 300, downloadMs: 50, processMs: 50, gapMs: 1000, sentBytes: 1, receivedBytes: 1 } })
     const idle = bar()
     expect(idle).not.toContain('장 사이 간격')
     expect(idle).not.toContain('지난 배치 장당')
-    expect(idle).not.toContain('1장씩')
-    expect(idle).not.toContain('text-center text-[11px]')
+    expect(idle).toContain('1장씩 5번 요청 · 실패 2장</p>')
+    usePrompt.setState({ count: 1 })
+    expect(bar()).toContain('>실패 2장</p>')
+    usePrompt.setState({ count: 3 })
+    useGeneration.setState({ failed: 0 })
+    expect(bar()).toContain('>1장씩 3번 요청</p>')
+    // 안내할 것이 없으면 빈 줄을 그리지 않는다
+    usePrompt.setState({ count: 1 })
+    expect(bar()).not.toContain('text-center text-[11px]')
     useGeneration.setState({ running: true, phase: 'generating', total: 5, done: 1, failed: 0 })
     const running = bar()
     expect(running).toContain('생성 중 · ')

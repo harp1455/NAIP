@@ -239,6 +239,9 @@ export function GenerateBar(props: {
   const pct = g.total ? Math.round((settled / g.total) * 100) : 0
   const progress = `${Math.min(settled + 1, g.total)}/${g.total}`
   const scene = props.scene
+  const batch = scene ? scene.count : count
+  // 쉬는 동안의 안내 (요청 횟수·지난 실패) — 없으면 줄을 그리지 않는다
+  const idleHints = [batch > 1 && `1장씩 ${batch}번 요청`, g.failed > 0 && `실패 ${g.failed}장`].filter(Boolean).join(' · ')
   const [queueOpen, setQueueOpen] = useState(false)
   const tooSoon = (): boolean => tapTooSoon(runningSince, performance.now())
 
@@ -345,13 +348,16 @@ export function GenerateBar(props: {
       )}
       {queueOpen && <QueueSheet onClose={() => setQueueOpen(false)} />}
       <RetryRow />
-      {/* 단계·남은 시간·장 사이 간격 줄은 생성 중에만 — 멈춰 있을 때는 프롬프트 화면에 그 높이를 돌려준다 */}
-      {g.running && (
+      {/* 장 사이 간격은 생성 중에만 (지난 배치 장당 시간은 설정 화면에) — 쉬는 동안은 요청 횟수·실패 안내만, 없으면 줄도 없다
+          (프롬프트 화면에 그 높이를 돌려준다) */}
+      {g.running ? (
         <p className="mt-1.5 text-center text-[11px] text-dim">
           {g.stopping ? '이 장을 받은 뒤 멈춥니다 · 바로 끊으려면 한 번 더 · ' : PHASE_LABEL[g.phase] ? `${PHASE_LABEL[g.phase]} · ` : ''}
           {left ? `남은 시간 약 ${left} · ` : ''}
           장 사이 간격 {delayMin.toFixed(1)}~{delayMax.toFixed(1)}초
         </p>
+      ) : (
+        idleHints && <p className="mt-1.5 text-center text-[11px] text-dim">{idleHints}</p>
       )}
     </div>
   )
