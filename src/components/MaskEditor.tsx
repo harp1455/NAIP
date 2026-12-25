@@ -48,6 +48,8 @@ export function MaskEditor(props: {
   width: number
   height: number
   mask: string | null
+  /** 적용하기 전에 본다 — 알릴 말을 돌려주면 알리고 적용하지 않는다 (편집기는 열어 둔다) */
+  check?: (mask: string) => Promise<string | null>
   onSave: (mask: string | null) => void
   onClose: () => void
 }): ReactNode {
@@ -351,8 +353,11 @@ export function MaskEditor(props: {
     const data = mask.current.getContext('2d', { willReadFrequently: true })!.getImageData(0, 0, W, H)
     return maskCoverage(alphaToMask(data.data)) > 0 ? mask.current.toDataURL('image/png') : null
   }
-  const save = (): void => {
-    props.onSave(exportMask())
+  const save = async (): Promise<void> => {
+    const data = exportMask()
+    const problem = data && props.check ? await props.check(data) : null
+    if (problem) return window.alert(problem)
+    props.onSave(data)
     props.onClose()
   }
   const saveToLibrary = (): void => {
@@ -388,7 +393,7 @@ export function MaskEditor(props: {
       footer={
         <>
           <Button onClick={props.onClose}>취소</Button>
-          <Button variant="primary" className="flex-1" onClick={save}>
+          <Button variant="primary" className="flex-1" onClick={() => void save()}>
             마스크 적용
           </Button>
         </>

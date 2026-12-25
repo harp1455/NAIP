@@ -923,6 +923,8 @@ export const useGeneration = create<GenerationState>()((set, get) => {
         const maskBase64 = source.mask
           ? await normalizeInpaintMask(source.mask, base.width, base.height)
           : null
+        // 칠한 곳이 8px 블록 기준에 못 미쳐 마스크가 비면 — 말없이 그림 전체 i2i로 보내지 않고 보내기 전에 멈춘다
+        if (source.mask && !maskBase64) throw new Error('칠한 부분이 너무 작아 인페인트할 곳이 없습니다 — 마스크를 조금 더 크게 칠해 주세요')
         if (maskBase64) model = inpaintingModelFor(model)
         i2iBase = {
           strength: source.strength,

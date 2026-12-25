@@ -11,6 +11,7 @@ import { usePrompt } from '../stores/prompt'
 import { useRefs } from '../stores/refs'
 import { MAX_RESERVE, useScenes, type Scene } from '../stores/scenes'
 import { useSource } from '../stores/source'
+import { SourceInUse } from './SourceSheet'
 import { Check } from 'lucide-react'
 import { Button, Empty, IconButton, Row, Select, Sheet, TextArea, TextInput, Toggle } from './ui'
 import { UnsavedDialog } from './UnsavedDialog'
@@ -413,6 +414,7 @@ export function ScenePane(props: { bar: (sceneIds: number[], count: number, cost
           씬 추가
         </Button>
       </div>
+      <SourceInUse />
       {props.bar(ids, est.count, est.total)}
       {editing && <SceneEditor initial={editing} onClose={() => setEditing(null)} />}
     </div>
