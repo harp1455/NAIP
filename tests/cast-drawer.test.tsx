@@ -50,7 +50,7 @@ import {
 } from '../src/lib/drawer'
 import { SHEET_PULL_CLOSE_PX, sheetPullCloses } from '../src/components/ui'
 import { CastDrawer } from '../src/components/CastDrawer'
-import { fieldSummary, isCast, pickedCharacter } from '../src/components/CastPanel'
+import { fieldSummary, isCast, pickedCharacter, rememberCastFilter } from '../src/components/CastPanel'
 import { setSectionsOpen } from '../src/lib/sections'
 import { CharacterSheet } from '../src/components/CharacterSheet'
 import { useCharacters } from '../src/stores/characters'
@@ -61,6 +61,7 @@ beforeEach(() => {
   mem.failWrites = false
   mem.clear()
   reloadDrawer()
+  rememberCastFilter(null)
 })
 
 describe('캐릭터 패널: 높이', () => {
@@ -155,8 +156,10 @@ describe('캐릭터 패널: 화면', () => {
     expect(html).not.toContain('data-tool')
     expect(html).not.toContain('서연 고정 프롬프트')
   })
-  it('열면 출연하지 않은 캐릭터까지 모두 칩으로 고르고, 고른 캐릭터의 프롬프트 칸을 바로 보인다', () => {
+  it('열면 출연 중인 캐릭터를 칩으로 고르고("전체"면 출연하지 않은 캐릭터까지), 고른 캐릭터의 프롬프트 칸을 바로 보인다', () => {
     setDrawer(st({ open: true, height: 300 }))
+    expect(render().match(/role="tab"/g)).toHaveLength(1)
+    rememberCastFilter('all')
     const html = render()
     expect(html).toContain('새 캐릭터')
     expect(html.match(/role="tab"/g)).toHaveLength(2)

@@ -36,6 +36,7 @@ import {
   chipScrollDelta,
   newCharacterName,
   reloadPick,
+  rememberCastFilter,
   rememberedPick,
   rememberPick
 } from '../src/components/CastPanel'
@@ -69,6 +70,7 @@ const st = () => useCharacters.getState()
 beforeEach(() => {
   mem.clear()
   reloadPick()
+  rememberCastFilter(null)
   reloadDrawer()
   reloadSections()
   useCharacters.setState({ folders: [], characters: [], slots: [], options: { ...DEFAULT_CAST_OPTIONS }, cursors: {}, castSets: [] })
@@ -184,12 +186,14 @@ describe('패널 화면', () => {
 
   it('닫았다 열어도 고르던 캐릭터(출연하지 않은 캐릭터도)를 연다', () => {
     rememberPick(2)
+    rememberCastFilter('all')
     const html = render()
     expect(html).toMatch(/aria-selected="true"[^>]*>(?:(?!<\/button>).)*장태민/)
     expect(html).toContain('장태민 고정 프롬프트')
   })
 
   it('이름 칸은 저장된 이름을 보이고, 칩·이름 칸·편집 단추는 44px', () => {
+    rememberCastFilter('all')
     const html = render()
     expect(html).toMatch(/<input[^>]*aria-label="캐릭터 이름"[^>]*value="도윤"/)
     expect(html).toMatch(/<input[^>]*class="h-11[^"]*border-b/)
