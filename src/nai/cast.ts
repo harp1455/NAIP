@@ -430,9 +430,9 @@ function drawSlot(
     // 배치의 첫 뽑기는 지난 배치들이 넘긴 자리에서 시작한다 (배치에 한 번이면 배치마다 한 번만 여기에 온다).
     // 장마다 + 한 바퀴만은 배치마다 첫 후보부터
     const n = state.seq[key] ?? (slotCarriesOver(slot, plan.options) ? cursorAt(state.cursors, key) : 0)
-    if (!slot.wrap && n >= list.length) {
+    const ended = (): null => {
       // 끝난 자리에 머문다 — 넘기면 나중에 더한 후보를 비운 배치 수만큼 건너뛴다
-      state.seq[key] = n
+      state.seq[key] = Math.max(n, list.length)
       note(
         plan.options.scope === 'batch'
           ? `${label}: 순서가 끝나 비웠습니다 (뽑기 설정 → 순서 처음부터)`
@@ -440,11 +440,17 @@ function drawSlot(
       )
       return null
     }
+    if (!slot.wrap && n >= list.length) return ended()
     state.seq[key] = n + 1
-    // 차례인 캐릭터가 다른 슬롯에 나와 있으면 그다음 사람으로
+    // 차례인 캐릭터가 다른 슬롯에 나와 있으면 그다음 사람으로 — 건너뛴 만큼 차례도 넘긴다 (다음 장이 같은 사람을 또 쓰지 않게).
+    // 한 바퀴만이면 끝을 넘어 첫 후보로 돌아가지 않는다
     for (let k = 0; k < list.length; k++) {
+      if (!slot.wrap && n + k >= list.length) return ended()
       const c = list[(n + k) % list.length]
-      if (!blocked(c)) return c
+      if (!blocked(c)) {
+        state.seq[key] = n + k + 1
+        return c
+      }
     }
     note(`${label}: 후보가 모두 다른 슬롯에 나와 비웠습니다`)
     return null
@@ -822,13 +828,23 @@ const SEX_WORDS: Record<Sex, string[]> = {
   other: ['other', '1other']
 }
 
-/** 캐릭터 캡션에 적힌 성별 (girl·boy·other 태그). 알 수 없으면 null */
+/** 태그 안의 낱말로 짐작하는 성별 — muscular male·old man·cat boy·magical girl·bara·yuri … */
+const SEX_HINTS: Partial<Record<Sex, RegExp>> = {
+  girl: /\b(?:girls?|wom[ae]n|females?|yuri|milf|loli|bishoujo|gyaru)\b/,
+  boy: /\b(?:boys?|m[ae]n|males?|yaoi|bara|dilf|shota|bishounen|ikemen|femboy)\b/
+}
+
+/**
+ * 캐릭터 캡션에 적힌 성별 (girl·boy·other 태그). 그런 태그가 없으면 태그 안의 낱말(muscular male·old man 등)로 짐작하고,
+ * 낱말이 두 성별을 다 가리키거나 없으면 null
+ */
 export function sexOfCaption(caption: string): Sex | null {
-  for (const raw of tagsOf(caption)) {
-    const t = bareTag(raw)
+  const tags = tagsOf(caption).map(bareTag)
+  for (const t of tags) {
     for (const sex of SEXES) if (SEX_WORDS[sex].includes(t)) return sex
   }
-  return null
+  const hinted = SEXES.filter((sex) => tags.some((t) => SEX_HINTS[sex]?.test(t)))
+  return hinted.length === 1 ? hinted[0] : null
 }
 
 function countTag(sex: Sex, n: number): string {
@@ -838,7 +854,8 @@ function countTag(sex: Sex, n: number): string {
 
 /**
  * 인원 태그를 실제 캐릭터에 맞게 고친 프롬프트. 고칠 필요가 없으면(충돌 없음·태그 없음) null.
- * 성별은 캐릭터 캡션의 girl/boy/other 태그로 판단하고, 알 수 없으면 원래 프롬프트에 가장 많이 적힌 성별로 친다.
+ * 성별은 캐릭터 캡션의 girl/boy/other 태그(없으면 낱말)로 판단하고, 알 수 없으면 원래 프롬프트에 가장 많이 적힌 성별,
+ * 그것도 없으면 메인 프롬프트의 낱말(male focus·yaoi 등)로 친다. 끝내 모르면 고치지 않는다(null — 부르는 쪽이 충돌만 알린다).
  * 처음 나온 인원 태그 자리에 새 태그를 넣고 나머지 인원 태그는 지운다 (주석 줄은 건드리지 않음).
  * 태그를 감싼 가중치·괄호는 그대로 둔다 — 새 태그는 그 안에 넣고, 지운 태그가 열거나 닫던 문법은 이웃 태그로 옮겨 짝을 맞춘다.
  */
@@ -854,9 +871,14 @@ export function fixPeopleCount(
     const t = parseCountTag(raw)
     if (t?.sex) written.set(t.sex, (written.get(t.sex) ?? 0) + (t.n ?? t.atLeast ?? 1))
   }
-  const fallback: Sex = [...written.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ?? 'girl'
+  const fallback: Sex | null = [...written.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ?? sexOfCaption(prompt)
   const counts: Record<Sex, number> = { girl: 0, boy: 0, other: 0 }
-  for (const c of chars) counts[sexOfCaption(c.prompt) ?? fallback]++
+  for (const c of chars) {
+    const sex = sexOfCaption(c.prompt) ?? fallback
+    // 성별을 모르는 캐릭터를 아무 성별로 치면 남캐 둘이 2girls가 된다
+    if (!sex) return null
+    counts[sex]++
+  }
   const next: string[] = SEXES.filter((s) => counts[s] > 0).map((s) => countTag(s, counts[s]))
   const total = chars.length
   const hadSolo = check.tags.some((t) => parseCountTag(t)?.solo)

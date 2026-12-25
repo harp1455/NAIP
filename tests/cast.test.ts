@@ -184,7 +184,23 @@ describe('cast: slots', () => {
 
   it('sequential skips a candidate already on screen when duplicates are forbidden', () => {
     const p = plan([slot({ mode: 'fixed', charId: 1 }), slot({ mode: 'sequential', candidates: [cand(1), cand(2), cand(3)] })], LIB)
-    expect(drawMany(p, 3).map((d) => d[1])).toEqual(['B', 'B', 'C'])
+    // 건너뛴 만큼 차례도 넘긴다 — 다음 장이 B를 또 쓰지 않는다
+    expect(drawMany(p, 5).map((d) => d[1])).toEqual(['B', 'C', 'B', 'C', 'B'])
+    const D = char(4, 'D')
+    const four = plan([slot({ mode: 'fixed', charId: 1 }), slot({ mode: 'sequential', candidates: [cand(1), cand(2), cand(3), cand(4)] })], [...LIB, D])
+    expect(drawMany(four, 6).map((d) => d.join('+'))).toEqual(['A+B', 'A+C', 'A+D', 'A+B', 'A+C', 'A+D'])
+  })
+
+  it('sequential without wrap ends when the remaining candidates are on screen instead of starting over', () => {
+    const D = char(4, 'D')
+    const p = plan(
+      [slot({ mode: 'fixed', charId: 4 }), slot({ mode: 'sequential', wrap: false, candidates: [cand(1), cand(2), cand(3), cand(4)] })],
+      [...LIB, D]
+    )
+    const state = createDrawState()
+    const draws = Array.from({ length: 6 }, () => resolveCast(p, state))
+    expect(draws.map((r) => r.chars.map((c) => c.name).join('+'))).toEqual(['D+A', 'D+B', 'D+C', 'D', 'D', 'D'])
+    expect(draws[3].notes.join()).toContain('순서가 끝나')
   })
 
   it('probability slots appear about as often as their chance', () => {
@@ -481,6 +497,27 @@ describe('cast: people-count tags', () => {
     expect(sexOfCaption('girl, red hair')).toBe('girl')
     expect(sexOfCaption('1boy, glasses')).toBe('boy')
     expect(sexOfCaption('red hair')).toBeNull()
+    // 성별 태그가 없으면 태그 안의 낱말로 (female 안의 male은 남성이 아니다)
+    expect(sexOfCaption('muscular male, beard')).toBe('boy')
+    expect(sexOfCaption('old man, grey hair')).toBe('boy')
+    expect(sexOfCaption('dilf, tan')).toBe('boy')
+    expect(sexOfCaption('muscular female')).toBe('girl')
+    expect(sexOfCaption('old woman')).toBe('girl')
+    expect(sexOfCaption('cat boy, magical girl')).toBeNull()
+  })
+
+  it('counts male characters without boy tags as boys and does not guess an unknown sex', () => {
+    expect(fixPeopleCount('solo, male focus, gym', [{ prompt: 'muscular male, beard' }, { prompt: 'old man, grey hair' }])?.prompt).toBe(
+      '2boys, male focus, gym'
+    )
+    expect(fixPeopleCount('solo, bara, gym', [{ prompt: 'dilf, muscular male' }, { prompt: 'muscular male, tan' }])?.prompt).toBe(
+      '2boys, bara, gym'
+    )
+    // 캡션으로 모르면 메인 프롬프트의 낱말로
+    expect(fixPeopleCount('solo, male focus', [{ prompt: 'red hair' }, { prompt: 'blue hair' }])?.prompt).toBe('2boys, male focus')
+    // 끝내 모르면 고치지 않는다 (충돌만 알린다)
+    expect(fixPeopleCount('solo, gym', [{ prompt: 'red hair' }, { prompt: 'blue hair' }])).toBeNull()
+    expect(checkPeopleCount('solo, gym', 2)?.conflict).toBe(true)
   })
 
   it('rewrites count tags in place to match the drawn characters', () => {

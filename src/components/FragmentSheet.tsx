@@ -152,9 +152,9 @@ export function FragmentSheet(props: { onClose: () => void }): ReactNode {
           <ul className="mt-1 flex flex-col gap-1 font-mono leading-relaxed">
             <li>{'<이름>'} · {'<폴더/이름>'} — 조각에서 무작위 한 줄</li>
             <li>{'<*이름>'} — 장마다 순서대로 한 줄씩</li>
-            <li>{'<a|b|c>'} — 그 자리에서 무작위</li>
-            <li>(a, b/c, d) — 슬래시로 나눈 묶음 중 하나</li>
-            <li>red/blue/green — 태그 안 슬래시 중 하나</li>
+            <li>{'<a|b|c>'} — 그 자리에서 무작위 · {'<a|>'}는 a 또는 없음</li>
+            <li>(a, b/c, d) — 슬래시로 나눈 묶음 중 하나 (이름 (작품)처럼 낱말 뒤 괄호는 태그로 봄)</li>
+            <li>red/blue/green — 태그 안 슬래시 중 하나 (male/male 같은 실제 태그는 그대로, 나누지 않으려면 \/)</li>
           </ul>
           <p className="mt-1">장마다 새로 뽑으며, 캐릭터·씬 프롬프트와 네거티브에도 적용됩니다.</p>
         </details>

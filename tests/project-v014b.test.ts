@@ -110,6 +110,16 @@ describe('characterWarnings (plan warns before enqueue)', () => {
     expect(w.map((x) => x.message)).toEqual([expect.stringContaining('프롬프트가 빈 캐릭터: "민지"')])
   })
 
+  it("notes that a library character's variable field goes into every combination", () => {
+    const p = sample()
+    const w = characterWarnings(p.characters, jobsOf(p), [lib(501, '민지', { base: 'girl, black hair', additional: ' smile,\n sitting ' })])
+    expect(w).toEqual([
+      { code: 'characters', level: 'info', message: expect.stringContaining('가변 칸도 모든 조합에 붙습니다: "민지"(smile, sitting)') }
+    ])
+    // 행렬에 없는 캐릭터·0장 작업은 알리지 않는다
+    expect(characterWarnings(p.characters, jobsOf(p).map((j) => ({ ...j, count: 0 })), [lib(501, '민지', { additional: 'smile' })])).toEqual([])
+  })
+
   it('only looks at characters that are in this plan', () => {
     const p = sample()
     const onlyB = jobsOf(p).filter((j) => j.character?.id === 'B')
