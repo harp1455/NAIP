@@ -18,7 +18,7 @@
  */
 import { emptyItem } from '../project/curation'
 import * as projectModel from '../project/model'
-import { useProjects } from '../project/store'
+import { flushProjectsStorage, useProjects } from '../project/store'
 import { normalizeProtocolPresets } from '../project/protocol'
 import type { Project } from '../project/types'
 import { CURSOR_DEVICE_KEYS, migrateCharacters, replaceCharacters, useCharacters } from '../stores/characters'
@@ -432,6 +432,14 @@ function notSaved(store: AnyStore, before: { name: string; raw: string | null })
   return JSON.stringify({ state, version: o.version ?? 0 }) !== before.raw
 }
 
+/**
+ * 쓰기를 모아서 하는 스토어(프로젝트 기록 — deferredJsonStorage)는 지금 쓴다. 저장됐는지 localStorage 로 확인하기 전과 뒤에 —
+ * 모아 두기만 하고 아직 쓰지 않은 것을 저장 실패로 보고 되돌리지 않게
+ */
+function flushDeferred(id: DataSectionId): void {
+  if (id === 'projects') flushProjectsStorage()
+}
+
 function isQuota(e: unknown): boolean {
   const name = (e as { name?: unknown })?.name
   return name === 'QuotaExceededError' || name === 'NS_ERROR_DOM_QUOTA_REACHED' || /quota/i.test(String((e as Error)?.message ?? ''))
@@ -505,9 +513,11 @@ export function applyRestorePlan(plan: RestorePlan): ApplyRestoreResult {
     // 목록 안의 쓸 수 없는 항목은 빼고 넣는다 (열 때 이미 빼고 알렸다 — 여기서는 한 번 더)
     const r = junkFree(id, section.result).value
     const stores = storesOf(id)
+    flushDeferred(id)
     const before = stores.map((store) => ({ store, state: store.getState(), saved: savedRaw(store) }))
     try {
       if (!putSection(id, r)) continue
+      flushDeferred(id)
       if (before.some((b) => b.saved && notSaved(b.store, b.saved))) throw Object.assign(new Error('저장 공간 부족'), { name: 'QuotaExceededError' })
       applied.push(id)
     } catch (e) {
@@ -518,6 +528,11 @@ export function applyRestorePlan(plan: RestorePlan): ApplyRestoreResult {
         } catch {
           /* 저장된 값은 넣기 전 그대로다 */
         }
+      }
+      try {
+        flushDeferred(id)
+      } catch {
+        /* 저장된 값은 넣기 전 그대로다 */
       }
       failed.push({ section: id, detail: isQuota(e) ? '저장 공간 부족' : `저장하지 못함: ${(e as Error)?.message ?? String(e)}` })
     }
