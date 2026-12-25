@@ -1,5 +1,5 @@
 /**
- * 0.14 생성 쪽 검토 수정 (v014d generation) — 저장 공간이 꽉 찼을 때, 보낼 문장 보기와 실제로 보낸 것,
+ * 생성 — 저장 공간이 꽉 찼을 때, 보낼 문장 보기와 실제로 보낸 것,
  * 첫 장이 실패한 "배치에 한 번" 다시 생성, 토큰 확인 중의 다시 생성·확인 중 표시, 끊긴 장 빼고 다시 생성,
  * 프롬프트 칸 토큰 표시가 세는 문장. 네트워크는 흉내 낸다 — 실제 NovelAI API는 부르지 않는다.
  */
@@ -166,7 +166,7 @@ beforeEach(async () => {
   await useHistory.getState().init()
 })
 
-describe('localStorage full (C3)', () => {
+describe('localStorage full', () => {
   it('keeps every received image when saving the order position, balance or recent prompt fails', async () => {
     useCharacters.setState({ slots: [slot()] })
     usePrompt.setState({ count: 3, additional: 'smile' })
@@ -199,7 +199,7 @@ describe('localStorage full (C3)', () => {
   })
 })
 
-describe('send preview equals what is sent (C6)', () => {
+describe('send preview equals what is sent', () => {
   it('the same sequential fragment twice in one image', async () => {
     usePrompt.setState({ additional: '<*hair> hair, <*hair> eyes' })
     const pv = previewNextSend(() => 0)
@@ -230,7 +230,7 @@ describe('send preview equals what is sent (C6)', () => {
   })
 })
 
-describe('retry keeps the batch pick of a failed first image (C7)', () => {
+describe('retry keeps the batch pick of a failed first image', () => {
   it('batch-scope random slot: the retried first image gets the character the batch used', async () => {
     useCharacters.setState({ slots: [slot({ mode: 'random' })], options: { ...DEFAULT_CAST_OPTIONS, scope: 'batch' } })
     usePrompt.setState({ count: 3 })
@@ -293,7 +293,7 @@ describe('retry keeps the batch pick of a failed first image (C7)', () => {
   })
 })
 
-describe('retry or project batch tapped while a 생성 tap is counting tokens (C8, C18)', () => {
+describe('retry or project batch tapped while a 생성 tap is counting tokens', () => {
   const failTwice = async (): Promise<void> => {
     usePrompt.setState({ count: 3, seed: '500' })
     failWith = (seed) => (seed === 501 || seed === 502 ? 500 : null)
@@ -357,7 +357,7 @@ describe('retry or project batch tapped while a 생성 tap is counting tokens (C
   })
 })
 
-describe('retry without the images cut off mid-generation (C9)', () => {
+describe('retry without the images cut off mid-generation', () => {
   const batch = (): Batch =>
     ({
       id: 1,

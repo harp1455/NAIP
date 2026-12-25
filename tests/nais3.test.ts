@@ -474,7 +474,7 @@ describe('NAIS3 .nais export', () => {
     }
   })
 
-  it('exports Phase 2 characters (split prompt, fixed slots) with their prompt and enabled cards', () => {
+  it('exports current characters (split prompt, fixed slots) with their prompt and enabled cards', () => {
     const plan = naipToNais3({
       characters: {
         folders: [],

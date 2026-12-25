@@ -1,6 +1,6 @@
 /// <reference types="node" />
 /**
- * Phase 2 캐릭터 — "설정 적용"이 그 장의 출연을 똑같이 되살리는지, 변형 항목 여러 줄 붙여넣기가 프롬프트를 지키는지.
+ * 3분할·출연 슬롯 캐릭터 — "설정 적용"이 그 장의 출연을 똑같이 되살리는지, 변형 항목 여러 줄 붙여넣기가 프롬프트를 지키는지.
  */
 import 'fake-indexeddb/auto'
 import { beforeEach, describe, expect, it, vi } from 'vitest'

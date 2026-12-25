@@ -37,7 +37,7 @@ import { V5Gauge } from './components/V5Gauge'
 import { Toast } from './components/Toast'
 import { TokenLimitDialog } from './components/SendPreviewSheet'
 import { PaidAskDialog } from './components/PaidAskDialog'
-import { FolderKanban } from 'lucide-react' // ── Phase 5
+import { FolderKanban } from 'lucide-react'
 import { StorageScreens } from './components/StorageScreens'
 import { useStorageBoot } from './stores/storage'
 import { resumeOpenUploads } from './remote/uploader'
@@ -46,16 +46,16 @@ import { lazyView, preloadWhenIdle } from './lib/lazyView'
 // 첫 화면에 쓰지 않는 화면은 따로 읽는다 — 앱을 연 뒤 한가할 때 미리 읽어 둔다 (lib/lazyView)
 const ImageViewer = lazyView(() => import('./components/ImageViewer').then((m) => m.ImageViewer))
 const SettingsPane = lazyView(() => import('./components/SettingsPane').then((m) => m.SettingsPane))
-const ProjectPane = lazyView(() => import('./components/project/ProjectPane').then((m) => m.ProjectPane)) // ── Phase 5
+const ProjectPane = lazyView(() => import('./components/project/ProjectPane').then((m) => m.ProjectPane))
 
-type Tab = 'prompt' | 'scenes' | 'result' | 'history' | 'project' | 'settings' // ── Phase 5: project
+type Tab = 'prompt' | 'scenes' | 'result' | 'history' | 'project' | 'settings'
 
 const TABS: { id: Tab; label: string; icon: typeof PenLine }[] = [
   { id: 'prompt', label: '프롬프트', icon: PenLine },
   { id: 'scenes', label: '씬', icon: Clapperboard },
   { id: 'result', label: '결과', icon: ImageIcon },
   { id: 'history', label: '히스토리', icon: History },
-  { id: 'project', label: '프로젝트', icon: FolderKanban }, // ── Phase 5
+  { id: 'project', label: '프로젝트', icon: FolderKanban },
   { id: 'settings', label: '설정', icon: Settings }
 ]
 
@@ -291,7 +291,7 @@ export default function App(): ReactNode {
             {shown === 'result' && <PreviewPane />}
             {shown === 'history' && <HistoryPane />}
             {shown === 'settings' && <SettingsPane />}
-            {shown === 'project' && <ProjectPane />} {/* ── Phase 5 */}
+            {shown === 'project' && <ProjectPane />}
             {!wide && shown === 'result' && bar}
           </main>
         )}

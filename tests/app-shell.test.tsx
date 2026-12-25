@@ -1,6 +1,6 @@
 /// <reference types="node" />
 /**
- * 0.14 앱 틀(shell) — 해상도 "목록에 추가"가 친 크기를 내놓기·3MP 안내, 스위치 줄 전체 누르기,
+ * 앱 틀(shell) — 해상도 "목록에 추가"가 친 크기를 내놓기·3MP 안내, 스위치 줄 전체 누르기,
  * 글 칠 때 아래 줄 숨기기, 자동완성 띠, 저장 안 한 씬·조각 확인, 생성 서비스 시간 한도, 마지막 백업 날짜.
  */
 import 'fake-indexeddb/auto'
@@ -384,7 +384,7 @@ describe('저장 안 한 씬·조각을 닫을 때 묻기', () => {
 
 describe('생성 서비스: Android 15 의 dataSync 시간 한도', () => {
   // 시작·끝·시간 한도·알림의 중지·앱을 열 때 다시 띄우기의 순서는 tests/generation-job.test.ts 가 GenerationJob.java 를
-  // 데스크톱 JVM 에서 실제로 돌려 본다 (0.14 C17). 여기서는 글과 상수만 본다
+  // 데스크톱 JVM 에서 실제로 돌려 본다 (tests/java/GenerationJobCheck.java). 여기서는 글과 상수만 본다
   const MAIN = join(__dirname, '../android/app/src/main')
   const service = readFileSync(join(MAIN, 'java/io/github/harp1455/naip/GenerationService.java'), 'utf8')
   const job = readFileSync(join(MAIN, 'java/io/github/harp1455/naip/GenerationJob.java'), 'utf8')

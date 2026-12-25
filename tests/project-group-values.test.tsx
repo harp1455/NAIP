@@ -1,6 +1,6 @@
 /// <reference types="node" />
 /**
- * 0.14 프로젝트 탭 남은 손질 (v014d) 검사 1회차 —
+ * 프로젝트 탭 — 변형 그룹 축 값:
  * 1. prompt 칸이 빠진 값(손으로 고친 백업)도 축 편집 목록이 멈추지 않고, 불러올 때 빈 글로 채운다
  * 2. 변형 그룹의 새 값은 "그 캐릭터 조합만" 고를 수 있다 (다른 캐릭터 × 새 값을 제외 규칙으로 — 태그 없는 같은 프롬프트가
  *    값마다 한 벌씩 생성되지 않게). 빠른 시작 세트는 그룹에서 가져와 공용 태그가 빈 값을 채운다
@@ -331,7 +331,7 @@ describe('2a. other characters × new group values', () => {
 })
 
 describe('2b. a quick set after a group fills the empty shared tag of the group’s values', () => {
-  it('the checker probe P6: 하늘 · 윙크 gets the set’s tag, 민지 keeps her own', () => {
+  it('하늘 · 윙크 gets the set’s tag, 민지 keeps her own', () => {
     let p = probe()
     p = applyAxisTemplate(p, minji(p, face), { perCharacter: 'none' }).project
     const more = AXIS_TEMPLATES.find((t) => t.id === 'expression-more')!
@@ -400,7 +400,7 @@ describe('3. removing the character a group belongs to', () => {
 })
 
 describe('4. re-importing a group after it was edited in the library', () => {
-  it('the checker probe: the app-written tag is not "typed", and the sync is the main button', () => {
+  it('the app-written tag is not "typed", and the sync is the main button', () => {
     let p = probe()
     p = applyAxisTemplate(p, minji(p, accessory())).project
     const t = minji(p, accessory('round glasses'))

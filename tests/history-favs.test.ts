@@ -1,6 +1,6 @@
 /// <reference types="node" />
 /**
- * 0.14 히스토리 즐겨찾기·저장 — 즐겨찾기에서 뺀 그림을 보관 한도 정리가 되돌릴 틈 안에 지우지 않는지(C1·C11),
+ * 히스토리 즐겨찾기·저장 — 즐겨찾기에서 뺀 그림을 보관 한도 정리가 되돌릴 틈 안에 지우지 않는지,
  * 뺄 때 다음 생성에 지워질 장수를 미리 세는지, 저장 중 메타데이터를 못 읽어도 멈추지 않는지, 원본이 없는 장이
  * 자동 번호를 비우지 않는지, i2i 소스 시트가 필터 밖 원본의 "불러오기" 링크를 보이는지.
  */
@@ -113,8 +113,8 @@ function afterKeepWindow(): void {
   vi.spyOn(Date, 'now').mockReturnValue(now)
 }
 
-describe('C1·C11: 즐겨찾기 빼기와 보관 한도 정리', () => {
-  it('C1: 즐겨찾기 120장(한도 20)을 모두 빼도 바로 다음 생성이 지우지 않고, 되돌리기가 120장 모두 되살린다', async () => {
+describe('즐겨찾기 빼기와 보관 한도 정리', () => {
+  it('즐겨찾기 120장(한도 20)을 모두 빼도 바로 다음 생성이 지우지 않고, 되돌리기가 120장 모두 되살린다', async () => {
     const s = await fresh(120, () => ({ fav: 1 }))
     useSettings.setState({ historyLimit: 20 })
     const ids = await h().favoriteIds()
@@ -130,7 +130,7 @@ describe('C1·C11: 즐겨찾기 빼기와 보관 한도 정리', () => {
     expect(await s.history.count({ fav: true })).toBe(120)
   })
 
-  it('C1: 되돌릴 틈이 지난 뒤의 생성은 물을 때 알린 장수만큼 지운다 (알리지 않고 더 지우지 않는다)', async () => {
+  it('되돌릴 틈이 지난 뒤의 생성은 물을 때 알린 장수만큼 지운다 (알리지 않고 더 지우지 않는다)', async () => {
     const s = await fresh(120, () => ({ fav: 1 }))
     useSettings.setState({ historyLimit: 20 })
     const ids = await h().favoriteIds()
@@ -142,7 +142,7 @@ describe('C1·C11: 즐겨찾기 빼기와 보관 한도 정리', () => {
     expect(await s.history.count({})).toBe(20)
   })
 
-  it('C11: 한도 6·즐겨찾기 6장을 모두 빼고 3장이 들어와도 되돌리기가 6장 모두 되살린다', async () => {
+  it('한도 6·즐겨찾기 6장을 모두 빼고 3장이 들어와도 되돌리기가 6장 모두 되살린다', async () => {
     const s = await fresh(6, () => ({ fav: 1 }))
     useSettings.setState({ historyLimit: 6 })
     const changed = await h().setFav([1, 2, 3, 4, 5, 6], false)
@@ -331,7 +331,7 @@ describe('C1·C11: 즐겨찾기 빼기와 보관 한도 정리', () => {
   }
   const settle = (p: Promise<unknown>): Promise<unknown> => Promise.race([p, new Promise((r) => setTimeout(r, 150))])
 
-  it('C1: 여러 장 빼기를 쓰는 도중(첫 100장이 DB에 들어갔고 결과는 아직)에 그림이 들어와도 뺀 그림을 지우지 않는다', async () => {
+  it('여러 장 빼기를 쓰는 도중(첫 100장이 DB에 들어갔고 결과는 아직)에 그림이 들어와도 뺀 그림을 지우지 않는다', async () => {
     const g = gatedDriver(await createSqlJsDriver(), (kind, sql) => kind === 'batch' && sql.startsWith('UPDATE images SET'))
     const s = await fresh(120, () => ({ fav: 1 }), g.driver)
     useSettings.setState({ historyLimit: 20 })
@@ -348,7 +348,7 @@ describe('C1·C11: 즐겨찾기 빼기와 보관 한도 정리', () => {
     expect(await s.history.count({})).toBe(121)
   })
 
-  it('C1: 정리가 지울 그림을 고르는 도중에 여러 장 빼기를 해도 뺀 그림을 지우지 않는다 (정리와 빼기는 차례로)', async () => {
+  it('정리가 지울 그림을 고르는 도중에 여러 장 빼기를 해도 뺀 그림을 지우지 않는다 (정리와 빼기는 차례로)', async () => {
     const g = gatedDriver(await createSqlJsDriver(), (kind, sql) => kind === 'query' && sql.startsWith('SELECT id FROM images WHERE fav = 0'))
     const s = await fresh(120, () => ({ fav: 1 }), g.driver)
     useSettings.setState({ historyLimit: 20 })

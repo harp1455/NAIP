@@ -1,4 +1,4 @@
-// 0.14 프로젝트 탭 손질 (검토 후) — 변형 그룹을 다시 넣어도 적어 둔 캐릭터 전용 태그를 말없이 덮어쓰지 않기, 알림 글,
+// 프로젝트 탭 — 변형 그룹을 다시 넣어도 적어 둔 캐릭터 전용 태그를 말없이 덮어쓰지 않기, 알림 글,
 // 캐릭터 시트에서 같은 라이브러리 캐릭터 두 번 고르기 막기, 변형 그룹 축은 캐릭터 프롬프트로,
 // "이 그림 채택 · 나머지 탈락"은 목표를 채울 때만, 한꺼번에 탈락시킨 그림은 되돌릴 틈 동안 보관 한도 정리에서 남기기
 import { describe, expect, it } from 'vitest'
@@ -169,7 +169,7 @@ describe('templateResultText (toast after a set or group is put in)', () => {
 
   it('new axis and kept images', () => {
     expect(templateResultText({ ...base, newAxis: true, added: 6, perApplied: 0, perKept: 0, title: '표정 기본 세트' })).toBe(
-      // 알림에 "되돌리기" 단추가 붙어 "눌러서 고칠 수 있습니다"는 뺐다 (v014d)
+      // 알림에 "되돌리기" 단추가 붙어 "눌러서 고칠 수 있습니다"는 뺐다
       '표정 기본 세트 6개를 넣었습니다'
     )
     expect(templateResultText({ ...base, newAxis: true, added: 2, perApplied: 0, perKept: 0, title: '의상 기본 세트', keepLabel: '기본 의상' })).toBe(

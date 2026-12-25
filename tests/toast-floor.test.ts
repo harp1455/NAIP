@@ -223,7 +223,7 @@ describe('toastFloor', () => {
   })
 })
 
-// ── 확인 카드·글 치는 칸·가로 자리 (0.14 C10·C12·C13) ─────────────────────────────
+// ── 확인 카드·글 치는 칸·가로 자리 ─────────────────────────────
 
 /** 알림 크기 — 「시드를 무작위로 바꿨습니다 · 되돌리기」 (390px에서 잰 값) */
 const toastBox = (over: Partial<ToastBox> = {}): ToastBox => ({
@@ -258,7 +258,7 @@ function bottomCard(top: number, bottom: number, layer = 60): { overlay: Box; bu
   return { overlay, buttons }
 }
 
-describe('placeFloor — bottom confirm cards (C10, C12)', () => {
+describe('placeFloor — bottom confirm cards', () => {
   it('token-limit dialog over the prompt tab: the toast sits above the card, not on 취소 / 그래도 생성', () => {
     const body = screen(promptScroll(704), generateBar(704))
     const { overlay, buttons } = bottomCard(599, 832)
@@ -358,7 +358,7 @@ function typingScreen(h = 544): { body: Box; base: Box; additional: Box } {
   return { body, base, additional }
 }
 
-describe('placeFloor — typing (C13)', () => {
+describe('placeFloor — typing', () => {
   it('typing in the field right above the keyboard: the toast goes above that field and its toolbar', () => {
     const { body, additional } = typingScreen()
     const { doc, win } = world(body, { h: 544, active: additional })
@@ -474,7 +474,7 @@ describe('toastAlign — keep 되돌리기 off other buttons', () => {
   })
 })
 
-// ── 0.14 수리 1: 화면 끝 자리·나타나는 움직임·넓은 화면의 시트·글 치는 동안의 맨 위 자리 ─────────────────
+// ── 화면 끝 자리·나타나는 움직임·넓은 화면의 시트·글 치는 동안의 맨 위 자리 ─────────────────
 
 describe('placeFloor — the fallback floor is not a footer inside the card', () => {
   it('a bottom safe area over 4px: the toast still goes above the card (the screen-end spot fell inside the card)', () => {
@@ -589,7 +589,7 @@ function typingWithHeader(h = 544): { body: Box; base: Box; additional: Box } {
   return t
 }
 
-describe('placeToast — typing: the next field and toolbar near the keyboard (C13 evidence)', () => {
+describe('placeToast — typing: the next field and toolbar near the keyboard', () => {
   it('390×544, typing in 고정: 되돌리기 would land on the 가변 붙여넣기 — the toast goes to the top instead', () => {
     const { body, base } = typingWithHeader()
     const { doc, win } = world(body, { h: 544, active: base })
@@ -666,7 +666,7 @@ describe('placeToast — typing: the next field and toolbar near the keyboard (C
   })
 })
 
-describe('placeFloor — a card sliding in: its button row is not a docked bar (v014e)', () => {
+describe('placeFloor — a card sliding in: its button row is not a docked bar', () => {
   /**
    * 토큰 한도 카드 (바탕 여백 12px, 카드 아래 끝은 화면 끝 12px 위). 단추 줄은 카드 아래 테두리 1px 위에서 끝난다
    * (safe-bottom 이 아래 여백을 0으로). 카드만 transform 을 가진다 — 단추 줄은 카드와 함께 밀려 있을 뿐이다

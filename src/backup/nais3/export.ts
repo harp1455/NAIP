@@ -163,7 +163,7 @@ export function naipToNais3(data: BackupData, opts: { sections?: readonly Nais3E
       return { id: i + 1, name: s(f.name) || '폴더', sort_order: i, collapsed: 0, color: null }
     })
     const cast = new Map<number, { enabled: boolean; center: { x: number; y: number } | null; order: number }>()
-    // ── Phase 4 UI: Phase 2 출연 슬롯(slots)도 받는다 — 고정 슬롯만 NAIS3 카드 켜기로 옮기고 나머지는 잃는 것으로
+    // 출연 슬롯(slots)도 받는다 — 고정 슬롯만 NAIS3 카드 켜기로 옮기고 나머지는 잃는 것으로
     const legacyCast = Array.isArray(ch.cast)
     const castEntries = legacyCast
       ? items(ch.cast)
@@ -187,7 +187,7 @@ export function naipToNais3(data: BackupData, opts: { sections?: readonly Nais3E
       if (e && !e.enabled) lost.add('캐릭터', '출연 목록에 넣고 꺼 둔 상태 — NAIS3 에는 카드 켜기/끄기만 있음', name)
       if (e?.enabled && !e.center) lost.add('캐릭터', '캐릭터별 AI 선택 위치 — NAIS3 는 위치 사용을 전체 설정 하나로만 정함', name)
       if (e?.enabled && e.center) anyCenter = true
-      // Phase 2 캐릭터: 고정·(고정으로 고른 변형)·가변·디테일을 NAIS3 프롬프트 한 칸으로 (보내는 캡션과 같은 순서)
+      // 지금 캐릭터 형식: 고정·(고정으로 고른 변형)·가변·디테일을 NAIS3 프롬프트 한 칸으로 (보내는 캡션과 같은 순서)
       const split = typeof c.prompt !== 'string' && (typeof c.base === 'string' || typeof c.additional === 'string' || typeof c.detail === 'string')
       const picked: string[] = []
       const groups = Array.isArray(c.variations) ? items(c.variations) : []

@@ -317,7 +317,7 @@ describe('cast: slots', () => {
       const { out, cursors } = batches(p, [undefined, undefined], 3)
       expect(out).toEqual([['Ax', 'Ax'], ['Ay', 'Ay'], ['Ax', 'Ax']])
       expect(cursors).toEqual({ 'var:1:8': 3 })
-      // 배치마다 한 번이 아니면 장마다 다음 항목 — 배치를 넘어서도 이어 간다 (0.14)
+      // 배치마다 한 번이 아니면 장마다 다음 항목 — 배치를 넘어서도 이어 간다
       const each = batches(plan(fixedSlots([1]), [char(1, 'A', { variations: [{ ...g, perBatch: false }] })]), [undefined, undefined], 2, { 'var:1:8': 1 })
       expect(each.out).toEqual([['Ay', 'Ax'], ['Ay', 'Ax']])
       expect(each.cursors).toEqual({ 'var:1:8': 5 })
@@ -355,7 +355,7 @@ describe('cast: slots', () => {
       expect([...liveCursorKeys(slots, chars, { scope: 'batch' })].sort()).toEqual(['slot:1', 'slot:2', 'var:1:8'])
     })
 
-    it('per-image sequences start at the saved position and move it on with every image (0.14)', () => {
+    it('per-image sequences start at the saved position and move it on with every image', () => {
       const { out, cursors } = batches(plan([seq()], LIB, { scope: 'image' }), [undefined, undefined, undefined], 2, { 'slot:500': 2 })
       expect(out).toEqual([['C', 'A', 'B'], ['C', 'A', 'B']])
       expect(cursors).toEqual({ 'slot:500': 8 })
@@ -365,7 +365,7 @@ describe('cast: slots', () => {
       expect([0, 1].map(() => resolveCast(p, drawStateFor(states, p.options)).chars[0].name)).toEqual(['A', 'B'])
     })
 
-    it('one image per tap rotates sequential slots and groups: 웃음 → 울음 → 화남 (0.14)', () => {
+    it('one image per tap rotates sequential slots and groups: 웃음 → 울음 → 화남', () => {
       const face: VariationGroup = {
         id: 9,
         kind: 'expression',

@@ -1,5 +1,5 @@
 /**
- * 생성 핵심부 (0.14 generate-core) — 주석 줄, 스트림 오류 재시도, V5 Curated 인페인트, V5 게이지 0%,
+ * 생성 핵심부 — 주석 줄, 스트림 오류 재시도, V5 Curated 인페인트, V5 게이지 0%,
  * "보낼 문장 보기"와 토큰 한도 경고. 네트워크는 흉내 낸다 — 실제 NovelAI API는 부르지 않는다.
  */
 import 'fake-indexeddb/auto'

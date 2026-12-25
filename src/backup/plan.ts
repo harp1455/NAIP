@@ -8,10 +8,10 @@
  *   새 id 로 바뀐 항목을 가리키던 백업 안의 참조(폴더·출연·씬 캐스트·활성 프리셋)도 함께 고친다.
  * - selective(골라서): 섹션마다 overwrite / merge / skip
  *
- * 섹션의 모양은 RESTORE_SCHEMA 로만 안다 — Phase 2 처럼 필드가 늘면 표에 컬렉션·참조를 더하면 된다.
+ * 섹션의 모양은 RESTORE_SCHEMA 로만 안다 — 출연 슬롯처럼 필드가 늘면 표에 컬렉션·참조를 더하면 된다.
  *
- * ── Phase 4 UI 에서 더한 것:
- * - Phase 2 출연 슬롯(slots[].charId, slots[].candidates[].id — kind 'char' 는 캐릭터, 'folder' 는 폴더, null = 미분류)
+ * 표에 든 것 중 나중에 더한 것:
+ * - 출연 슬롯(slots[].charId, slots[].candidates[].id — kind 'char' 는 캐릭터, 'folder' 는 폴더, null = 미분류)
  * - 에셋 프로젝트(projects): id 가 문자열이라 addMissing — 합치면 지금 없는 id 의 프로젝트만 더하고 같은 id 는 지금 것을 유지.
  *   프로젝트 캐릭터의 libraryId·vibeIds·refIds 는 바뀐 id 를 따라가고, 프로젝트 그림(AssetImage.id = 히스토리 id)은
  *   바꾸지 않는다 — 히스토리 id 는 만든 시각(ms)이라 같은 id 를 같은 그림으로 본다 (restoreHistory 의 합치기도 같은 규칙).
@@ -70,7 +70,7 @@ export interface SectionSchema {
   mergeable?: boolean
   /**
    * id(문자열도 됨)로만 합치는 배열 — 지금 없는 id 의 항목만 더하고 같은 id 는 지금 것을 유지한다
-   * (새 id·이름 바꾸기 없음). 에셋 프로젝트처럼 id 가 다른 데이터에 박혀 있어 바꿀 수 없는 것용 — Phase 4 UI
+   * (새 id·이름 바꾸기 없음). 에셋 프로젝트처럼 id 가 다른 데이터에 박혀 있어 바꿀 수 없는 것용
    */
   addMissing?: { key: string; nameField?: string; label?: string; keptWhenMissing?: boolean }[]
   /**
@@ -97,7 +97,7 @@ export interface RefSchema {
   target: { section: DataSectionId; key: string }
   /** 가리키는 것이 없어지면: null 로 두기(기본, 예: 미분류 폴더) 또는 그 배열 항목을 빼기 */
   onMissing?: 'null' | 'drop'
-  /** 참조가 든 객체가 이 조건에 맞을 때만 (예: 슬롯 후보의 kind 가 'char') — Phase 4 UI */
+  /** 참조가 든 객체가 이 조건에 맞을 때만 (예: 슬롯 후보의 kind 가 'char') */
   when?: { field: string; equals?: string | number | boolean | null; notEquals?: string | number | boolean | null }
 }
 
@@ -152,7 +152,7 @@ export const RESTORE_SCHEMA: { sections: Record<DataSectionId, SectionSchema>; r
     saveFolders: { lists: ['saveFolders'], maps: [{ key: 'nameCounters', resolve: 'max' }] },
     collections: { mergeable: false },
     exportTemplates: { mergeable: false },
-    // ── Phase 4 UI
+    // 에셋 프로젝트
     // 변환·프로토콜 프리셋이 없는 예전 백업은 덮어써도 지금 것을 그대로 둔다 (stores.ts applyProjects)
     projects: {
       addMissing: [
@@ -170,7 +170,7 @@ export const RESTORE_SCHEMA: { sections: Record<DataSectionId, SectionSchema>; r
     { section: 'scenes', path: 'scenes[].cast[]', target: { section: 'characters', key: 'characters' } },
     { section: 'scenes', path: 'scenes[].castCenters{}', target: { section: 'characters', key: 'characters' } },
     { section: 'prompt', path: 'activePresetId', target: { section: 'presets', key: 'presets' } },
-    // ── Phase 4 UI: Phase 2 출연 슬롯. 고정 슬롯의 캐릭터가 사라지면 슬롯째 빼고(스토어 pruneSlots 와 같게),
+    // 출연 슬롯. 고정 슬롯의 캐릭터가 사라지면 슬롯째 빼고(스토어 pruneSlots 와 같게),
     // 다른 모드의 charId 는 비운다. 후보는 kind 에 따라 캐릭터·폴더를 가리키며 사라지면 후보에서 뺀다
     { section: 'characters', path: 'slots[].charId', when: { field: 'mode', equals: 'fixed' }, target: { section: 'characters', key: 'characters' }, onMissing: 'drop' },
     { section: 'characters', path: 'slots[].charId', when: { field: 'mode', notEquals: 'fixed' }, target: { section: 'characters', key: 'characters' } },
@@ -668,7 +668,7 @@ export function planRestore(current: BackupData, incoming: BackupData, opts: Pla
     }
     applyRefs((k) => !collectionKeys.has(k))
 
-    // ── Phase 4 UI: id 로만 합치는 배열 — 지금 없는 id 만 더하고, 같은 id 는 지금 것을 유지
+    // id 로만 합치는 배열 — 지금 없는 id 만 더하고, 같은 id 는 지금 것을 유지
     for (const c of schema.addMissing ?? []) {
       const counted = mark()
       const existing = itemsOf(curObj[c.key])
@@ -751,7 +751,7 @@ export function planRestore(current: BackupData, incoming: BackupData, opts: Pla
       tally(key, counted)
     }
     // 나머지 필드(출연·작업 중인 프롬프트·설정값 …): 지금 값을 유지하고, 지금 없는 것만 백업에서.
-    // 지금 값이 빈 배열이나 null 이면(예: 출연 슬롯이 비었거나 고른 프로젝트가 없으면) 백업 것을 쓴다 — Phase 4 UI
+    // 지금 값이 빈 배열이나 null 이면(예: 출연 슬롯이 비었거나 고른 프로젝트가 없으면) 백업 것을 쓴다
     const handled = new Set([
       ...collectionKeys,
       ...(schema.addMissing ?? []).map((c) => c.key),

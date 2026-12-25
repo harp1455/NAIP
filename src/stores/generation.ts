@@ -35,7 +35,7 @@ import { outputFormat, outputRule } from '../lib/output'
 import { randomSeed, uid } from '../lib/util'
 import { positionFor } from '../lib/position'
 import { isRestoring, RESTORING_NOTE } from '../lib/restoring'
-// ── Phase 2: 캐릭터 슬롯·변형 뽑기
+// ── 출연 슬롯·변형 뽑기
 import {
   castSent,
   checkPeopleCount,
@@ -79,7 +79,7 @@ import { rememberGeneratedAdditional } from './recentPrompts'
 import { holdUnsaved, unsavedMessage } from './unsaved'
 import { askPaid, PAID_ASK_ANLAS, usePaidAsk } from './paidAsk'
 import { fragmentSeqStart, useFragmentSeq } from './fragmentSeq'
-// ── Phase 5: 에셋 프로젝트 장의 진행을 프로젝트 조합에 알린다 (src/project/queue.ts)
+// ── 에셋 프로젝트 장의 진행을 프로젝트 조합에 알린다 (src/project/queue.ts)
 import {
   projectItemFailed,
   projectItemLanded,
@@ -161,12 +161,12 @@ interface GenerationState {
    */
   resume: (entries: ResumeEntry[], withUncertain: boolean) => Promise<void>
   /**
-   * ── Phase 5: 미리 만든 배치(에셋 프로젝트)를 넣는다 — 생성 중이면 대기열 뒤에, 아니면 바로 돌린다.
+   * 미리 만든 배치(에셋 프로젝트)를 넣는다 — 생성 중이면 대기열 뒤에, 아니면 바로 돌린다.
    * 받았으면 true (바로 돌렸으면 다 돈 뒤에), 토큰이 없거나 공간 경고에서 취소해 넣지 않았으면 false
    */
   enqueueBatches: (batches: Batch[]) => Promise<boolean>
   /**
-   * ── Phase 5: 이 프로젝트의 장이 든 배치를 대기열에서 빼고, 지금 도는 배치가 그것이면 그 배치만 멈춘다
+   * 이 프로젝트의 장이 든 배치를 대기열에서 빼고, 지금 도는 배치가 그것이면 그 배치만 멈춘다
    * (다른 배치는 이어서 돈다). 지난 실행에서 남아 이어서 할지 아직 고르지 않은 그 프로젝트의 배치도 버린다.
    * 뺀 장수를 돌려준다
    */
@@ -291,7 +291,7 @@ export interface PlanItem {
   size?: { width: number; height: number }
   /** 고정 시드일 때 더할 오프셋 (씬마다 0부터) */
   offset: number
-  /** ── Phase 5: 에셋 프로젝트 장 — 이 장의 프롬프트(화면 프롬프트 대신)·캐릭터·분류 표시 */
+  /** 에셋 프로젝트 장 — 이 장의 프롬프트(화면 프롬프트 대신)·캐릭터·분류 표시 */
   project?: ProjectPlanItem
 }
 
@@ -315,7 +315,7 @@ export interface Batch {
   /** 다시 생성: 이미 치환이 끝난 문장을 그대로 보낸다 */
   verbatim: boolean
   /**
-   * 출연 슬롯 스냅샷 (Phase 2) — 장마다 여기서 캐릭터·변형을 뽑는다. 누른 순간의 라이브러리 내용을 복사해 두어
+   * 출연 슬롯 스냅샷 — 장마다 여기서 캐릭터·변형을 뽑는다. 누른 순간의 라이브러리 내용을 복사해 두어
    * 대기 중에 캐릭터를 고쳐도 영향받지 않는다. null = base.characterPrompts를 그대로 (다시 생성)
    */
   cast: CastPlan | null
@@ -397,7 +397,7 @@ function drawSnapshot(states: Map<string, DrawState>, sequence?: { cursors: Cast
   ) as DrawSnapshot
 }
 
-// ── Phase 5: 프로젝트 배치를 밖(src/project/run.ts)에서 만들 수 있게 모양만 내보낸다
+// ── 프로젝트 배치를 밖(src/project/run.ts)에서 만들 수 있게 모양만 내보낸다
 export type { Batch as QueueBatch, PlanItem as QueuePlanItem }
 
 type BatchOutcome = 'done' | 'stopped' | 'fatal'
@@ -511,7 +511,7 @@ export interface ComposedItem {
  * - 화면이 이 모델에서 감추는 설정(Variety+·노이즈 스케줄)은 기본값으로 (hiddenParamsFor)
  */
 export function composeItem(batch: Batch, item: PlanItem, model: string, seed: number, draw: ItemDraw): ComposedItem {
-  // ── Phase 5: 프로젝트 장은 그 조합의 프롬프트·캐릭터로 (화면 프롬프트를 통째로 대신) — 아래 base·snap은 이 장의 것
+  // 프로젝트 장은 그 조합의 프롬프트·캐릭터로 (화면 프롬프트를 통째로 대신) — 아래 base·snap은 이 장의 것
   const { base, snap } = item.project ? projectItemRequest(batch, item.project, item.size) : batch
   const caps = modelCapabilities(model)
   // 조각(와일드카드)은 장마다 새로 뽑는다. 다시 생성은 이미 치환이 끝난 문장을 그대로 보낸다
@@ -519,7 +519,7 @@ export function composeItem(batch: Batch, item: PlanItem, model: string, seed: n
     const clean = removeComments(text)
     return batch.verbatim ? clean : processWildcards(clean, batch.fragments, draw.rng, draw.peek)
   }
-  // ── Phase 2: 출연 슬롯·변형을 장마다 뽑는다 (캡션을 합친 뒤 조각 치환). 씬 출연은 그 씬의 고정 슬롯
+  // 출연 슬롯·변형을 장마다 뽑는다 (캡션을 합친 뒤 조각 치환). 씬 출연은 그 씬의 고정 슬롯
   const castPlan = item.cast ?? batch.cast
   const castRes: CastResolution | null = castPlan
     ? resolveCast(castPlan, drawStateFor(draw.drawStates, castPlan.options, item.scene?.id, draw.cursors), draw.rng, caps.maxCharacters)
@@ -625,7 +625,7 @@ function receivedRecord(
       ...(castRes ? { cast: castSent(castRes, countFix) } : batch.castSent ? { cast: batch.castSent } : {})
     },
     ...(item.scene ? { sceneId: item.scene.id, sceneName: item.scene.name } : {}),
-    ...(item.project ? { project: item.project.tag } : {}), // ── Phase 5: 분류 표시
+    ...(item.project ? { project: item.project.tag } : {}), // 프로젝트 분류 표시
     ...(x.kind !== 't2i' && source.originId !== null ? { parentId: source.originId } : {}),
     requestId: x.got.reqId
   }
@@ -900,7 +900,7 @@ export const useGeneration = create<GenerationState>()((set, get) => {
 
   /** 못 뽑은 씬 장을 예약으로 돌려준다 */
   const release = (items: PlanItem[]): void => {
-    releaseProjectItems(items) // ── Phase 5: 못 뽑은 프로젝트 장의 대기·생성 중 장수를 돌려준다
+    releaseProjectItems(items) // 못 뽑은 프로젝트 장의 대기·생성 중 장수를 돌려준다
     for (const item of items) {
       if (!item.scene?.reserved) continue
       const id = item.scene.id
@@ -1318,7 +1318,7 @@ export const useGeneration = create<GenerationState>()((set, get) => {
     const { image } = got.result
     const { request } = composed
     const id = uid()
-    // 히스토리에 들어간 뒤 — 결과 화면 주소를 미리 만들고, ── Phase 5: 그림을 프로젝트 조합에 넣는다.
+    // 히스토리에 들어간 뒤 — 결과 화면 주소를 미리 만들고, 그림을 프로젝트 조합에 넣는다.
     // 저장하지 못해 들고 있던 그림을 나중에 "다시 저장"으로 넣었을 때도 (unsaved.ts)
     const landed = (): void => {
       primeImageUrl(id, image)
@@ -1450,7 +1450,7 @@ export const useGeneration = create<GenerationState>()((set, get) => {
             error: `${what} — 이미 과금됐을 수 있어 이 장은 다시 요청하지 않았습니다`
           }))
           clearPreview(previewSeq)
-          projectItemFailed(item) // ── Phase 5
+          projectItemFailed(item)
           return { got: null, fatal: false }
         }
         const status = e.status
@@ -1479,7 +1479,7 @@ export const useGeneration = create<GenerationState>()((set, get) => {
         set((s) => ({ failed: s.failed + 1, error: short ? httpErrorMessage('생성 실패', status, e.detail, short) : e.message }))
         queueStore.failed(batch.id, key, reqId)
         failedAt.set(i, { seed, draw: retryDraw, status })
-        projectItemFailed(item) // ── Phase 5
+        projectItemFailed(item)
         if (paidNo) {
           paidStopped = true
           const rest = count - i - 1
@@ -1500,7 +1500,7 @@ export const useGeneration = create<GenerationState>()((set, get) => {
   /** 배치 하나를 끝까지(또는 멈출 때까지) 돌린다 */
   const runBatch = async (batch: Batch, token: string, signal: AbortSignal): Promise<BatchOutcome> => {
     const settings = useSettings.getState()
-    const { fixedSeed, plan } = batch // ── Phase 5: snap은 장마다 정한다 (아래 루프)
+    const { fixedSeed, plan } = batch // snap은 장마다 정한다 (아래 루프)
     const count = plan.length
     const generated = new Set<number>()
     /** 실패한 장 (계획 위치 → 그때의 시드·뽑기 상태) — 끝난 뒤 "실패 N장 다시 생성"에 남긴다 */
@@ -1510,7 +1510,7 @@ export const useGeneration = create<GenerationState>()((set, get) => {
     set({ phase: 'preparing', total: count, done: 0, failed: 0, error: null, startedAt: Date.now(), currentLabel: batch.label })
     if (settings.background) job.update(`${batch.label} · 준비 중`, 0, count)
     const timing = { count: 0, gaps: 0, waitMs: 0, downloadMs: 0, processMs: 0, gapMs: 0, sentBytes: 0, receivedBytes: 0 }
-    // ── Phase 2: 배치(씬마다 따로 뽑기면 씬)마다 이어지는 뽑기 상태와, 이 배치에서 이미 알린 참고 문구.
+    // 배치(씬마다 따로 뽑기면 씬)마다 이어지는 뽑기 상태와, 이 배치에서 이미 알린 참고 문구.
     // 이어서 생성한 배치는 앱이 죽기 전의 상태에서 이어 간다 (처음부터 뽑으면 순차 조각·슬롯이 앞 장을 되풀이한다)
     const resumeDraw = batch.resumeDraw
     // 순차 조각은 화면 설정으로 누른 배치면 앞 배치들이 넘긴 줄에서 이어 간다 (순차 슬롯·변형처럼 — 그림이 나온 장만 넘긴다)
@@ -1592,7 +1592,7 @@ export const useGeneration = create<GenerationState>()((set, get) => {
           return outcome
         }
         // 재시도 대상은 네트워크 요청뿐 — 응답을 받은 뒤의 저장 오류로 다시 요청(이중 과금)하지 않는다
-        projectItemStarted(item) // ── Phase 5
+        projectItemStarted(item)
         const { got, fatal } = await sendItem(
           batch,
           item,
@@ -1653,7 +1653,7 @@ export const useGeneration = create<GenerationState>()((set, get) => {
           timing.receivedBytes += result.stats.receivedBytes
           post = keepReceived(batch, item, { key, i, seed, composed, inputs, got, timing, received })
           // 중지로 기다림이 먼저 끝난 뒤 저장이 실패해도 처리되지 않은 오류로 남지 않게 한다
-          post.catch(() => projectItemFailed(item)) // ── Phase 5: 저장 실패면 그 장은 실패 (그 밖에는 그대로 무시)
+          post.catch(() => projectItemFailed(item)) // 저장 실패면 그 장은 실패 (그 밖에는 그대로 무시)
         }
 
         // 중지를 눌렀으면 간격을 기다리지 않는다 (받은 장을 저장한 뒤 다음 차례에서 멈춘다)
@@ -1836,7 +1836,7 @@ export const useGeneration = create<GenerationState>()((set, get) => {
       n += cancelSavedProject(projectId)
       return n
     },
-    // ── Phase 5: 미리 만든 배치 — buildBatch 대신 받은 배치를 그대로 runQueue/대기열에 (간격·중지·대기열 취소는 같다)
+    // 미리 만든 배치(프로젝트) — buildBatch 대신 받은 배치를 그대로 runQueue/대기열에 (간격·중지·대기열 취소는 같다)
     enqueueBatches: async (batches) => {
       if (!batches.length) return false
       const token = preflight(() => {
@@ -1973,7 +1973,7 @@ export const useGeneration = create<GenerationState>()((set, get) => {
         queueStore.resumed(e.batch.id)
         // 이어서 뽑을 씬 장은 다시 이 배치가 가져간 것으로 표시한다 (예약은 처음 누를 때 이미 0으로 줄었다)
         for (const item of plan) if (item.scene?.reserved) claim(item.scene.id, 1)
-        projectItemsQueued(plan) // ── Phase 5: 다시 돌릴 프로젝트 장만 대기로 센다 (다시 보내지 않는 "확인 필요" 장은 빼고)
+        projectItemsQueued(plan) // 다시 돌릴 프로젝트 장만 대기로 센다 (다시 보내지 않는 "확인 필요" 장은 빼고)
         const resumeDraw = resumeDrawFor(e.draw, plan)
         batches.push({
           ...e.batch,

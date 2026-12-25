@@ -1,6 +1,6 @@
 /// <reference types="node" />
 /**
- * 0.14 점검 마무리 (출연·설정 적용) — 설정 적용 되돌리기의 순서 자리(C5), 그때 출연 설정이 다시 만드는 캐릭터의 폴더,
+ * 출연·설정 적용 — 설정 적용 되돌리기의 순서 자리, 그때 출연 설정이 다시 만드는 캐릭터의 폴더,
  * 출연 세트의 "지워진 캐릭터 n개" 세기와 후보가 모두 지워진 뽑기 슬롯.
  * 네트워크는 부르지 않는다.
  */
@@ -108,7 +108,7 @@ const nextOf = (id: number): string | null | undefined => {
 
 beforeEach(() => seed())
 
-describe('C5 설정 적용 되돌리기와 "순서 처음부터"', () => {
+describe('설정 적용 되돌리기와 "순서 처음부터"', () => {
   it('does not bring back a slot position that 순서 처음부터 reset after the apply (same as the slot-delete and cast-set undos)', () => {
     expect(nextOf(77)).toBe('유령')
     expect(applyImport(IMAGE, new Set(['chars']), null).undoable).toBe(true)

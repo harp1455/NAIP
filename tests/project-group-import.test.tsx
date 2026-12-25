@@ -1,6 +1,6 @@
 /// <reference types="node" />
 /**
- * 0.14 프로젝트 탭 남은 손질 (v014d) —
+ * 프로젝트 탭 — 변형 그룹·세트 넣기:
  * 1. 한 캐릭터의 변형 그룹을 넣어도 그 태그는 그 캐릭터 조합에만 (새 값은 공용 태그를 비우고 그 캐릭터 전용으로)
  * 2. 한글 이름 항목이 프롬프트에서 지어낸 파일 이름 때문에 이름이 다른 있던 값에 합쳐지지 않는다 (괄호 안 파일 이름이
  *    같아 합칠 때는 질문이 그룹 항목 이름을 함께 보인다)
@@ -90,7 +90,7 @@ const face: VariationGroup = {
   ]
 }
 
-/** 검사관 시나리오: 민지(라이브러리 501) · 하늘(프로젝트 전용 남자) · 유령(라이브러리에서 지운 캐릭터). 표정 축: 기본 · 웃음(민지 전용 적어 둠) */
+/** 시나리오: 민지(라이브러리 501) · 하늘(프로젝트 전용 남자) · 유령(라이브러리에서 지운 캐릭터). 표정 축: 기본 · 웃음(민지 전용 적어 둠) */
 function probe(): Project {
   const p = createProject('검사', {}, 1000)
   p.id = 'P'
@@ -229,7 +229,7 @@ describe('2. Korean item names are not merged by a slug made up from the prompt'
     return applyAxisTemplate(p, AXIS_TEMPLATES.find((t) => t.id === 'expression-basic')!).project
   }
 
-  it('the checker probe: 미소 / 깜짝 become their own values instead of rewriting 웃음 / 놀람', () => {
+  it('미소 / 깜짝 become their own values instead of rewriting 웃음 / 놀람', () => {
     const p = withBasicSet()
     const t = minji(p, korean)
     const axis = templateTarget(p, t)!
@@ -264,7 +264,7 @@ describe('2. Korean item names are not merged by a slug made up from the prompt'
 })
 
 describe('3. undoing "이 그림 채택 · 나머지 탈락" brings back 재생성 필요', () => {
-  it('the checker probe: redo true → adopt → undo gives redo true again', () => {
+  it('redo true → adopt → undo gives redo true again', () => {
     const it0 = { ...item('k', ['unreviewed', 'unreviewed', 'hold']), redo: true }
     const r = adoptRejectRest(it0, it0.images[0].id)
     expect(r.item.redo).toBeUndefined()

@@ -52,7 +52,7 @@ export interface ImageRow {
   extra: string | null
 }
 
-/** ── Phase 5: 분류로 배정한 그림 id를 적어 두는 app_kv 열쇠 앞부분 (noteAssigned) */
+/** 프로젝트: 분류로 배정한 그림 id를 적어 두는 app_kv 열쇠 앞부분 (noteAssigned) */
 const ASSIGNED_PREFIX = 'project-assigned:'
 
 /** 열로 따로 두는 HistoryMeta 필드. 나머지는 extra JSON으로 보존한다 */
@@ -259,7 +259,7 @@ export function createHistoryRepo(driver: SqlDriver, files: FileStore) {
   }
   const toMetas = (rows: ImageRow[]): Promise<HistoryMeta[]> =>
     Promise.all(rows.map(async (r) => rowToMeta(r, await thumbUrl(r))))
-  /** ── Phase 5: 이 실행(앱 프로세스)에서 적은 배정 (noteAssigned) — 그 프로젝트 기록이 디스크에 닿았는지 아직 알 수 없다 */
+  /** 프로젝트: 이 실행(앱 프로세스)에서 적은 배정 (noteAssigned) — 그 프로젝트 기록이 디스크에 닿았는지 아직 알 수 없다 */
   const notedThisRun = new Set<string>()
 
   const repo = {
@@ -368,7 +368,7 @@ export function createHistoryRepo(driver: SqlDriver, files: FileStore) {
       return Number(row?.n ?? 0)
     },
 
-    /** ── Phase 5: id가 afterId보다 큰(더 나중에 만든) 그림 중 프로젝트 분류 표시가 있는 것 */
+    /** id가 afterId보다 큰(더 나중에 만든) 그림 중 프로젝트 분류 표시가 있는 것 */
     async taggedSince(afterId: number): Promise<HistoryMeta[]> {
       const rows = await driver.query<ImageRow>(
         `SELECT * FROM images WHERE id > ? AND extra LIKE '%"project":%' ORDER BY id ASC`,
@@ -378,7 +378,7 @@ export function createHistoryRepo(driver: SqlDriver, files: FileStore) {
     },
 
     /**
-     * ── Phase 5: 분류로 프로젝트에 배정하는 그림 id를 적어 둔다 (app_kv, 분류 표시를 쓰기 전에). 프로젝트 기록(localStorage)은
+     * 분류로 프로젝트에 배정하는 그림 id를 적어 둔다 (app_kv, 분류 표시를 쓰기 전에). 프로젝트 기록(localStorage)은
      * 늦게 디스크에 쓰여, 그 전에 앱이 죽으면 표시만 남는다 — 이 그림들은 id가 오래돼 taggedSince로는 찾지 못한다
      */
     async noteAssigned(ids: number[]): Promise<void> {

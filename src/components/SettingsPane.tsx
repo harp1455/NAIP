@@ -19,7 +19,7 @@ import { confirmStopWork } from './remote/stopWork'
 import { Button, IconButton, Row, Select, SliderRow, TextInput, Toggle } from './ui'
 import { useDeleteImages } from './DeleteImagesDialog'
 
-// ── Phase 4: 백업·복원 화면은 열 때만 불러온다 (src/backup 이 첫 화면 번들에 들어가지 않게)
+// 백업·복원 화면은 열 때만 불러온다 (src/backup 이 첫 화면 번들에 들어가지 않게)
 const BackupSheet = lazy(() => import('./BackupSheet'))
 
 const LIMITS = [0, 200, 500, 1000, 3000].map((value) => ({
@@ -265,7 +265,7 @@ export function SettingsPane(): ReactNode {
   }, [s.secretsLoaded, s.token]) // eslint-disable-line react-hooks/exhaustive-deps
   const [show, setShow] = useState(false)
   const [checking, setChecking] = useState(false)
-  // ── Phase 4. 'full': 백업 알림 카드에서 열어 전체 백업을 골라 둔다
+  // 백업·복원 화면 — 'full': 백업 알림 카드에서 열어 전체 백업을 골라 둔다
   const [backupOpen, setBackupOpen] = useState<false | 'light' | 'full'>(false)
   const lastBackup = useLastBackup()
   const anlas = anlasOf(s.subscription)
@@ -458,7 +458,7 @@ export function SettingsPane(): ReactNode {
         <UpdateGroup />
 
         <Group title="데이터">
-          {/* ── Phase 4: 예전 JSON 백업 줄 대신 백업·복원 화면 (예전 JSON 백업·NAIS3 .nais 도 거기서 연다) */}
+          {/* 예전 JSON 백업 줄 대신 백업·복원 화면 (예전 JSON 백업·NAIS3 .nais 도 거기서 연다) */}
           <Row
             label="백업·복원"
             hint={
@@ -484,7 +484,7 @@ export function SettingsPane(): ReactNode {
               variant="danger"
               disabled={!history.total}
               // 프로젝트에 든 그림이 있으면 무엇이 함께 사라지는지 알리고, 남기고 지우기를 기본으로 묻는다.
-              // 모두 지우기로 정하면 그 뒤에 진행 중인 R2 올리기·내보내기를 묻고 멈춘다 (Z16)
+              // 모두 지우기로 정하면 그 뒤에 진행 중인 R2 올리기·내보내기를 묻고 멈춘다
               onClick={() => void del.askClear(() => confirmStopWork(null))}
             >
               모두 삭제

@@ -244,7 +244,7 @@ public final class GenerationJobCheck {
 
     // ── 시나리오 ───────────────────────────────────────────────────────────
 
-    /** C17 (a) 의 바탕: 띄우자마자 끝나도(onStartCommand 전에 stopJob) startForeground 를 먼저 부르고 내린다 */
+    /** 시간 한도 뒤 다시 띄우기의 바탕: 띄우자마자 끝나도(onStartCommand 전에 stopJob) startForeground 를 먼저 부르고 내린다 */
     static void stopBeforeStartCommand() {
         Sys sys = new Sys();
         sys.resume();
@@ -255,7 +255,7 @@ public final class GenerationJobCheck {
         check(sys.log.indexOf("foreground") >= 0 && sys.log.indexOf("foreground") < sys.log.indexOf("stopped#1"), "startForeground must come first " + sys.log);
     }
 
-    /** C17 (a): 시간 한도 뒤 앱을 열어 다시 띄우는 사이에 생성이 끝났다 */
+    /** 시간 한도 뒤 앱을 열어 다시 띄우는 사이에 생성이 끝났다 */
     static void stopRacesRestartOnResume() {
         Sys sys = runningInBackground();
         sys.timeout();
@@ -266,7 +266,7 @@ public final class GenerationJobCheck {
         settled(sys, "stopRacesRestartOnResume");
     }
 
-    /** C17 (b): 생성이 먼저 끝났으면 앱을 열어도 서비스를 다시 띄우지 않는다 (남은 진행 알림·wake lock 없음) */
+    /** 생성이 먼저 끝났으면 앱을 열어도 서비스를 다시 띄우지 않는다 (남은 진행 알림·wake lock 없음) */
     static void stopBeforeResumeDoesNotRestart() {
         Sys sys = runningInBackground();
         sys.timeout();

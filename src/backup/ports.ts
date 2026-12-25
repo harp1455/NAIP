@@ -1,5 +1,5 @@
 /**
- * 히스토리 포트 — Phase 3 저장소(SQLite 행 + 앱 전용 폴더의 원본·썸네일 파일) 위의
+ * 히스토리 포트 — 히스토리 저장소(SQLite 행 + 앱 전용 폴더의 원본·썸네일 파일) 위의
  * HistoryExportPort / HistoryImportPort.
  *
  * - 기록은 행을 HistoryMeta 로 되돌린 것 그대로(snap·sent(cast 포함)·parentId·saved·unsaved·requestId 와

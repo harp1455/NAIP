@@ -1,6 +1,6 @@
 /// <reference types="node" />
 /**
- * 0.14 캐릭터 화면 접기 — 접힘 기억(naip-sections), 접은 머리의 요약·경고, "모두 접기".
+ * 캐릭터 화면 접기 — 접힘 기억(naip-sections), 접은 머리의 요약·경고, "모두 접기".
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 

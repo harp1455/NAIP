@@ -6,7 +6,7 @@ import { filterToQuery, matchesSearch, searchTerms, searchText, thumbPathFor } f
 import { forgetLegacy, legacyPending } from '../storage/legacy'
 import { useSettings } from './settings'
 import { toast } from './toast'
-import { forgetAllProjectImages, projectKeptImageIds, UNDO_KEEP_MS, useProjects } from '../project/store' // ── Phase 5
+import { forgetAllProjectImages, projectKeptImageIds, UNDO_KEEP_MS, useProjects } from '../project/store'
 import type { Project } from '../project/types'
 
 /** 한 번에 읽는 장수 (최신순 커서 페이지) */
@@ -127,7 +127,7 @@ interface HistoryState {
 const repaired = new Set<number>()
 
 /**
- * ── Phase 5: 넣는 중인 그림과, 프로젝트 분류 표시가 있는데 아직 그 프로젝트에 들어가지 않은 그림 (id → 프로젝트 id, 표시가
+ * 프로젝트: 넣는 중인 그림과, 프로젝트 분류 표시가 있는데 아직 그 프로젝트에 들어가지 않은 그림 (id → 프로젝트 id, 표시가
  * 없으면 null). 보관 한도 정리에서 지우지 않는다 — 생성한 프로젝트 그림은 add가 끝난 뒤에야 조합에 들어가는데
  * (projectItemLanded), 그 사이 따로 넣은 그림(디렉터 도구 결과 등)의 정리가 그것을 지우면 과금한 그림이 사라지고
  * 조합은 지운 그림을 가리킨다
@@ -466,7 +466,7 @@ export const useHistory = create<HistoryState>()((set, get) => ({
         }
       })
       // 보관 한도를 넘으면 즐겨찾기를 뺀 오래된 것부터 정리.
-      // ── Phase 5: 프로젝트 그림(탈락 제외)·내보낸 그림은 자동으로 지우지 않는다 — 사용자가 직접 지울 때만
+      // 프로젝트 그림(탈락 제외)·내보낸 그림은 자동으로 지우지 않는다 — 사용자가 직접 지울 때만
       const limit = useSettings.getState().historyLimit
       // 정리가 실패해도 그림은 이미 저장됐다 — add를 실패로 끝내면 생성이 받은(과금한) 그림을 못 넣은 것으로 보고 멈춘다
       if (limit > 0) {
@@ -498,7 +498,7 @@ export const useHistory = create<HistoryState>()((set, get) => ({
     await (await getStorage()).history.remove(ids)
     // 이전 히스토리 옮기기가 끝나기 전이면 예전 저장소에서도 지운다 — 다음 옮기기에서 되살아나지 않게
     await forgetLegacy(ids).catch((e: unknown) => console.warn('이전 히스토리에서 지우지 못했습니다', e))
-    useProjects.getState().forgetImages(ids) // ── Phase 5: 지운 그림을 프로젝트 조합에서도 뺀다
+    useProjects.getState().forgetImages(ids) // 지운 그림을 프로젝트 조합에서도 뺀다
     for (const id of ids) unfavKept.delete(id)
     const gone = new Set(ids)
     set((s) => {
@@ -518,7 +518,7 @@ export const useHistory = create<HistoryState>()((set, get) => ({
     const moved = (await legacyPending()) ? await history.ids({}) : []
     await history.clear()
     if (moved.length) await forgetLegacy(moved).catch((e: unknown) => console.warn('이전 히스토리에서 지우지 못했습니다', e))
-    forgetAllProjectImages() // ── Phase 5
+    forgetAllProjectImages()
     unfavKept.clear()
     recentGeneration++
     set({ items: [], recent: [], recentHasMore: false, total: 0, hasMore: false, viewing: null, matchCount: get().filter ? 0 : null })

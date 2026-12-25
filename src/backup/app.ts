@@ -1,5 +1,5 @@
 /**
- * 백업·복원 화면(components/BackupSheet)과 앱을 잇는 곳 — 스토어, Phase 3 히스토리 저장소, 파일 고르기·쓰기를 묶는다.
+ * 백업·복원 화면(components/BackupSheet)과 앱을 잇는 곳 — 스토어, 히스토리 저장소(SQLite + 파일), 파일 고르기·쓰기를 묶는다.
  * 이 모듈과 src/backup 전체는 설정에서 백업 화면을 열 때 동적 import 로만 불린다 (첫 화면 번들에 넣지 않는다).
  *
  * 지키는 것:
@@ -253,7 +253,7 @@ function dedupe(problems: EntryProblem[]): EntryProblem[] {
  * 파일 종류를 가려 열고, 복원 미리보기에 필요한 것을 모두 읽는다:
  * .naipbackup 은 히스토리 원본을 뺀 모든 항목의 체크섬을 끝까지 확인(verify)하고 섹션을 읽는다(손상된 섹션은 빠진다 —
  * 원본은 크기만 보고, 넣을 때 한 장씩 확인한다),
- * .nais 는 NAIS3 변환 보고서를 만든다. 어느 쪽이든 캐릭터는 Phase 2 형식으로 옮긴다(normalizeBackupData).
+ * .nais 는 NAIS3 변환 보고서를 만든다. 어느 쪽이든 캐릭터는 지금 형식(3분할·출연 슬롯)으로 옮긴다(normalizeBackupData).
  */
 export async function openRestoreSource(
   file: { name: string; source: ByteSource; close?: () => Promise<void> },

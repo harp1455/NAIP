@@ -1,4 +1,4 @@
-// 0.14 프로젝트 탭 손질 — 지운 라이브러리 캐릭터 경고, 빠른 선별(이 그림 채택 · 나머지 탈락, 보류만 남은 것 탈락)과 되돌리기,
+// 프로젝트 탭 — 지운 라이브러리 캐릭터 경고, 빠른 선별(이 그림 채택 · 나머지 탈락, 보류만 남은 것 탈락)과 되돌리기,
 // 제외 규칙·덮어쓰기 시트의 저장하지 않은 내용, 변수 칩, 캐릭터 변형 그룹에서 축 가져오기
 import { describe, expect, it } from 'vitest'
 import type { CastCharacter, VariationGroup } from '../src/nai/cast'
@@ -311,7 +311,7 @@ describe('axis from a character variation group', () => {
   })
 
   it('groupValues turns items into values with names, slugs and prompts', () => {
-    // 프롬프트에서 지어낸 파일 이름은 slugAuto (같은 값을 찾을 때 보지 않는다 — v014d)
+    // 프롬프트에서 지어낸 파일 이름은 slugAuto (같은 값을 찾을 때 보지 않는다)
     expect(groupValues(faceGroup)).toEqual([
       { label: '웃음', slug: 'smile', slugAuto: true, prompt: 'smile, open mouth' },
       { label: '울음', slug: 'cry', prompt: 'crying, tears' },
@@ -363,7 +363,7 @@ describe('axis from a character variation group', () => {
     const r1 = applyAxisTemplate(p, mine)
     const outfit = r1.project.axes.find((a) => a.kind === 'outfit')!
     expect(outfit.name).toBe('복장')
-    // 새 값의 태그는 민지 전용, 공용 태그는 비어 있다 (v014d — 지수 조합에 민지의 리본이 붙지 않게)
+    // 새 값의 태그는 민지 전용, 공용 태그는 비어 있다 (지수 조합에 민지의 리본이 붙지 않게)
     expect(outfit.values.map((v) => [v.label, v.slug, v.prompt, v.perCharacter])).toEqual([
       ['교복', 'school_uniform', '', { A: 'school uniform, red ribbon' }],
       ['사복', 'casual', '', { A: 'casual' }]

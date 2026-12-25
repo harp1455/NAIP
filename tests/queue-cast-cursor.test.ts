@@ -4,7 +4,7 @@
  * - 이미지가 한 장이라도 나온 배치만 다음 차례로 넘긴다 (보내기 전에 멈춘 배치·실패한 배치는 차례를 쓰지 않는다)
  * - 앱을 다시 열어도 이어 간다 (캐릭터 스토어에 저장)
  * - 이어서 생성은 처음 돌 때의 자리로 뽑고, 두 번 넘기지 않는다
- * - 장마다 뽑는 순차도 (0.14부터) 그림이 나온 장마다 한 칸씩 — 1장씩 눌러도 다음 차례로
+ * - 장마다 뽑는 순차도 그림이 나온 장마다 한 칸씩 — 1장씩 눌러도 다음 차례로
  * 네트워크는 흉내 낸다 — 실제 NovelAI API는 부르지 않는다.
  */
 import 'fake-indexeddb/auto'
@@ -175,7 +175,7 @@ describe('once-per-batch sequences continue across batches', () => {
     expect(await press(1)).toEqual(['char A, uniform'])
   }, 20000)
 
-  it('per-image sequences continue from where the last batch left off (0.14)', async () => {
+  it('per-image sequences continue from where the last batch left off', async () => {
     cast([seqSlot()], { scope: 'image' }, [char(1, 'A', [{ ...outfit, perBatch: false }]), char(2, 'B'), char(3, 'C')])
     expect(await press(3)).toEqual(['char A, uniform', 'char B', 'char C'])
     expect(await press(2)).toEqual(['char A, swimsuit', 'char B'])

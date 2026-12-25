@@ -27,11 +27,11 @@ interface NaipNativePlugin extends Plugin {
     fileName: string
     mimeType: string
     folder?: string
-    /** ── Phase 5: "a/b" 여러 단계 하위 폴더 (folder 대신) + 이 앱이 만든 같은 파일 덮어쓰기 */
+    /** 프로젝트 내보내기: "a/b" 여러 단계 하위 폴더 (folder 대신) + 이 앱이 만든 같은 파일 덮어쓰기 */
     path?: string
     overwrite?: boolean
   }): Promise<{ uri: string } & Partial<NativeSaved>>
-  // ── Phase 5: 내보내기 목록 파일(Download/NAIP/…)과 이미 저장한 파일 목록
+  // 프로젝트 내보내기: 목록 파일(Download/NAIP/…)과 이미 저장한 파일 목록
   saveTextFile(opts: { text: string; fileName: string; mimeType: string; path?: string; overwrite?: boolean }): Promise<NativeSaved>
   listSaved(opts: { path?: string }): Promise<{ paths: string[] }>
   /** 이 앱이 Pictures/NAIP 아래에 저장한 파일 하나를 지운다 (이 앱 것이 아니면 deleted: false) */
@@ -408,7 +408,7 @@ export async function copyText(text: string, label = 'NAIP'): Promise<void> {
   else await navigator.clipboard.writeText(text)
 }
 
-// ── Phase 5: 에셋 내보내기 — 여러 단계 하위 폴더(Pictures/NAIP/a/b)·덮어쓰기·목록 파일(Download/NAIP/…) ──────
+// ── 에셋 내보내기 — 여러 단계 하위 폴더(Pictures/NAIP/a/b)·덮어쓰기·목록 파일(Download/NAIP/…) ──────
 
 /** 네이티브 저장 결과 — path는 Pictures/NAIP(또는 Download/NAIP) 아래의 실제 경로 */
 export interface NativeSaved {

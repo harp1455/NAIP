@@ -1,6 +1,6 @@
 /// <reference types="node" />
 /**
- * 0.14 생성 막대·프롬프트 화면 — 실패한 장 다시 생성, 최근 가변 프롬프트, 진행 수, Medium 스텝 잠금.
+ * 생성 막대·프롬프트 화면 — 실패한 장 다시 생성, 최근 가변 프롬프트, 진행 수, Medium 스텝 잠금.
  * 네트워크는 흉내 낸다 — 실제 NovelAI API는 부르지 않는다.
  */
 import 'fake-indexeddb/auto'

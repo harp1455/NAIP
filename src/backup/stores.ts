@@ -1,12 +1,12 @@
 /**
  * 지금 스토어 ↔ BackupData 어댑터. 스토어 필드를 이름으로 고르지 않고 "함수가 아닌 상태"를
- * 통째로 담으므로, Phase 2 처럼 캐릭터 스토어에 필드가 늘어도 그대로 백업·복원된다.
- * 히스토리는 여기서 다루지 않는다 — Phase 3 저장소 위의 포트는 ports.ts.
+ * 통째로 담으므로, 출연 슬롯·변형처럼 캐릭터 스토어에 필드가 늘어도 그대로 백업·복원된다.
+ * 히스토리는 여기서 다루지 않는다 — 히스토리 저장소(SQLite + 파일) 위의 포트는 ports.ts.
  *
- * Phase 4 UI 에서 더한 것:
+ * 그 밖에:
  * - 에셋 프로젝트(useProjects, localStorage naip-projects)를 불투명한 섹션으로 담고 되살린다.
  * - 바이브·레퍼런스·마스크 스토어는 IndexedDB 에서 비동기로 살아나므로 모으기 전에 기다린다(waitHydrated).
- * - 들어오는 데이터는 normalizeBackupData 를 거친다: 캐릭터는 Phase 2 의 migrateCharacters 로
+ * - 들어오는 데이터는 normalizeBackupData 를 거친다: 캐릭터는 migrateCharacters 로
  *   (예전 prompt 한 칸·cast 목록 → 3분할·고정 슬롯), 설정에서는 실행 중에만 쓰는 값을 뺀다.
  * - 스토어에 넣을 때 그 스토어의 함수(동작) 이름과 겹치는 키는 버린다 (조작된 백업이 앱을 깨지 않게).
  *   지금 스토어에 없는 키와 지금 값과 형식이 다른 값(글자여야 할 칸의 숫자 등)도 넣지 않는다 (typedPatch — 그 칸은 지금 값 그대로).
@@ -190,7 +190,7 @@ export function collectStoreData(): BackupData {
     charRefs: { charRefs: refs.charRefs as unknown as BackupItem[] },
     tagUsage: dataOf(useTagUsage.getState()) as BackupData['tagUsage'],
     masks: dataOf(useMasks.getState()) as BackupData['masks'],
-    // ── Phase 4 UI: 에셋 프로젝트 (불투명 — projects·activeId·presets 와 앞으로 늘어날 필드)
+    // 에셋 프로젝트 (불투명 — projects·activeId·presets 와 앞으로 늘어날 필드)
     projects: dataOf(useProjects.getState()) as BackupData['projects']
   }
 }
@@ -200,7 +200,7 @@ export function collectStoreData(): BackupData {
 const CHARACTER_KEYS = ['folders', 'characters', 'slots', 'options', 'cursors', 'castSets']
 
 /**
- * 캐릭터 섹션을 지금 형식(Phase 2)으로 — migrateCharacters 를 거친다(잃는 내용 없음):
+ * 캐릭터 섹션을 지금 형식(3분할·출연 슬롯)으로 — migrateCharacters 를 거친다(잃는 내용 없음):
  * 예전 prompt 한 칸 → 고정(base), 예전 출연 목록 cast → 같은 순서의 고정 슬롯.
  * 캐릭터와 섹션에 있던 모르는 필드(더 새로운 앱이 더한 것)는 그대로 둔다. version·cast 는 뺀다.
  * 순차의 순서 자리(cursors)는 백업에 있을 때만 넣는다 — 없는 예전 백업은 지금 자리를 건드리지 않는다.
@@ -265,7 +265,7 @@ function withCleanResolutions(v: Obj): Obj {
 
 /**
  * 백업·.nais·예전 JSON 에서 읽은 데이터를 복원 계획 전에 다듬는다 (어느 형식에서 왔든 같은 길).
- * 계획(planRestore)이 Phase 2 슬롯의 캐릭터 id 를 고치려면 캐릭터가 먼저 지금 형식이어야 한다.
+ * 계획(planRestore)이 출연 슬롯의 캐릭터 id 를 고치려면 캐릭터가 먼저 지금 형식이어야 한다.
  */
 export function normalizeBackupData(data: BackupData): BackupData {
   const out: BackupData = { ...data }

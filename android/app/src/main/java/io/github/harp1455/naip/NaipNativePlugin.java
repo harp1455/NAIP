@@ -55,10 +55,10 @@ import java.util.concurrent.ExecutorService;
 /**
  * 웹뷰에서 할 수 없는 일을 맡는다 (src/lib/native.ts 와 짝):
  * - saveToGallery: MediaStore로 Pictures/NAIP[/하위폴더] 에 저장 (Android 10+ 는 권한 불필요)
- *   (Phase 5) path로 여러 단계 하위 폴더, overwrite로 이 앱이 만든 같은 파일을 덮어쓰기
- * - saveTextFile (Phase 5): 글 파일(내보내기 목록)을 Download/NAIP[/하위폴더] 에 저장
+ *   (프로젝트 내보내기) path로 여러 단계 하위 폴더, overwrite로 이 앱이 만든 같은 파일을 덮어쓰기
+ * - saveTextFile (프로젝트 내보내기): 글 파일(내보내기 목록)을 Download/NAIP[/하위폴더] 에 저장
  *   — 안드로이드는 Pictures 아래에 사진이 아닌 파일을 넣지 못하게 하므로 다운로드 모음(MediaStore.Downloads)을 쓴다
- * - listSaved (Phase 5): 이 앱이 Pictures/NAIP 아래에 저장한 파일 경로 (내보내기 충돌 미리보기용)
+ * - listSaved (프로젝트 내보내기): 이 앱이 Pictures/NAIP 아래에 저장한 파일 경로 (내보내기 충돌 미리보기용)
  * - deleteSaved: 이 앱이 Pictures/NAIP 아래에 저장한 파일 하나를 지운다 (정리 방식에서 이름을 고친 그림의 지난 파일)
  * - setKeepAwake: 대량 생성 중 화면 꺼짐 방지
  * - httpGet / downloadUpdate / openUpdate: GitHub 릴리스에서 새 APK를 확인·다운로드(끊기면 이어 받기)하고 설치 화면을 띄운다
@@ -272,7 +272,7 @@ public class NaipNativePlugin extends Plugin {
         String fileName = call.getString("fileName");
         String mimeType = call.getString("mimeType", "image/png");
         String folder = call.getString("folder");
-        // ── Phase 5: path = "a/b" 여러 단계 하위 폴더 (단계마다 정리), overwrite = 이 앱이 만든 같은 파일을 새로 씀
+        // 프로젝트 내보내기: path = "a/b" 여러 단계 하위 폴더 (단계마다 정리), overwrite = 이 앱이 만든 같은 파일을 새로 씀
         String path = call.getString("path");
         boolean overwrite = Boolean.TRUE.equals(call.getBoolean("overwrite", false));
         if (base64 == null || fileName == null) {
@@ -301,7 +301,7 @@ public class NaipNativePlugin extends Plugin {
         });
     }
 
-    // ── Phase 5: 내보내기 저장 도우미 ─────────────────────────────────────────
+    // ── 프로젝트 내보내기 저장 도우미 ─────────────────────────────────────────
 
     /** 덮어쓰기를 바랐지만 같은 이름의 파일이 이 앱 것이 아니라(다른 앱·앱 재설치) 덮어쓸 수 없을 때 */
     static class OverwriteDenied extends Exception {
@@ -479,7 +479,7 @@ public class NaipNativePlugin extends Plugin {
         return savedResult(uri, rel, root, actual != null ? actual : fileName, false, renamed);
     }
 
-    /** ── Phase 5: 글 파일(내보내기 목록 CSV·JSON·TXT·MD)을 Download/NAIP[/path] 에 UTF-8로 저장 */
+    /** 프로젝트 내보내기: 글 파일(내보내기 목록 CSV·JSON·TXT·MD)을 Download/NAIP[/path] 에 UTF-8로 저장 */
     @PluginMethod
     public void saveTextFile(PluginCall call) {
         String text = call.getString("text");
@@ -512,7 +512,7 @@ public class NaipNativePlugin extends Plugin {
         }
     }
 
-    /** ── Phase 5: 이 앱이 Pictures/NAIP[/path] 아래에 저장한 파일의 상대 경로 (권한 없이 보이는 것은 이 앱 것뿐) */
+    /** 프로젝트 내보내기: 이 앱이 Pictures/NAIP[/path] 아래에 저장한 파일의 상대 경로 (권한 없이 보이는 것은 이 앱 것뿐) */
     @PluginMethod
     public void listSaved(PluginCall call) {
         String sub = cleanPath(call.getString("path", ""));
