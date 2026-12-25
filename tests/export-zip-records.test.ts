@@ -1,12 +1,14 @@
 /**
  * 생성해서 고르기의 ZIP 내보내기 기록 — ZIP으로만 받은 그림은 기기(갤러리)에 파일이 없다.
- * 갤러리 "아직 안 내보낸 것만"에 들어가고, 내보내기 완료로 치지 않으며, 같은 경로의 기기 파일을 제 것으로 알고 덮어쓰지 않는다
+ * 갤러리 "아직 안 내보낸 것만"에 들어가고, 같은 경로의 기기 파일을 제 것으로 알고 덮어쓰지 않는다.
+ * 내보내기 완료는 프로젝트의 저장할 곳을 따른다 — 갤러리면 갤러리 기록만, ZIP·R2(브라우저 포함)면 ZIP 기록도 완료
  */
 import { describe, expect, it } from 'vitest'
 import { addImage, emptyItem, forgetExportedPath, itemStatus, markExported, setMarks } from '../src/project/curation'
 import { exportCandidates, planExport, previousExportPath } from '../src/project/export'
-import { unexportedAdopted } from '../src/project/guide'
-import { expandMatrix } from '../src/project/matrix'
+import { describeAction, projectGuide, unexportedAdopted } from '../src/project/guide'
+import { expandMatrix, matrixTotals } from '../src/project/matrix'
+import { buildExportPlan, exportsToDevice } from '../src/project/save'
 import { createProject } from '../src/project/model'
 import type { Project } from '../src/project/types'
 
@@ -30,16 +32,51 @@ describe('ZIP-only export records', () => {
     expect(item.images[0].exported).toEqual({ path: '봄/민지.png', at: 5, bytes: 10, zip: true })
     // 칸 경로는 기기 기록만
     expect(item.slotPaths).toBeUndefined()
-    expect(itemStatus(item, 1)).toBe('adopted')
+    expect(itemStatus(item, 1, true)).toBe('adopted')
     const q: Project = { ...p, items: { [key]: item } }
-    expect(unexportedAdopted(q, expandMatrix(q).combos)).toBe(1)
+    expect(unexportedAdopted(q, expandMatrix(q).combos, true)).toBe(1)
     // 갤러리 "아직 안 내보낸 것만"에는 들어가고, 다음 ZIP의 "아직 안 내보낸 것만"에서는 빠진다
     expect(exportCandidates(q, { onlyNotExported: true, device: true })).toHaveLength(1)
     expect(exportCandidates(q, { onlyNotExported: true })).toHaveLength(0)
     // 갤러리에 저장하면 그때 완료
     const saved = markExported(item, 1, '봄/민지.png', 6)
     expect(saved.images[0].exported?.zip).toBeUndefined()
+    expect(itemStatus(saved, 1, true)).toBe('exported')
     expect(itemStatus(saved, 1)).toBe('exported')
+  })
+
+  it('count as done for a project that saves to ZIP, and as still to do for one that saves to the gallery', () => {
+    const { p, key } = project()
+    const zipped: Project = { ...p, items: { [key]: markExported(p.items[key], 1, '봄/민지.png', 5, undefined, true) } }
+    const combos = expandMatrix(zipped).combos
+    // 저장할 곳: 휴대폰은 고르지 않았으면 갤러리, 브라우저는 갤러리가 없다
+    expect(exportsToDevice({}, true)).toBe(true)
+    expect(exportsToDevice({ exportTarget: 'gallery' }, true)).toBe(true)
+    expect(exportsToDevice({ exportTarget: 'zip' }, true)).toBe(false)
+    expect(exportsToDevice({ exportTarget: 'r2' }, true)).toBe(false)
+    expect(exportsToDevice({ exportTarget: 'gallery' }, false)).toBe(false)
+    for (const target of ['zip', 'gallery'] as const) {
+      const q: Project = { ...zipped, exportTarget: target }
+      const device = exportsToDevice(q, true)
+      // 안내·행렬은 그 저장할 곳의 "아직 안 내보낸 것만"이 담을 장수와 같은 수를 센다
+      const left = buildExportPlan(q, [], { target, onlyNotExported: true, renameExported: false }, []).entries.length
+      expect(unexportedAdopted(q, combos, device)).toBe(left)
+      const guide = projectGuide(q, expandMatrix(q), device)
+      const totals = matrixTotals(q, expandMatrix(q), device)
+      if (target === 'zip') {
+        expect(left).toBe(0)
+        expect(itemStatus(q.items[key], 1, device)).toBe('exported')
+        expect(guide.actions).toEqual([{ kind: 'done' }])
+        expect(guide.step).toBe(6)
+        expect(totals.byStatus.exported).toBe(1)
+      } else {
+        expect(left).toBe(1)
+        expect(itemStatus(q.items[key], 1, device)).toBe('adopted')
+        expect(guide.actions).toEqual([{ kind: 'export', images: 1, device: true }])
+        expect(describeAction(guide.actions[0])).toBe('갤러리에 저장할 채택 그림 1장')
+        expect(totals.byStatus.adopted).toBe(1)
+      }
+    }
   })
 
   it('a gallery export does not take a same-path device file for its own (no overwrite)', () => {

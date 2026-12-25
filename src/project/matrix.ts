@@ -618,7 +618,8 @@ export interface MatrixTotals {
   byStatus: Record<AssetStatus, number>
 }
 
-export function matrixTotals(project: Project, matrix: MatrixResult): MatrixTotals {
+/** device: 저장할 곳이 휴대폰 갤러리 — 내보내기 완료를 갤러리 기록으로만 센다 (curation.itemStatus) */
+export function matrixTotals(project: Project, matrix: MatrixResult, device = false): MatrixTotals {
   const byStatus: Record<AssetStatus, number> = {
     pending: 0,
     queued: 0,
@@ -636,7 +637,7 @@ export function matrixTotals(project: Project, matrix: MatrixResult): MatrixTota
     images += combo.count
     target += combo.target
     adopted += Math.min(combo.target, curationCounts(item).adopted)
-    byStatus[itemStatus(item, combo.target)]++
+    byStatus[itemStatus(item, combo.target, device)]++
   }
   return {
     combos: matrix.combos.length,

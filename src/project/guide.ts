@@ -26,8 +26,8 @@ export type NextAction =
   | { kind: 'missing'; combos: number }
   /** 채택은 찼지만 "재생성 필요"로 표시한 조합 n개 ("실패한 것만" 계획) */
   | { kind: 'redo'; combos: number }
-  /** 채택했지만 아직 내보내지 않은 그림 n장 */
-  | { kind: 'export'; images: number }
+  /** 채택했지만 아직 내보내지 않은 그림 n장 (device: 저장할 곳이 갤러리 — ZIP으로만 받은 것도 센다) */
+  | { kind: 'export'; images: number; device?: boolean }
   /** 모든 조합을 채택하고 내보냈다 */
   | { kind: 'done' }
 
@@ -46,15 +46,24 @@ export interface ProjectGuide {
   actions: NextAction[]
 }
 
-/** 채택했지만 아직 내보내지 않은 그림 수 (행렬 안 조합만 — 내보내기 미리보기와 같은 범위. ZIP으로만 받은 것은 아직으로 — itemStatus와 같게) */
-export function unexportedAdopted(project: Project, combos: readonly Combination[]): number {
+/**
+ * 채택했지만 아직 내보내지 않은 그림 수 (행렬 안 조합만 — 내보내기 미리보기와 같은 범위).
+ * device: 저장할 곳이 갤러리 — ZIP으로만 받은 것도 아직으로 센다 (itemStatus, 갤러리의 "아직 안 내보낸 것만"과 같게).
+ * 아니면 ZIP으로 받은 것도 내보낸 것 (ZIP의 "아직 안 내보낸 것만"과 같게)
+ */
+export function unexportedAdopted(project: Project, combos: readonly Combination[], device = false): number {
   let n = 0
-  for (const c of combos) for (const img of project.items[c.key]?.images ?? []) if (img.mark === 'adopted' && (!img.exported || img.exported.zip)) n++
+  for (const c of combos) {
+    for (const img of project.items[c.key]?.images ?? []) if (img.mark === 'adopted' && (!img.exported || (device && img.exported.zip))) n++
+  }
   return n
 }
 
-/** 지금 단계와 다음에 할 일. 이미 펼친 행렬이 있으면 넘겨서 다시 펼치지 않게 (선택 없이 펼친 것) */
-export function projectGuide(project: Project, matrix: MatrixResult = expandMatrix(project)): ProjectGuide {
+/**
+ * 지금 단계와 다음에 할 일. 이미 펼친 행렬이 있으면 넘겨서 다시 펼치지 않게 (선택 없이 펼친 것).
+ * device: 이 프로젝트의 저장할 곳이 휴대폰 갤러리 (save.exportsToDevice — 내보내기 완료를 갤러리 기록으로만 센다)
+ */
+export function projectGuide(project: Project, matrix: MatrixResult = expandMatrix(project), device = false): ProjectGuide {
   const setupSteps: StepState[] = ['done', 'now', 'todo', 'todo', 'todo']
   if (matrix.tooMany) return { step: 2, steps: setupSteps, actions: [{ kind: 'tooMany' }] }
   if (!matrix.combos.length) return { step: 2, steps: setupSteps, actions: [{ kind: 'setup' }] }
@@ -77,7 +86,8 @@ export function projectGuide(project: Project, matrix: MatrixResult = expandMatr
     if (missingFor(item, c.target, true) > 0) missing++
     else if (status === 'redo') redo++
   }
-  const exportable = unexportedAdopted(project, matrix.combos)
+  const exportable = unexportedAdopted(project, matrix.combos, device)
+  const exportAction: NextAction = { kind: 'export', images: exportable, ...(device ? { device: true } : {}) }
   const actions: NextAction[] = []
   let step: number
   if (!touched) {
@@ -96,7 +106,7 @@ export function projectGuide(project: Project, matrix: MatrixResult = expandMatr
     actions.push({ kind: 'redo', combos: redo })
     step = 3
   } else if (exportable) {
-    actions.push({ kind: 'export', images: exportable })
+    actions.push(exportAction)
     step = 5
   } else {
     actions.push({ kind: 'done' })
@@ -106,7 +116,7 @@ export function projectGuide(project: Project, matrix: MatrixResult = expandMatr
   // (생성 중에도 다 만든 조합은 고를 수 있고, "부족한 것만"은 대기·생성 중인 장을 빼고 센다)
   const first = actions[0].kind
   if (missing && first !== 'missing' && first !== 'generate') actions.push({ kind: 'missing', combos: missing })
-  if (exportable && first !== 'export') actions.push({ kind: 'export', images: exportable })
+  if (exportable && first !== 'export') actions.push(exportAction)
   if (inFlight && first !== 'running') actions.push({ kind: 'running', images: inFlight })
   // 막대: 지금 단계 말고도 남은 일이 있는 단계는 "진행 중"으로 (초록 = 정말 끝난 단계만)
   const generateLeft = !touched || missing > 0 || redo > 0 || inFlight > 0
@@ -165,7 +175,7 @@ export function describeAction(a: NextAction): string {
     case 'redo':
       return `재생성 필요로 표시한 조합 ${a.combos}개`
     case 'export':
-      return `내보낼 채택 그림 ${a.images}장`
+      return a.device ? `갤러리에 저장할 채택 그림 ${a.images}장` : `내보낼 채택 그림 ${a.images}장`
     case 'done':
       return '모든 조합을 채택하고 내보냈습니다'
   }

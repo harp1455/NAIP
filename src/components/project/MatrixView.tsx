@@ -30,6 +30,7 @@ import {
   type PlanMode,
   type Project
 } from '../../project'
+import { exportsToDevice } from '../../project/save'
 import { useSettings } from '../../stores/settings'
 import { Button, Empty, Select } from '../ui'
 import { ProgressBar, StatusBadge, STATUS_STYLE, Thumb, useKept, useKeptScroll, useMetas } from './common'
@@ -52,8 +53,10 @@ export function MatrixView(props: { project: Project; onEdit: () => void; onExpo
   // 행렬은 축·캐릭터·규칙·기본값만으로 정해진다 — 생성 중 그림이 들어올 때마다(항목만 바뀜) 다시 펼치지 않는다
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const matrix = useMemo(() => expandMatrix(p), [characters, projectAxisList, exclusions, overrides, defaults, limits, params])
-  const totals = useMemo(() => matrixTotals(p, matrix), [p, matrix])
-  const guide = useMemo(() => projectGuide(p, matrix), [p, matrix])
+  // 저장할 곳이 갤러리면 갤러리에 저장한 것만 내보내기 완료로 (ZIP·R2로 받는 프로젝트는 ZIP도 완료)
+  const device = exportsToDevice(p)
+  const totals = useMemo(() => matrixTotals(p, matrix, device), [p, matrix, device])
+  const guide = useMemo(() => projectGuide(p, matrix, device), [p, matrix, device])
   const orphans = useMemo(() => orphanItems(p, matrix), [p, matrix])
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const axes = useMemo(() => projectAxes(p), [characters, projectAxisList])
@@ -81,7 +84,7 @@ export function MatrixView(props: { project: Project; onEdit: () => void; onExpo
   const shown = matrix.combos.filter(
     (c) =>
       Object.entries(filter).every(([a, v]) => !v || c.coords[a] === v) &&
-      (!status || itemStatus(p.items[c.key], c.target) === status)
+      (!status || itemStatus(p.items[c.key], c.target, device) === status)
   )
   const visible = shown.length > limit ? shown.slice(0, limit) : shown
   const reps = visible.map((c) => representativeOf(p.items[c.key])?.id).filter((id): id is number => id !== undefined)
@@ -304,6 +307,7 @@ export function MatrixView(props: { project: Project; onEdit: () => void; onExpo
                           // 묶음 머리에 첫 축 값이 있으니 칸에는 나머지만
                           name={groupAxis ? c.picks.slice(1).map((x) => x.value.label).join(' · ') : c.label}
                           meta={metas.get(representativeOf(p.items[c.key])?.id ?? -1)}
+                          device={device}
                           onOpen={openCell}
                         />
                       ))}
@@ -412,11 +416,13 @@ const ComboCell = memo(function ComboCell(props: {
   /** 칸에 쓸 이름 (묶음 머리에 있는 값은 뺀 것) */
   name: string
   meta: ReturnType<ReturnType<typeof useMetas>['get']>
+  /** 저장할 곳이 갤러리 (내보내기 완료를 갤러리 기록으로만) */
+  device: boolean
   onOpen: (key: string) => void
 }): ReactNode {
   const { combo, item } = props
   const onOpen = (): void => props.onOpen(combo.key)
-  const status = itemStatus(item, combo.target)
+  const status = itemStatus(item, combo.target, props.device)
   const c = curationCounts(item)
   const inFlight = (item?.queued ?? 0) + (item?.generating ?? 0)
   const hasRep = !!representativeOf(item)

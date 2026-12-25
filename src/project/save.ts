@@ -47,6 +47,15 @@ export function projectExportTarget(project: Pick<Project, 'exportTarget'>, avai
   return project.exportTarget && available.includes(project.exportTarget) ? project.exportTarget : (available[0] ?? 'zip')
 }
 
+/**
+ * 내보내기 완료를 휴대폰 갤러리에 저장한 것으로만 셀지 — 이 프로젝트의 저장할 곳이 갤러리일 때 (휴대폰에서 고르지 않았으면 갤러리).
+ * ZIP·R2로 받는 프로젝트와 브라우저(갤러리 없음)는 ZIP으로 받은 그림도 완료다 — 행렬·안내가 그 저장할 곳의
+ * "아직 안 내보낸 것만"(buildExportPlan의 device)과 같은 수를 센다
+ */
+export function exportsToDevice(project: Pick<Project, 'exportTarget'>, native = isNative): boolean {
+  return native && projectExportTarget(project, ['gallery', 'zip', 'r2']) === 'gallery'
+}
+
 export interface ExportSettings {
   target: ExportTarget
   onlyNotExported: boolean

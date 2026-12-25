@@ -34,9 +34,11 @@ export function progressOf(adopted: number, target: number): number {
 
 /**
  * 조합의 상태. 우선순위: 생성 중 → 생성 대기 → 재생성 필요(사용자 표시) → 채택/내보내기 완료(목표 달성)
- * → 선별 필요(미선별·보류가 남음) → 미생성(그림 없음) / 재생성 필요(다 골랐는데 목표 미달 또는 실패만 있음)
+ * → 선별 필요(미선별·보류가 남음) → 미생성(그림 없음) / 재생성 필요(다 골랐는데 목표 미달 또는 실패만 있음).
+ * device: 이 프로젝트의 저장할 곳이 휴대폰 갤러리 (save.exportsToDevice) — 그때는 갤러리에 저장한 것만 내보내기 완료로
+ * (ZIP으로만 받은 그림은 휴대폰에 파일이 없다). 아니면(ZIP·R2로 받는 프로젝트) ZIP으로 받은 것도 완료
  */
-export function itemStatus(item: AssetItem | undefined, target: number): AssetStatus {
+export function itemStatus(item: AssetItem | undefined, target: number, device = false): AssetStatus {
   if (!item) return 'pending'
   if (item.generating > 0) return 'generating'
   if (item.queued > 0) return 'queued'
@@ -44,9 +46,8 @@ export function itemStatus(item: AssetItem | undefined, target: number): AssetSt
   const c = curationCounts(item)
   const goal = Math.max(1, target)
   if (c.adopted >= goal) {
-    // 내보내기 완료는 기기(갤러리)에 저장한 것만 — ZIP으로만 받은 그림은 휴대폰에 파일이 없다
     const adopted = item.images.filter((i) => i.mark === 'adopted')
-    return adopted.every((i) => i.exported && !i.exported.zip) ? 'exported' : 'adopted'
+    return adopted.every((i) => i.exported && !(device && i.exported.zip)) ? 'exported' : 'adopted'
   }
   if (c.unreviewed > 0 || c.hold > 0) return 'review'
   if (c.total === 0) return item.failed > 0 ? 'redo' : 'pending'

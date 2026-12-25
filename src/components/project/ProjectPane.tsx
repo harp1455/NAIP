@@ -21,6 +21,7 @@ import {
   type ProjectMode
 } from '../../project'
 import { projectImageIdSet, projectImageUse } from '../../project/imageUse'
+import { exportsToDevice } from '../../project/save'
 import { keepImagesForUndo, projectKeptImageIds } from '../../project/store'
 import { resetRuntime } from '../../project/model'
 import { useGeneration } from '../../stores/generation'
@@ -146,7 +147,8 @@ function GenerateCardBody(props: { project: Project }): ReactNode {
   const p = props.project
   const { totals, guide } = useMemo(() => {
     const m = expandMatrix(p)
-    return { totals: m.tooMany ? null : matrixTotals(p, m), guide: projectGuide(p, m) }
+    const device = exportsToDevice(p)
+    return { totals: m.tooMany ? null : matrixTotals(p, m, device), guide: projectGuide(p, m, device) }
   }, [p])
   const next = guide.actions[0]
   const images = Object.values(p.items).reduce((n, i) => n + i.images.length, 0)

@@ -32,6 +32,7 @@ import {
 } from '../../project'
 import { characterWarnings } from '../../project/batches'
 import { enqueueCombo } from '../../project/run'
+import { exportsToDevice } from '../../project/save'
 import { useCharacters } from '../../stores/characters'
 import { imageUrl } from '../../stores/history'
 import { useSettings } from '../../stores/settings'
@@ -86,7 +87,7 @@ export function CurationSheet(props: {
   const combo = useMemo(() => expandMatrix(p, { keys: [key] }).combos[0] ?? null, [p, key])
   const item: AssetItem = p.items[key] ?? { key, images: [], queued: 0, generating: 0, failed: 0 }
   const target = combo?.target ?? p.defaults.target
-  const status = itemStatus(p.items[key], target)
+  const status = itemStatus(p.items[key], target, exportsToDevice(p))
   const counts = curationCounts(item)
   const [filter, setFilter] = useState<MarkFilter>('all')
   const [selected, setSelected] = useState<Set<number> | null>(null)
