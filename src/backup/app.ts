@@ -431,7 +431,8 @@ export function isDestructive(plan: RestorePlan): boolean {
 
 export interface RestoreSummary {
   safety: SafetyBackup | null
-  applied: { section: DataSectionId; label: string; action: 'overwrite' | 'merge'; stats: SectionStats; notes: string[] }[]
+  /** byList = 목록마다의 수 (결과 화면이 미리보기와 같은 주 목록 수를 쓴다 — plan.ts splitPlanStats) */
+  applied: { section: DataSectionId; label: string; action: 'overwrite' | 'merge'; stats: SectionStats; byList?: Record<string, SectionStats>; notes: string[] }[]
   /** 백업에 있었지만 복원하지 않은 섹션과 이유 */
   skipped: { section: DataSectionId; label: string; reason: string }[]
   /** skipped 중 넣다가 저장하지 못한 섹션 (저장 공간 부족 등 — 지금 것은 그대로) */
@@ -549,7 +550,7 @@ async function applyRestoreHeld(src: RestoreSource, confirmed: RestorePlan, opts
   }
   for (const id of DATA_SECTION_IDS) {
     const s = plan.sections[id]
-    if (s && applied.has(id)) summary.applied.push({ section: id, label: SECTION_LABELS[id], action: s.action, stats: s.stats, notes: s.notes })
+    if (s && applied.has(id)) summary.applied.push({ section: id, label: SECTION_LABELS[id], action: s.action, stats: s.stats, byList: s.byList, notes: s.notes })
     else if (s && failed.has(id)) summary.skipped.push({ section: id, label: SECTION_LABELS[id], reason: failed.get(id)! })
     else if (s && invalid.has(id)) summary.skipped.push({ section: id, label: SECTION_LABELS[id], reason: '형식이 잘못됨' })
     else if (src.data[id] != null)

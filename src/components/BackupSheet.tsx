@@ -39,6 +39,7 @@ import {
   MODE_SECTIONS,
   SECTION_LABELS,
   DEFAULT_NAIS3_EXPORT,
+  splitPlanStats,
   type BackupData,
   type BackupMode,
   type DataSectionId,
@@ -51,6 +52,7 @@ import {
   type SafetyBackup,
   type SectionAction,
   type SectionId,
+  type SectionPlan,
   type SectionPreview,
   type WriteBackupResult
 } from '../backup'
@@ -409,6 +411,51 @@ export function sectionLine(p: SectionPreview, action: SectionAction): string {
   return parts.join(' · ')
 }
 
+/** 바뀌는 것이 있을 수 있는 섹션인지 — 미리보기 shown 과 같은 기준이라 폴더·변환 프리셋 같은 딸린 목록에만 항목이 있어도 보인다 */
+function hasItems(id: DataSectionId, s: Pick<SectionPlan, 'stats' | 'byList'>): boolean {
+  if (ITEMLESS.includes(id)) return true
+  const { stats } = s
+  return stats.incoming > 0 || stats.current > 0 || stats.added > 0 || stats.removed > 0 || splitPlanStats(id, s).others.some((o) => o.stats.incoming > 0 || o.stats.current > 0)
+}
+
+/** 확인 화면 한 줄 — 수는 미리보기(sectionLine)와 같은 주 목록 것, 폴더·출연 세트 등은 이름을 붙여 따로 */
+export function confirmLine(id: DataSectionId, s: Pick<SectionPlan, 'action' | 'stats' | 'byList'>): string {
+  const { main, others } = splitPlanStats(id, s)
+  if (s.action === 'overwrite') return `지금 ${main.current}개 → 백업 ${main.incoming}개${main.replaced ? `, 내용이 바뀌는 것 ${main.replaced}개` : ''}`
+  const extra = others.filter((o) => o.stats.added).map((o) => `${o.label} ${o.stats.added}개`)
+  const parts = main.added || !extra.length ? [`${main.added}개 더함${main.reassigned ? ` (새 id ${main.reassigned}개)` : ''}`] : []
+  if (main.renamed) parts.push(`이름 바뀜 ${main.renamed}개`)
+  if (main.identical) parts.push(`같은 것 ${main.identical}개`)
+  if (main.kept) parts.push(`같은 id 라 지금 것 유지 ${main.kept}개`)
+  if (extra.length) parts.push(`${extra.join('·')}도 더함`)
+  return parts.join(', ')
+}
+
+/** 덮어쓰면 사라지는 것 — 주 목록 먼저(label 없음), 폴더·출연 세트 등은 그 이름으로 */
+export function removedGroups(id: DataSectionId, s: Pick<SectionPlan, 'stats' | 'byList' | 'changes'>): { label: string | null; names: string[] }[] {
+  const name = (c: SectionPlan['changes'][number]): string => c.name ?? `#${String(c.id)}`
+  const removed = s.changes.filter((c) => c.kind === 'removed')
+  const others = splitPlanStats(id, s).others
+  const named = new Set(others.map((o) => o.key))
+  // 이름을 붙이지 않은 목록에서 사라지는 것도 빠뜨리지 않고 주 목록 줄에 둔다
+  const groups: { key: string | null; label: string | null }[] = [{ key: null, label: null }, ...others]
+  return groups.flatMap((g) => {
+    const names = removed.filter((c) => (g.key === null ? !named.has(c.collection) : c.collection === g.key)).map(name)
+    return names.length ? [{ label: g.label, names }] : []
+  })
+}
+
+/** 결과 화면 한 줄 (ITEMLESS 가 아닌 섹션) — 확인 화면과 같은 주 목록 수 */
+export function summaryLine(a: Pick<RestoreSummary['applied'][number], 'section' | 'action' | 'stats' | 'byList'>): string {
+  const { main, others } = splitPlanStats(a.section, a)
+  if (a.action === 'overwrite') return `덮어씀 (${main.incoming}개)`
+  const extra = others.filter((o) => o.stats.added).map((o) => `${o.label} ${o.stats.added}개`)
+  const parts = main.added || !extra.length ? [`${main.added}개 더함`] : []
+  if (main.identical) parts.push(`같은 것 ${main.identical}개`)
+  if (extra.length) parts.push(`${extra.join('·')}도 더함`)
+  return `합침 (${parts.join(', ')})`
+}
+
 function PreviewView(props: {
   src: RestoreSource
   preview: SectionPreview[]
@@ -588,7 +635,7 @@ function ConfirmView(props: { src: RestoreSource; plan: RestorePlan; safety: boo
   // 백업에도 지금에도 항목이 없어 바뀌는 것이 없는 섹션은 줄이지 않고 뺀다
   const planned = DATA_SECTION_IDS.filter((id) => {
     const s = plan.sections[id]
-    return s && (ITEMLESS.includes(id) || s.stats.incoming > 0 || s.stats.current > 0 || s.stats.added > 0 || s.stats.removed > 0)
+    return s && hasItems(id, s)
   })
   const skipped = DATA_SECTION_IDS.filter((id) => !plan.sections[id] && src.data[id] != null)
   return (
@@ -597,7 +644,7 @@ function ConfirmView(props: { src: RestoreSource; plan: RestorePlan; safety: boo
         <ul className="flex flex-col gap-1.5 pb-1 text-sm">
           {planned.map((id) => {
             const s = plan.sections[id]!
-            const removed = s.changes.filter((c) => c.kind === 'removed')
+            const removed = removedGroups(id, s)
             return (
               <li key={id} className="leading-snug">
                 <span className={cx('mr-1.5 rounded px-1.5 py-0.5 text-[11px]', s.action === 'overwrite' ? 'bg-danger/15 text-danger' : 'bg-raised text-dim')}>
@@ -608,15 +655,13 @@ function ConfirmView(props: { src: RestoreSource; plan: RestorePlan; safety: boo
                   ? s.action === 'overwrite'
                     ? '지금 값을 백업 값으로 바꿉니다'
                     : '지금 값을 유지하고 지금 없는 값만 더합니다'
-                  : s.action === 'overwrite'
-                    ? `지금 ${s.stats.current}개 → 백업 ${s.stats.incoming}개${s.stats.replaced ? `, 내용이 바뀌는 것 ${s.stats.replaced}개` : ''}`
-                    : `${s.stats.added}개 더함${s.stats.reassigned ? ` (새 id ${s.stats.reassigned}개)` : ''}${s.stats.renamed ? `, 이름 바뀜 ${s.stats.renamed}개` : ''}${s.stats.identical ? `, 같은 것 ${s.stats.identical}개` : ''}${s.stats.kept ? `, 같은 id 라 지금 것 유지 ${s.stats.kept}개` : ''}`}
-                {removed.length > 0 && (
-                  <span className="block text-xs text-danger">
-                    사라지는 것 {removed.length}개: {removed.slice(0, 8).map((c) => c.name ?? `#${String(c.id)}`).join(', ')}
-                    {removed.length > 8 ? ' …' : ''}
+                  : confirmLine(id, s)}
+                {removed.map((g) => (
+                  <span key={g.label ?? ''} className="block text-xs text-danger">
+                    사라지는 {g.label ?? '것'} {g.names.length}개: {g.names.slice(0, 8).join(', ')}
+                    {g.names.length > 8 ? ' …' : ''}
                   </span>
-                )}
+                ))}
                 {s.stats.dangling > 0 && <span className="block text-xs text-dim">없는 대상을 가리키던 연결 {s.stats.dangling}곳은 끊습니다</span>}
                 {s.notes.map((n) => (
                   <span key={n} className="block text-xs text-dim">
@@ -682,7 +727,7 @@ function SummaryView(props: { summary: RestoreSummary; onRollback: (b: SafetyBac
       </Note>
       <Group title="넣은 것">
         <ul className="flex flex-col gap-1 text-sm">
-          {s.applied.filter((a) => ITEMLESS.includes(a.section) || a.stats.incoming > 0 || a.stats.current > 0 || a.stats.added > 0 || a.stats.removed > 0).map((a) => (
+          {s.applied.filter((a) => hasItems(a.section, a)).map((a) => (
             <li key={a.section}>
               <Check size={14} className="mr-1 inline text-ok" />
               {LABEL[a.section]} —{' '}
@@ -690,9 +735,7 @@ function SummaryView(props: { summary: RestoreSummary; onRollback: (b: SafetyBac
                 ? a.action === 'overwrite'
                   ? '덮어씀'
                   : '합침'
-                : a.action === 'overwrite'
-                  ? `덮어씀 (${a.stats.incoming}개)`
-                  : `합침 (${a.stats.added}개 더함${a.stats.identical ? `, 같은 것 ${a.stats.identical}개` : ''})`}
+                : summaryLine(a)}
             </li>
           ))}
           {!s.applied.length && <li className="text-xs text-dim">데이터 항목은 바꾸지 않았습니다</li>}

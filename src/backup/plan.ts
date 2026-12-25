@@ -704,7 +704,10 @@ export function planRestore(current: BackupData, incoming: BackupData, opts: Pla
       if (noId) notes.push(`${SECTION_LABELS[id]}: id 가 없는 항목 ${noId}개는 건너뜁니다`)
     }
     if (stats.kept) {
-      notes.push(`${SECTION_LABELS[id]}: 같은 id 가 이미 있는 항목 ${stats.kept}개는 지금 것을 유지합니다 (덮어쓰기를 고르면 백업 것으로 바뀝니다)`)
+      // 확인 화면 줄처럼 주 목록과 딸린 목록(변환·프로토콜 프리셋)을 나눠 센다
+      const { main, others } = splitPlanStats(id, { stats, byList })
+      const kept = [...(main.kept ? [`항목 ${main.kept}개`] : []), ...others.filter((o) => o.stats.kept).map((o) => `${o.label} ${o.stats.kept}개`)]
+      notes.push(`${SECTION_LABELS[id]}: 같은 id 가 이미 있는 ${kept.join('·')}는 지금 것을 유지합니다 (덮어쓰기를 고르면 백업 것으로 바뀝니다)`)
     }
 
     for (const m of schema.maps ?? []) {
@@ -856,6 +859,34 @@ export function planRestore(current: BackupData, incoming: BackupData, opts: Pla
 
 // ── 미리보기 ────────────────────────────────────────────────────────────
 
+/** 섹션의 주 목록 키 — 미리보기·확인·결과 화면의 "N개"는 이 목록 것이다 (자주 쓴 태그는 entries 맵) */
+function mainListKey(id: DataSectionId): string {
+  return id === 'tagUsage' ? 'entries' : id
+}
+
+/** 주 목록 말고 이름을 붙여 따로 보이는 목록 (스키마 순서) */
+function labelledLists(id: DataSectionId): { key: string; label: string }[] {
+  const schema = RESTORE_SCHEMA.sections[id]
+  const main = mainListKey(id)
+  return [...(schema.collections ?? []), ...(schema.addMissing ?? [])].flatMap((c) => (c.label && c.key !== main ? [{ key: c.key, label: c.label }] : []))
+}
+
+/**
+ * 섹션 계획의 수를 주 목록과 딸린 목록(폴더·출연 세트·변환·프로토콜 프리셋)으로 나눈다 — 확인·결과 화면이 미리보기와 같은 수를 쓰게.
+ * 목록이 없는 섹션(앱 설정 등)은 섹션 전체 수가 주 목록 수다
+ */
+export function splitPlanStats(
+  id: DataSectionId,
+  s: Pick<SectionPlan, 'stats' | 'byList'>
+): { main: SectionStats; others: { key: string; label: string; stats: SectionStats }[] } {
+  const main = s.byList?.[mainListKey(id)] ?? s.stats
+  const others = labelledLists(id).flatMap((c) => {
+    const stats = s.byList?.[c.key]
+    return stats ? [{ ...c, stats }] : []
+  })
+  return { main, others }
+}
+
 /** 주 목록 말고 함께 들어오는 목록 (캐릭터의 폴더·출연 세트, 프로젝트의 변환·프로토콜 프리셋 …) */
 export interface PreviewOther {
   label: string
@@ -904,14 +935,12 @@ export function previewRestore(current: BackupData, incoming: BackupData): Secti
     const o = over.sections[id]
     const schema = RESTORE_SCHEMA.sections[id]
     // 주 목록 = 섹션 이름과 같은 키 (자주 쓴 태그는 entries 맵). 목록이 없는 섹션(앱 설정 등)은 섹션 전체 수
-    const main = id === 'tagUsage' ? 'entries' : id
-    const mm = m?.byList?.[main] ?? m?.stats
-    const om = o?.byList?.[main] ?? o?.stats
+    const mm = m && splitPlanStats(id, m).main
+    const om = o && splitPlanStats(id, o).main
     const inc = (incoming as Record<string, unknown>)[id]
     const now = (current as Record<string, unknown>)[id]
     const others: PreviewOther[] = []
-    for (const c of [...(schema.collections ?? []), ...(schema.addMissing ?? [])]) {
-      if (!c.label || c.key === main) continue
+    for (const c of labelledLists(id)) {
       const len = (v: unknown): number => itemsOf(isObj(v) ? v[c.key] : undefined).length
       others.push({ label: c.label, incoming: len(inc), current: len(now), adds: m?.byList?.[c.key]?.added ?? 0, removed: o?.byList?.[c.key]?.removed ?? 0 })
     }

@@ -27,7 +27,7 @@ import { bytesSource, importNais3, memorySink, planRestore, previewRestore, read
 import { stableNais3Id } from '../src/backup/nais3/import'
 import type { BackupItem, DataSectionId } from '../src/backup/types'
 import { applyRestorePlan, collectStoreData, normalizeBackupData, normalizeCharactersSection } from '../src/backup/stores'
-import { sectionLine } from '../src/components/BackupSheet'
+import { confirmLine, removedGroups, sectionLine, summaryLine } from '../src/components/BackupSheet'
 import { createSqlJsDriver } from '../src/storage/sqljs'
 import { memoryFileStore } from '../src/storage/files'
 import { useCharacters } from '../src/stores/characters'
@@ -219,6 +219,66 @@ describe('미리보기 수는 주 목록 기준', () => {
       ['프로토콜 프리셋', 1, 1]
     ])
     expect(sectionLine(pr, 'merge')).toBe('변환 프리셋 1개·프로토콜 프리셋 1개도 더함')
+  })
+
+  describe('확인·결과 화면도 미리보기와 같은 수를 쓴다', () => {
+    /** 미리보기 줄, 확인 화면 줄, 결과 화면 줄 (결과 화면의 항목은 계획의 섹션 수를 그대로 받는다 — app.ts applyRestoreHeld) */
+    const lines = (cur: BackupData, inc: BackupData, mode: 'merge' | 'overwrite', id: DataSectionId = 'characters') => {
+      const p = previewRestore(cur, inc).find((x) => x.section === id)!
+      const s = planRestore(cur, inc, { mode }).sections[id]!
+      return { preview: sectionLine(p, mode), confirm: confirmLine(id, s), summary: summaryLine(s), removed: removedGroups(id, s), notes: s.notes }
+    }
+
+    it('같은 폴더 3개와 새 캐릭터 2명: 세 화면 모두 2개 더함, 같은 것 없음', () => {
+      const l = lines({ characters: { folders, characters: [] } }, { characters: { folders, characters: [char(11, 'A'), char(12, 'B')] } }, 'merge')
+      expect(l.preview).toBe('더할 것 2개')
+      // 예전: 확인 "2개 더함, 같은 것 3개" — 같은 폴더 3개를 같은 캐릭터로 셌다
+      expect(l.confirm).toBe('2개 더함')
+      expect(l.summary).toBe('합침 (2개 더함)')
+    })
+
+    it('새 폴더 1개와 새 캐릭터 2명: 폴더는 이름을 붙여 따로', () => {
+      const l = lines(
+        { characters: { folders: folders.slice(0, 2), characters: [] } },
+        { characters: { folders, characters: [char(11, 'A'), char(12, 'B')] } },
+        'merge'
+      )
+      expect(l.preview).toBe('더할 것 2개 · 폴더 1개도 더함')
+      // 예전: 확인 "3개 더함"
+      expect(l.confirm).toBe('2개 더함, 폴더 1개도 더함')
+      expect(l.summary).toBe('합침 (2개 더함, 폴더 1개도 더함)')
+    })
+
+    it('덮어쓰기의 사라지는 것: 캐릭터와 폴더를 나눠 이름을 보인다', () => {
+      const l = lines({ characters: { folders, characters: [char(11, 'A')] } }, { characters: { folders: [], characters: [char(12, 'B')] } }, 'overwrite')
+      expect(l.preview).toBe('지금 1개 → 백업 1개 (사라지는 것 1개, 폴더 3개)')
+      expect(l.confirm).toBe('지금 1개 → 백업 1개')
+      // 예전: "사라지는 것 4개: A, a, b, c"
+      expect(l.removed).toEqual([
+        { label: null, names: ['A'] },
+        { label: '폴더', names: ['a', 'b', 'c'] }
+      ])
+      expect(l.summary).toBe('덮어씀 (1개)')
+    })
+
+    it('변환·프로토콜 프리셋만 더하고 같은 id 의 프리셋은 지금 것을 유지', () => {
+      const l = lines(
+        { projects: { projects: [{ id: 'p', name: '지금' }], presets: [{ id: 'cv0', name: '지금 변환' }], protocolPresets: [] } },
+        {
+          projects: {
+            projects: [{ id: 'p', name: '지금' }],
+            presets: [{ id: 'cv0', name: '다른 폰 변환' }, { id: 'cv', name: '변환' }],
+            protocolPresets: [{ id: 'pp', name: '크랙용', settings: {} }]
+          }
+        },
+        'merge',
+        'projects'
+      )
+      expect(l.preview).toBe('같은 것 1개 · 변환 프리셋 1개·프로토콜 프리셋 1개도 더함')
+      expect(l.confirm).toBe('같은 것 1개, 변환 프리셋 1개·프로토콜 프리셋 1개도 더함')
+      expect(l.summary).toBe('합침 (같은 것 1개, 변환 프리셋 1개·프로토콜 프리셋 1개도 더함)')
+      expect(l.notes).toContain('에셋 프로젝트: 같은 id 가 이미 있는 변환 프리셋 1개는 지금 것을 유지합니다 (덮어쓰기를 고르면 백업 것으로 바뀝니다)')
+    })
   })
 })
 

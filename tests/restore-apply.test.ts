@@ -158,6 +158,8 @@ describe('restore applies to the data as it is when it starts, not when it was c
     useProjects.getState().markExported(id, [{ key, imageId: 501, path: 'NAIP/도윤/A001.png', bytes: 10 }], { 'folder:NAIP/도윤': 1 }, { onDevice: true })
     const summary = await app.applyRestore(src, plan, { safety: false, choice })
     expect(summary.applied.map((a) => a.section)).toEqual(['projects'])
+    // 결과 화면이 미리보기와 같은 주 목록 수를 쓰도록 목록마다의 수도 넘긴다
+    expect(summary.applied[0].byList?.projects).toMatchObject({ added: 1 })
     expect(projectOf(id).items[key].images[0].exported).toMatchObject({ path: 'NAIP/도윤/A001.png' })
     expect(projectOf(id).exportCounters).toEqual({ 'folder:NAIP/도윤': 1 })
     expect(projectOf('other').name).toBe('다른 폰')
