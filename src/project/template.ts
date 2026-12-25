@@ -217,6 +217,11 @@ export interface NamingItem {
   comboKey?: string
   /** 지난번에 내보낸 경로 — 같은 경로로 다시 내보내는 것은 충돌이 아니라 갱신 */
   previousPath?: string
+  /**
+   * previousPath는 이름만 이어 쓴다 — 그 경로에 있는 파일은 이 그림의 것이 아니다 (ZIP으로만 받은 그림을 갤러리에 저장할 때).
+   * 기기에 같은 경로의 파일이 있으면 갱신이 아니라 겹침으로 본다
+   */
+  previousNameOnly?: boolean
 }
 
 export type PathStatus = 'ok' | 'renamed' | 'update' | 'overwrite' | 'skip' | 'error'
@@ -368,7 +373,7 @@ export function previewPaths(
     let status: PathStatus = 'ok'
     let conflictWith: number | string | undefined
     const owner = taken.get(pathKey(path))
-    const own = item.previousPath !== undefined && pathKey(item.previousPath) === pathKey(path)
+    const own = !item.previousNameOnly && item.previousPath !== undefined && pathKey(item.previousPath) === pathKey(path)
     if (own && (owner === undefined || owner === 'existing')) {
       status = 'update'
     } else if (owner !== undefined) {

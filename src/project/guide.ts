@@ -46,10 +46,10 @@ export interface ProjectGuide {
   actions: NextAction[]
 }
 
-/** 채택했지만 아직 내보내지 않은 그림 수 (행렬 안 조합만 — 내보내기 미리보기와 같은 범위) */
+/** 채택했지만 아직 내보내지 않은 그림 수 (행렬 안 조합만 — 내보내기 미리보기와 같은 범위. ZIP으로만 받은 것은 아직으로 — itemStatus와 같게) */
 export function unexportedAdopted(project: Project, combos: readonly Combination[]): number {
   let n = 0
-  for (const c of combos) for (const img of project.items[c.key]?.images ?? []) if (img.mark === 'adopted' && !img.exported) n++
+  for (const c of combos) for (const img of project.items[c.key]?.images ?? []) if (img.mark === 'adopted' && (!img.exported || img.exported.zip)) n++
   return n
 }
 

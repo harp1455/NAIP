@@ -39,6 +39,14 @@ import type { PlatformPreset, Project } from './types'
 /** r2: 외부 저장소 — 실제 올리기는 src/remote/uploader.ts (이 파일의 runExport는 gallery·zip만) */
 export type ExportTarget = 'gallery' | 'zip' | 'r2'
 
+/**
+ * 프로젝트의 저장할 곳 — 마지막으로 고른 곳(이 기기에서 쓸 수 있으면), 아니면 고를 수 있는 첫 곳(휴대폰 갤러리 · 브라우저 ZIP).
+ * 프로젝트에 적어 두어 앱을 다시 열어도 그대로다
+ */
+export function projectExportTarget(project: Pick<Project, 'exportTarget'>, available: readonly ExportTarget[]): ExportTarget {
+  return project.exportTarget && available.includes(project.exportTarget) ? project.exportTarget : (available[0] ?? 'zip')
+}
+
 export interface ExportSettings {
   target: ExportTarget
   onlyNotExported: boolean
@@ -80,7 +88,8 @@ export function buildExportPlan(project: Project, presets: readonly PlatformPres
     ...(ext ? { ext } : {}),
     existing,
     onlyNotExported: s.onlyNotExported,
-    renameExported: s.renameExported
+    renameExported: s.renameExported,
+    device: s.target === 'gallery'
   })
 }
 
@@ -340,7 +349,8 @@ export async function runExport(
         mine.delete(c.image.id)
         continue
       }
-      const path = c.image.exported?.path
+      // ZIP으로만 받은 기록은 기기 파일이 아니다 (같은 경로의 파일이 있어도 다른 것)
+      const path = c.image.exported?.zip ? undefined : c.image.exported?.path
       if (!path || !onDevice.has(pathKey(path)) || (prefix && !pathKey(path).startsWith(prefix))) continue
       const code = codes.get(slotRef(c.key, c.slot)) ?? ''
       const slash = path.lastIndexOf('/')
@@ -408,7 +418,7 @@ export async function runExport(
       project.id,
       list.map((d) => ({ ...d, key: keyOf(d.key) })),
       countersAt(savedCounters(doneEntries), keyOf),
-      { onDevice: s.target === 'gallery' }
+      { onDevice: s.target === 'gallery', zip: s.target === 'zip' }
     )
   }
 

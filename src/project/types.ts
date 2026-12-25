@@ -205,8 +205,8 @@ export interface AssetImage {
   supersededBy?: number
   /** 사용자 설명 (채팅 프롬프트용 목록의 {description}) */
   description?: string
-  /** 마지막으로 내보낸 경로·시각·크기 */
-  exported?: { path: string; at: number; bytes?: number }
+  /** 마지막으로 내보낸 경로·시각·크기. zip: ZIP으로만 받았다 (기기에 이 경로의 파일이 없음 — 내보내기 완료로 치지 않는다) */
+  exported?: { path: string; at: number; bytes?: number; zip?: true }
 }
 
 /** 조합 하나 = 에셋 항목 하나 */
@@ -400,6 +400,18 @@ export interface SortCodeSettings {
 
 export const DEFAULT_SORT_CODES: SortCodeSettings = { pattern: '{n:02}', start: 1 }
 
+/**
+ * 프로젝트에서 지웠거나 다른 캐릭터로 옮긴 그림이 쓰던 이미지 코드 — 올린 주소가 다른 그림을 가리키지 않게
+ * 다른 그림에는 주지 않고, 같은 그림(id)이 그 캐릭터로 돌아오면 되찾는다. "번호 다시 매기기"가 비운다
+ */
+export interface RetiredCode {
+  /** 코드를 받았던 캐릭터 이름 */
+  character: string
+  code: string
+  /** 그 코드를 쓰던 그림 (히스토리 id) */
+  id: number
+}
+
 /** 외부 저장소(R2)에 올릴 때의 경로 */
 export interface SortRemoteSettings {
   /**
@@ -476,10 +488,16 @@ export interface Project {
   sortFolder?: string
   /** sort 방식 이미지 코드 규칙 (없으면 DEFAULT_SORT_CODES) */
   sortCodes?: SortCodeSettings
+  /** sort 방식에서 비워 둔 이미지 코드 (sort.assignPickCodes) */
+  retiredCodes?: RetiredCode[]
+  /** sort 방식: 결과·히스토리·크게 보기에서 골라 넣은 그림을 남김으로 시작 (없으면 켬, false면 미선별) */
+  sortAddKept?: boolean
   /** sort 방식 외부 저장소 경로 (없으면 DEFAULT_SORT_REMOTE) */
   sortRemote?: SortRemoteSettings
   /** 외부 저장소(R2) 선택 — 두 방식 공통 */
   remote?: ProjectRemoteSettings
+  /** 내보내기에서 마지막으로 고른 저장할 곳 — 두 방식 공통 (없거나 이 기기에서 못 쓰면 휴대폰 갤러리 · 브라우저 ZIP) */
+  exportTarget?: 'gallery' | 'zip' | 'r2'
   /** 채팅용 이미지 프로토콜 설정 (없으면 DEFAULT_PROTOCOL) */
   protocol?: ProtocolSettings
 }

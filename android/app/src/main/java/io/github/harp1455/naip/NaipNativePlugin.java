@@ -59,6 +59,7 @@ import java.util.concurrent.ExecutorService;
  * - saveTextFile (Phase 5): 글 파일(내보내기 목록)을 Download/NAIP[/하위폴더] 에 저장
  *   — 안드로이드는 Pictures 아래에 사진이 아닌 파일을 넣지 못하게 하므로 다운로드 모음(MediaStore.Downloads)을 쓴다
  * - listSaved (Phase 5): 이 앱이 Pictures/NAIP 아래에 저장한 파일 경로 (내보내기 충돌 미리보기용)
+ * - deleteSaved: 이 앱이 Pictures/NAIP 아래에 저장한 파일 하나를 지운다 (정리 방식에서 이름을 고친 그림의 지난 파일)
  * - setKeepAwake: 대량 생성 중 화면 꺼짐 방지
  * - httpGet / installUpdate: GitHub 릴리스에서 새 APK를 확인·다운로드하고 설치 화면을 띄운다
  * - httpRequest: 외부 저장소(Cloudflare R2·S3) 요청. 서명은 JS(src/remote/sigv4.ts)가 하고 여기서는 받은 헤더를 그대로 보낸다.
@@ -540,6 +541,33 @@ public class NaipNativePlugin extends Plugin {
             call.resolve(result);
         } catch (Exception e) {
             call.reject("list failed: " + e.getMessage(), "LIST_FAILED", e);
+        }
+    }
+
+    /**
+     * 이 앱이 Pictures/NAIP 아래에 저장한 파일 하나를 지운다 — path는 listSaved·saveToGallery가 돌려준 경로("폴더/이름.png").
+     * 이 앱 것이 아니면(다른 앱·앱 재설치 — 권한 없이는 보이지 않음) 지우지 않고 deleted: false
+     */
+    @PluginMethod
+    public void deleteSaved(PluginCall call) {
+        String path = call.getString("path", "");
+        int slash = path.lastIndexOf('/');
+        String name = cleanFileSegment(slash >= 0 ? path.substring(slash + 1) : path);
+        String sub = cleanPath(slash >= 0 ? path.substring(0, slash) : "");
+        if (name.isEmpty()) {
+            call.reject("path is required");
+            return;
+        }
+        String relative = Environment.DIRECTORY_PICTURES + "/NAIP/" + (sub.isEmpty() ? "" : sub + "/");
+        try {
+            ContentResolver resolver = getContext().getContentResolver();
+            Uri own = findOwn(resolver, MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), relative, name);
+            boolean deleted = own != null && resolver.delete(own, null, null) > 0;
+            JSObject result = new JSObject();
+            result.put("deleted", deleted);
+            call.resolve(result);
+        } catch (Exception e) {
+            call.reject("delete failed: " + e.getMessage(), e);
         }
     }
 

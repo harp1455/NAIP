@@ -420,7 +420,8 @@ const ComboCell = memo(function ComboCell(props: {
   const c = curationCounts(item)
   const inFlight = (item?.queued ?? 0) + (item?.generating ?? 0)
   const hasRep = !!representativeOf(item)
-  const label = `${combo.label}, ${ASSET_STATUS_LABEL[status]}, 채택 ${Math.min(c.adopted, combo.target)}/${combo.target}`
+  const over = c.adopted > Math.max(1, combo.target)
+  const label = `${combo.label}, ${ASSET_STATUS_LABEL[status]}, 채택 ${Math.min(c.adopted, combo.target)}/${combo.target}${over ? `, 목표 초과 ${c.adopted}장` : ''}`
   const name = props.name || combo.label
   if (!props.grid) {
     return (
@@ -430,7 +431,8 @@ const ComboCell = memo(function ComboCell(props: {
           <div className="min-w-0 flex-1">
             <div className="truncate text-sm">{name}</div>
             <div className="text-[11px] text-dim">
-              채택 {c.adopted}/{combo.target} · 그림 {c.total}
+              채택 {c.adopted}/{combo.target}
+              {over ? ' (목표 초과)' : ''} · 그림 {c.total}
               {c.unreviewed ? ` · 미선별 ${c.unreviewed}` : ''}
               {inFlight ? ` · 대기 ${inFlight}` : ''}
               {item?.failed ? ` · 실패 ${item.failed}` : ''}
@@ -458,8 +460,9 @@ const ComboCell = memo(function ComboCell(props: {
           {c.unreviewed > 0 && status === 'review' && (
             <span className="absolute bottom-1 left-1 rounded-full bg-black/70 px-1.5 text-[10px] text-tag-meta">미선별 {c.unreviewed}</span>
           )}
-          <span className="absolute bottom-1 right-1 rounded-full bg-black/70 px-1.5 font-mono text-[10px] text-white">
+          <span className={cx('absolute bottom-1 right-1 rounded-full bg-black/70 px-1.5 font-mono text-[10px]', over ? 'text-tag-meta' : 'text-white')}>
             {c.adopted}/{combo.target}
+            {over ? ' 초과' : ''}
           </span>
         </div>
         <div className="truncate px-1.5 py-1 text-xs">{name}</div>

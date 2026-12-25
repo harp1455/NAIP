@@ -44,8 +44,9 @@ export function itemStatus(item: AssetItem | undefined, target: number): AssetSt
   const c = curationCounts(item)
   const goal = Math.max(1, target)
   if (c.adopted >= goal) {
+    // 내보내기 완료는 기기(갤러리)에 저장한 것만 — ZIP으로만 받은 그림은 휴대폰에 파일이 없다
     const adopted = item.images.filter((i) => i.mark === 'adopted')
-    return adopted.every((i) => i.exported) ? 'exported' : 'adopted'
+    return adopted.every((i) => i.exported && !i.exported.zip) ? 'exported' : 'adopted'
   }
   if (c.unreviewed > 0 || c.hold > 0) return 'review'
   if (c.total === 0) return item.failed > 0 ? 'redo' : 'pending'
@@ -223,24 +224,28 @@ export function removeImages(item: AssetItem, ids: readonly number[]): AssetItem
 /**
  * 내보낸 경로 기록 (채택 칸이 있으면 그 칸의 경로도 — 다음에 그 칸을 받는 그림이 같은 파일을 쓴다).
  * 같은 파일을 가리키던 다른 그림의 기록은 지운다 — 그 파일은 이제 이 그림이라, 남겨 두면 그 그림을 다시
- * 채택했을 때 "새 것만"에서 빠지고 목록에 한 파일이 두 그림(두 코드)으로 실린다
+ * 채택했을 때 "새 것만"에서 빠지고 목록에 한 파일이 두 그림(두 코드)으로 실린다.
+ * zip: ZIP 안 경로 (기기에 이 경로의 파일이 없다) — zip 표시를 붙이고, 갤러리에 쓴 기록이 있으면 그것을 지킨다
+ * (갤러리 기록이 기기 파일을 "제 것"으로 알아보는 근거라, ZIP 기록으로 덮으면 다음 갤러리 저장이 _2를 만든다).
+ * 다른 그림의 기록은 같은 종류(기기·ZIP)끼리만 지우고, 칸 경로(slotPaths)는 기기 기록만 남긴다
  */
-export function markExported(item: AssetItem, id: number, path: string, at: number, bytes?: number): AssetItem {
+export function markExported(item: AssetItem, id: number, path: string, at: number, bytes?: number, zip = false): AssetItem {
   const image = item.images.find((i) => i.id === id)
   if (!image) return item
+  if (zip && image.exported && !image.exported.zip) return item
   const same = pathKey(path)
   const next: AssetItem = {
     ...item,
     images: item.images.map((i) => {
-      if (i.id === id) return { ...i, exported: { path, at, ...(bytes !== undefined ? { bytes } : {}) } }
-      if (i.exported && pathKey(i.exported.path) === same) {
+      if (i.id === id) return { ...i, exported: { path, at, ...(bytes !== undefined ? { bytes } : {}), ...(zip ? { zip: true as const } : {}) } }
+      if (i.exported && !!i.exported.zip === zip && pathKey(i.exported.path) === same) {
         const { exported: _, ...rest } = i
         return rest
       }
       return i
     })
   }
-  if (image.mark === 'adopted' && image.slot !== undefined) next.slotPaths = { ...(item.slotPaths ?? {}), [String(image.slot)]: path }
+  if (!zip && image.mark === 'adopted' && image.slot !== undefined) next.slotPaths = { ...(item.slotPaths ?? {}), [String(image.slot)]: path }
   return next
 }
 
@@ -252,7 +257,8 @@ export function markExported(item: AssetItem, id: number, path: string, at: numb
  */
 export function forgetExportedPath(item: AssetItem, path: string, keep: number): AssetItem {
   const same = pathKey(path)
-  const hit = (i: AssetImage): boolean => i.id !== keep && i.exported !== undefined && pathKey(i.exported.path) === same
+  // ZIP 안 경로 기록은 기기 파일이 아니라 그대로 둔다
+  const hit = (i: AssetImage): boolean => i.id !== keep && i.exported !== undefined && !i.exported.zip && pathKey(i.exported.path) === same
   const keepSlot = item.images.find((i) => i.id === keep && i.mark === 'adopted')?.slot
   const staleSlots = Object.entries(item.slotPaths ?? {})
     .filter(([slot, p]) => pathKey(p) === same && slot !== String(keepSlot))
@@ -307,6 +313,9 @@ export interface MarkChange {
   id: number
   from: CurationMark
   to: CurationMark
+  /** 채택을 풀었으면 그때의 칸·버전 — 되돌릴 때 같은 칸으로 (칸에 붙은 이미지 코드·파일 이름이 다른 그림으로 옮겨가지 않게) */
+  slot?: number
+  version?: number
 }
 
 /** 한 조합에서 한 번에 바꾼 표시 (알림의 "되돌리기"용). 바꾸며 풀린 대표 그림도 기억한다 */
@@ -343,6 +352,46 @@ function applyChanges(item: AssetItem, changes: readonly MarkChange[]): { item: 
   if (item.representative !== undefined && next.representative === undefined) undo.representative = item.representative
   if (item.redo && !next.redo) undo.redo = { adopted: item.images.filter((i) => i.mark === 'adopted').map((i) => i.id) }
   return { item: next, undo }
+}
+
+/**
+ * 고른 여러 그림을 한 표시로 (선별 시트의 선택 모드) — 되돌릴 기록을 남긴다. 채택을 푼 그림은 그때의 칸·버전도 기억한다
+ */
+export function markImages(item: AssetItem, ids: readonly number[], mark: CurationMark): { item: AssetItem; undo: MarkUndo } {
+  const hit = new Set(ids)
+  const changes = item.images
+    .filter((i) => hit.has(i.id) && i.mark !== mark)
+    .map(
+      (i): MarkChange => ({
+        id: i.id,
+        from: i.mark,
+        to: mark,
+        ...(i.mark === 'adopted' && i.slot !== undefined ? { slot: i.slot, ...(i.version !== undefined ? { version: i.version } : {}) } : {})
+      })
+    )
+  if (!changes.length) return { item, undo: { key: item.key, changes: [] } }
+  return applyChanges(item, changes)
+}
+
+/** 이 그림들을 채택하면 채택이 몇 장이 되는지 (이미 채택인 것은 그대로 센다) */
+export function adoptedAfter(item: AssetItem | undefined, ids: readonly number[]): number {
+  const hit = new Set(ids)
+  return (item?.images ?? []).filter((i) => i.mark === 'adopted' || hit.has(i.id)).length
+}
+
+/**
+ * 채택 목표를 넘겨 채택하게 되면 물을 글 (넘지 않으면 null). 목표를 넘긴 채택도 모두 내보내지고(_01, _02 …)
+ * R2라면 코드도 늘어나니, 잘못 눌렀는지 한 번 묻는다
+ */
+export function overTargetQuestion(item: AssetItem | undefined, ids: readonly number[], target: number): string | null {
+  const goal = Math.max(1, target)
+  const now = curationCounts(item).adopted
+  const after = adoptedAfter(item, ids)
+  if (after <= goal || after <= now) return null
+  return [
+    `채택 목표 ${goal}장을 넘겨 ${after}장을 채택할까요?`,
+    '채택한 그림은 모두 내보냅니다. 채택 그림을 바꾸려면 "교체"를 쓰세요.'
+  ].join('\n')
 }
 
 /**
@@ -434,8 +483,10 @@ export function rejectHeld(item: AssetItem): { item: AssetItem; undo: MarkUndo }
  */
 export function undoMarks(item: AssetItem, undo: MarkUndo): AssetItem {
   const now = new Map(item.images.map((i) => [i.id, i.mark]))
-  const back = undo.changes.filter((c) => now.get(c.id) === c.to).map((c): MarkChange => ({ id: c.id, from: c.to, to: c.from }))
+  const live = undo.changes.filter((c) => now.get(c.id) === c.to)
+  const back = live.map((c): MarkChange => ({ id: c.id, from: c.to, to: c.from }))
   let next = back.length ? applyChanges(item, back).item : item
+  next = restoreSlots(next, live)
   const rep = undo.representative
   if (rep !== undefined && next.representative === undefined && next.images.some((i) => i.id === rep && i.mark !== 'rejected')) {
     next = { ...next, representative: rep }
@@ -445,6 +496,35 @@ export function undoMarks(item: AssetItem, undo: MarkUndo): AssetItem {
     if (next.images.every((i) => i.mark !== 'adopted' || was.has(i.id))) next = { ...next, redo: true }
   }
   return next
+}
+
+/**
+ * 되돌려 다시 채택한 그림을 그때의 칸·버전으로 — 그 칸이 비어 있을 때만 (그 사이 다른 그림이 받은 칸은 빼앗지 않고 빈 칸으로).
+ * 여러 장이면 setMarks가 고른 순서대로 칸을 주어 칸이 서로 바뀔 수 있어서, 되돌린 그림들의 칸을 한꺼번에 다시 고른다
+ */
+function restoreSlots(item: AssetItem, changes: readonly MarkChange[]): AssetItem {
+  const wanted = new Map(changes.filter((c) => c.from === 'adopted' && c.slot !== undefined).map((c) => [c.id, c]))
+  if (!wanted.size) return item
+  const images = item.images.map((i) => ({ ...i }))
+  const mine = images.filter((i) => wanted.has(i.id) && i.mark === 'adopted')
+  for (const i of mine) delete i.slot
+  const used = new Set(images.filter((i) => i.mark === 'adopted' && i.slot).map((i) => i.slot!))
+  for (const i of mine) {
+    const w = wanted.get(i.id)!
+    if (used.has(w.slot!)) continue
+    i.slot = w.slot
+    if (w.version !== undefined) i.version = w.version
+    used.add(w.slot!)
+  }
+  for (const i of mine) {
+    if (i.slot) continue
+    let n = 1
+    while (used.has(n)) n++
+    i.slot = n
+    i.version ??= 1
+    used.add(n)
+  }
+  return { ...item, images }
 }
 
 /** 바꾼 장수 한 줄 ("채택 1 · 탈락 3장") — 되돌리기 알림용 */

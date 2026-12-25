@@ -20,6 +20,11 @@ export interface CandidateOptions {
   select?: MatrixSelection
   /** 아직 내보내지 않았거나(교체 포함) 지난번과 경로가 달라질 수 있는 것만 — 기본 false = 채택 전부 */
   onlyNotExported?: boolean
+  /**
+   * 기기(갤러리)에 저장한다 — ZIP으로만 받은 기록은 기기 파일이 아니라서 "내보낸 것"·지난 파일로 보지 않는다
+   * (같은 경로의 다른 기기 파일을 제 것으로 알고 덮어쓰지 않게)
+   */
+  device?: boolean
 }
 
 /** 내보낼 채택 그림 (행렬 순서 → 칸 순서) */
@@ -28,7 +33,7 @@ export function exportCandidates(project: Project, opts: CandidateOptions = {}):
   const out: ExportCandidate[] = []
   for (const combo of matrix.combos) {
     for (const image of adoptedImages(project.items[combo.key])) {
-      if (opts.onlyNotExported && image.exported) continue
+      if (opts.onlyNotExported && image.exported && !(opts.device && image.exported.zip)) continue
       out.push({ key: combo.key, combo, image, slot: image.slot ?? 1, character: combo.character })
     }
   }
@@ -176,18 +181,21 @@ export interface ExportPlanOptions extends CandidateOptions {
  * 이 그림이 받은 채택 칸에 마지막으로 내보낸 경로(item.slotPaths). 교체한 새 그림이나 채택을 풀었다가
  * 다른 그림을 채택해 같은 칸(= 같은 코드)을 받은 그림이 같은 파일을 새로 쓰게 해서, 코드의 파일에
  * 탈락한 그림이 남지 않고 이름·코드가 바뀌지 않는다.
- * 다만 다른 칸으로 다시 채택된 그림이 아직 쓰고 있는 파일은 물려받지 않는다 (덮어쓰면 그 그림의 파일이 사라진다)
+ * 다만 다른 칸으로 다시 채택된 그림이 아직 쓰고 있는 파일은 물려받지 않는다 (덮어쓰면 그 그림의 파일이 사라진다).
+ * device: 기기(갤러리)에 저장할 때 — ZIP 안 경로 기록은 건너뛴다 (기기 파일이 아니다)
  */
-export function previousExportPath(project: Project, key: string, image: AssetImage): string | undefined {
+export function previousExportPath(project: Project, key: string, image: AssetImage, device = false): string | undefined {
   const item = project.items[key]
   const images = item?.images ?? []
   const byId = new Map(images.map((i) => [i.id, i]))
+  const record = (i: AssetImage): AssetImage['exported'] => (i.exported && !(device && i.exported.zip) ? i.exported : undefined)
   const heldByOther = (path: string): boolean =>
-    images.some((i) => i.id !== image.id && i.mark === 'adopted' && i.exported !== undefined && pathKey(i.exported.path) === pathKey(path))
+    images.some((i) => i.id !== image.id && i.mark === 'adopted' && record(i) !== undefined && pathKey(record(i)!.path) === pathKey(path))
   const seen = new Set<number>()
   for (let cur: AssetImage | undefined = image; cur && !seen.has(cur.id); cur = cur.replaces !== undefined ? byId.get(cur.replaces) : undefined) {
     seen.add(cur.id)
-    if (cur.exported) return cur === image || !heldByOther(cur.exported.path) ? cur.exported.path : undefined
+    const rec = record(cur)
+    if (rec) return cur === image || !heldByOther(rec.path) ? rec.path : undefined
   }
   const slotPath = image.slot !== undefined ? item?.slotPaths?.[String(image.slot)] : undefined
   return slotPath !== undefined && !heldByOther(slotPath) ? slotPath : undefined
@@ -212,14 +220,18 @@ export function planExport(project: Project, opts: ExportPlanOptions = {}): Expo
   })
   const preview = previewPaths(
     withVars.map(({ candidate, vars }) => {
-      const previousPath = previousExportPath(project, candidate.key, candidate.image)
+      const own = previousExportPath(project, candidate.key, candidate.image, opts.device)
+      // 갤러리에 쓴 적 없이 ZIP으로만 받은 그림은 ZIP 때 이름을 이어 쓰되, 같은 경로의 기기 파일은 제 것으로 보지 않는다
+      const zipName = opts.device && own === undefined ? previousExportPath(project, candidate.key, candidate.image) : undefined
+      const previousPath = own ?? zipName
       return {
         id: candidate.image.id,
         vars,
         ext: opts.ext ?? extOf(candidate.image.mime),
         characterKey: candidate.character?.id ?? '',
         comboKey: candidate.key,
-        ...(previousPath ? { previousPath } : {})
+        ...(previousPath ? { previousPath } : {}),
+        ...(zipName ? { previousNameOnly: true } : {})
       }
     }),
     project.naming,

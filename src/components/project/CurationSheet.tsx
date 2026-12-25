@@ -10,6 +10,7 @@ import { cx } from '../../lib/util'
 import {
   CURATION_LABEL,
   adoptRejectRestCount,
+  adoptedAfter,
   adoptedImages,
   buildJob,
   curationCounts,
@@ -17,6 +18,7 @@ import {
   expandMatrix,
   heldOnly,
   itemStatus,
+  overTargetQuestion,
   rejectHeldQuestion,
   representativeOf,
   reviewState,
@@ -37,7 +39,7 @@ import { checkerStyle, hasAlphaBackground } from '../../lib/alpha'
 import { toast } from '../../stores/toast'
 import { Button, IconButton, Row, Select, Sheet, Stepper, Toggle } from '../ui'
 import { ZoomImage } from '../ZoomImage'
-import { Chip, DraftInput, StatusBadge, Thumb, useMetas } from './common'
+import { Chip, DraftInput, PullPanel, StatusBadge, Thumb, useKept, useMetas } from './common'
 import { orphanLabel } from './MatrixView'
 
 const MARK_STYLE: Record<CurationMark, string> = {
@@ -99,8 +101,6 @@ export function CurationSheet(props: {
   const rep = representativeOf(item)
   const label = combo?.label ?? orphanLabel(p, key)
 
-  const mark = (ids: number[], m: CurationMark): void => s.setMarks(p.id, key, ids, m)
-
   return (
     <Sheet
       title={label}
@@ -119,7 +119,12 @@ export function CurationSheet(props: {
                 className="flex-1 px-1"
                 disabled={!selected.size}
                 onClick={() => {
-                  mark([...selected], m)
+                  const ids = [...selected]
+                  const q = m === 'adopted' ? overTargetQuestion(item, ids, target) : null
+                  if (q && !window.confirm(q)) return
+                  // 잘못 누른 표시를 되돌릴 수 있게 (채택 칸·코드도 그대로 돌아온다)
+                  const undo = s.markImages(p.id, key, ids, m)
+                  if (undo) toastMarkUndo(p.id, [undo])
                   setSelected(null)
                 }}
               >
@@ -157,7 +162,8 @@ export function CurationSheet(props: {
     >
       <div className="flex flex-col gap-3">
         <div className="text-xs text-dim">
-          채택 <b className="text-fg">{counts.adopted}</b>/{target} · 그림 {counts.total}장
+          채택 <b className={counts.adopted > Math.max(1, target) ? 'text-tag-meta' : 'text-fg'}>{counts.adopted}</b>/{target}
+          {counts.adopted > Math.max(1, target) ? ' (목표 초과)' : ''} · 그림 {counts.total}장
           {item.queued + item.generating ? ` · 생성 대기 ${item.queued + item.generating}` : ''}
           {item.failed ? ` · 실패 ${item.failed}` : ''}
           {!combo && ' · 지금 행렬에 없는 조합'}
@@ -288,7 +294,7 @@ export function CurationSheet(props: {
 }
 
 /** 한 장씩 크게 보며 고르기 */
-function ReviewView(props: {
+export function ReviewView(props: {
   project: Project
   itemKey: string
   /** 조합 이름 ("민지 · 울음") — 무엇을 고르는지 맨 위에 */
@@ -313,6 +319,8 @@ function ReviewView(props: {
   const [advance, setAdvance] = useState(props.quick)
   const [url, setUrl] = useState<string | null>(null)
   const [zoomed, setZoomed] = useState(false)
+  /** 설명·대표로·교체·고르면 다음으로 — 끌어올리는 "더보기" (그림을 크게 두려고 접어 둔다. 연 것은 기억) */
+  const [more, setMore] = useKept('curation-review-more', false)
   useBackClose(props.onClose)
   const id = order[index]
   const img = item?.images.find((i) => i.id === id)
@@ -356,6 +364,10 @@ function ReviewView(props: {
       : '고를 조합을 모두 봤습니다'
   const chain = versionChain(item, img.id)
   const code = img.slot ? item.codes?.[String(img.slot)] : undefined
+  const goal = Math.max(1, props.target)
+  /** 이 그림을 채택해 목표를 채웠다 — 채택 단추 자리에 다음 조합(선별하기의 끝이면 마치기)을 둔다 */
+  const nextCombo = props.next && props.onNext ? props.next : null
+  const filledHere = state === 'filled' && img.mark === 'adopted' && (!!nextCombo || props.sequential)
   const go = (d: number): void => setIndex((i) => Math.min(order.length - 1, Math.max(0, i + d)))
   const next = (): void => {
     if (!advance) return
@@ -365,7 +377,12 @@ function ReviewView(props: {
     else if (index < order.length - 1) setIndex(index + 1)
   }
   const choose = (m: CurationMark): void => {
+    // 목표를 넘겨 채택하려면 한 번 묻는다 (넘긴 채택도 모두 내보내진다)
+    const q = m === 'adopted' ? overTargetQuestion(item, [img.id], props.target) : null
+    if (q && !window.confirm(q)) return
     s.setMarks(p.id, key, [img.id], m)
+    // 채택으로 목표를 채웠으면 같은 조합의 다음 그림으로 넘기지 않는다 — 다음 그림을 또 채택해 목표를 넘기지 않게
+    if (m === 'adopted' && adoptedAfter(item, [img.id]) >= goal) return
     next()
   }
 
@@ -379,7 +396,8 @@ function ReviewView(props: {
           <span className="flex min-w-0 items-baseline gap-1.5">
             <span className="truncate font-semibold text-fg">{props.label}</span>
             <span className="shrink-0 text-[11px] text-dim">
-              채택 <b className={counts.adopted >= Math.max(1, props.target) ? 'text-ok' : 'text-fg'}>{counts.adopted}</b>/{props.target}
+              채택 <b className={counts.adopted > goal ? 'text-tag-meta' : counts.adopted >= goal ? 'text-ok' : 'text-fg'}>{counts.adopted}</b>/{props.target}
+              {counts.adopted > goal ? ' 초과' : ''}
             </span>
           </span>
           <span className="block truncate font-mono text-[11px] text-dim">
@@ -411,92 +429,120 @@ function ReviewView(props: {
           <Thumb meta={meta} className="absolute inset-0 h-full w-full !object-contain" />
         )}
         {zoomed && <span className="pointer-events-none absolute left-2 top-2 rounded-full bg-black/60 px-2 py-0.5 text-[11px] text-white">확대 중</span>}
-      </div>
-      <div className="safe-bottom shrink-0 border-t border-white/10 bg-panel">
-        <div className="flex flex-col gap-2 p-3">
-          {showNext && (
-            <div role="status" className={cx('flex items-center gap-2 rounded-lg py-1.5 pl-3 pr-1.5', state === 'held' ? 'bg-tag-meta/15' : 'bg-ok/15')}>
-              <span className={cx('min-w-0 flex-1 text-xs', state === 'held' ? 'text-tag-meta' : 'text-ok')}>
+        {/* 다 골랐다는 알림은 그림 위 알약으로 — 아래 패널이 커져 그림이 줄거나 자리가 바뀌지 않게 */}
+        {showNext && !zoomed && (
+          <div role="status" className="pointer-events-none absolute inset-x-2 top-2 flex justify-center">
+            <div
+              className={cx(
+                'pointer-events-auto flex min-w-0 max-w-full items-center gap-2 rounded-full bg-black/80 py-1 pl-3 pr-1 text-xs',
+                state === 'held' ? 'text-tag-meta' : 'text-ok'
+              )}
+            >
+              <span className="min-w-0 truncate">
                 {doneText}
-                <span className="block text-[11px] text-dim">{leftText}</span>
+                <span className="text-[11px] text-dim"> · {leftText}</span>
               </span>
-              {props.next && props.onNext ? (
-                <Button variant="primary" className="h-10 min-w-0 max-w-[62%] px-3 text-xs" onClick={() => props.onNext!(props.next!.key)}>
-                  <span className="truncate">다음: {props.next.label}</span>
-                  <ChevronRight size={15} className="shrink-0" />
-                </Button>
+              {nextCombo ? (
+                <button
+                  type="button"
+                  onClick={() => props.onNext!(nextCombo.key)}
+                  className="flex h-8 min-w-0 max-w-[55%] shrink-0 items-center gap-0.5 rounded-full bg-accent px-3 font-semibold text-accent-fg"
+                >
+                  <span className="truncate">다음: {nextCombo.label}</span>
+                  <ChevronRight size={14} className="shrink-0" />
+                </button>
               ) : (
-                <Button variant="default" className="h-10 px-3 text-xs" onClick={props.onClose}>
+                <button type="button" onClick={props.onClose} className="h-8 shrink-0 rounded-full bg-raised px-3 text-fg">
                   닫기
-                </Button>
+                </button>
               )}
             </div>
-          )}
-          {chain.length > 1 && (
-            <div className="scroll-thin flex items-center gap-1 overflow-x-auto text-[11px] text-dim" aria-label="버전">
-              {chain.map((v, i) => (
-                <span key={v.id} className="flex shrink-0 items-center gap-1">
-                  {i > 0 && <span>→</span>}
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const at = order.indexOf(v.id)
-                      if (at >= 0) setIndex(at)
-                    }}
-                    className={cx('rounded px-1.5 py-0.5', v.id === img.id ? 'bg-raised text-fg' : '')}
-                  >
-                    v{v.version ?? i + 1}
-                    {v.supersededBy !== undefined ? ' (교체됨)' : ''}
-                  </button>
-                </span>
-              ))}
-            </div>
-          )}
-          <DraftInput
-            key={img.id}
-            label="설명"
-            value={img.description ?? ''}
-            placeholder="설명 (목록 파일의 {description}) — 비우면 설명 템플릿"
-            onCommit={(t) => s.setDescription(p.id, key, img.id, t)}
-          />
-          <div className="flex flex-wrap items-center gap-1.5">
-            <Button
-              variant="ghost"
-              className="px-2 text-xs"
-              disabled={representativeOf(item)?.id === img.id && item.representative === img.id}
-              onClick={() => s.setRepresentative(p.id, key, img.id)}
-            >
-              <Star size={14} />
-              대표로
-            </Button>
-            {canFinish && (
-              <Button
-                variant="ghost"
-                className="px-2 text-xs text-fg"
-                onClick={() => {
-                  const undo = s.adoptRejectRest(p.id, key, img.id)
-                  if (undo) toastMarkUndo(p.id, [undo])
-                }}
-              >
-                <CheckCheck size={14} className="text-ok" />
-                {img.mark === 'adopted' ? `나머지 ${rest}장 탈락` : `이 그림 채택 · 나머지 ${rest}장 탈락`}
-              </Button>
-            )}
-            {img.mark !== 'adopted' && adopted.length > 0 && (
-              <ReplaceButton
-                adopted={adopted}
-                codes={item.codes}
-                onReplace={(oldId) => {
-                  s.replaceAdopted(p.id, key, oldId, img.id)
-                  toast('채택 그림을 교체했습니다 — 같은 칸·코드·파일 이름을 이어받습니다')
-                }}
-              />
-            )}
-            <label className="ml-auto flex items-center gap-2 text-xs text-dim">
-              고르면 다음으로
-              <Toggle label="고르면 다음으로" checked={advance} onChange={setAdvance} />
-            </label>
           </div>
+        )}
+      </div>
+      <div className="safe-bottom shrink-0 border-t border-white/10 bg-panel">
+        <div className="flex flex-col gap-2 px-3 pb-3 pt-1">
+          <PullPanel
+            open={more}
+            onOpenChange={setMore}
+            name="더보기"
+            label={
+              <span className="min-w-0 truncate">
+                더보기
+                {img.description?.trim() ? <span className="text-fg"> · {img.description.trim()}</span> : null}
+              </span>
+            }
+            extra={
+              canFinish && (
+                <Button
+                  variant="ghost"
+                  className="h-10 shrink-0 px-2 text-xs text-fg"
+                  onClick={() => {
+                    const undo = s.adoptRejectRest(p.id, key, img.id)
+                    if (undo) toastMarkUndo(p.id, [undo])
+                  }}
+                >
+                  <CheckCheck size={14} className="text-ok" />
+                  {img.mark === 'adopted' ? `나머지 ${rest}장 탈락` : `이 그림 채택 · 나머지 ${rest}장 탈락`}
+                </Button>
+              )
+            }
+          >
+            <div className="flex flex-col gap-2">
+              {chain.length > 1 && (
+                <div className="scroll-thin flex items-center gap-1 overflow-x-auto text-[11px] text-dim" aria-label="버전">
+                  {chain.map((v, i) => (
+                    <span key={v.id} className="flex shrink-0 items-center gap-1">
+                      {i > 0 && <span>→</span>}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const at = order.indexOf(v.id)
+                          if (at >= 0) setIndex(at)
+                        }}
+                        className={cx('rounded px-1.5 py-0.5', v.id === img.id ? 'bg-raised text-fg' : '')}
+                      >
+                        v{v.version ?? i + 1}
+                        {v.supersededBy !== undefined ? ' (교체됨)' : ''}
+                      </button>
+                    </span>
+                  ))}
+                </div>
+              )}
+              <DraftInput
+                key={img.id}
+                label="설명"
+                value={img.description ?? ''}
+                placeholder="설명 (목록 파일의 {description}) — 비우면 설명 템플릿"
+                onCommit={(t) => s.setDescription(p.id, key, img.id, t)}
+              />
+              <div className="flex flex-wrap items-center gap-1.5">
+                <Button
+                  variant="ghost"
+                  className="px-2 text-xs"
+                  disabled={representativeOf(item)?.id === img.id && item.representative === img.id}
+                  onClick={() => s.setRepresentative(p.id, key, img.id)}
+                >
+                  <Star size={14} />
+                  대표로
+                </Button>
+                {img.mark !== 'adopted' && adopted.length > 0 && (
+                  <ReplaceButton
+                    adopted={adopted}
+                    codes={item.codes}
+                    onReplace={(oldId) => {
+                      s.replaceAdopted(p.id, key, oldId, img.id)
+                      toast('채택 그림을 교체했습니다 — 같은 칸·코드·파일 이름을 이어받습니다')
+                    }}
+                  />
+                )}
+                <label className="ml-auto flex items-center gap-2 text-xs text-dim">
+                  고르면 다음으로
+                  <Toggle label="고르면 다음으로" checked={advance} onChange={setAdvance} />
+                </label>
+              </div>
+            </div>
+          </PullPanel>
           <div className="grid grid-cols-4 gap-2">
             <Button variant="danger" className="h-14 px-1" onClick={() => choose('rejected')}>
               <X size={18} />
@@ -510,10 +556,18 @@ function ReviewView(props: {
               <CircleDot size={18} />
               미선별
             </Button>
-            <Button variant="primary" className="h-14 px-1" onClick={() => choose('adopted')}>
-              <Check size={18} />
-              채택
-            </Button>
+            {filledHere ? (
+              // 목표를 채운 뒤 같은 자리를 한 번 더 누르면 다음 조합으로 (같은 조합의 다른 그림을 목표 넘겨 채택하지 않게)
+              <Button variant="primary" className="h-14 px-1" onClick={() => (nextCombo ? props.onNext!(nextCombo.key) : props.onClose())}>
+                {nextCombo ? '다음 조합' : '마치기'}
+                {nextCombo && <ChevronRight size={18} />}
+              </Button>
+            ) : (
+              <Button variant="primary" className="h-14 px-1" onClick={() => choose('adopted')}>
+                <Check size={18} />
+                채택
+              </Button>
+            )}
           </div>
         </div>
       </div>

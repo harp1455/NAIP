@@ -90,6 +90,8 @@ interface ProjectsState {
 
   // ── 선별
   setMarks: (projectId: string, key: string, ids: number[], mark: CurationMark) => void
+  /** 여러 장의 표시를 한 번에 — 되돌릴 기록을 돌려주고(바뀐 게 없으면 null), 탈락시킨 그림은 되돌릴 틈 동안 남긴다 */
+  markImages: (projectId: string, key: string, ids: readonly number[], mark: CurationMark) => cur.MarkUndo | null
   setRepresentative: (projectId: string, key: string, id: number | null) => void
   replaceAdopted: (projectId: string, key: string, oldId: number, newId: number) => void
   setRedo: (projectId: string, key: string, on: boolean) => void
@@ -105,13 +107,13 @@ interface ProjectsState {
   setCodes: (projectId: string, codes: readonly { key: string; slot: number; code: string }[]) => void
   /**
    * onDevice: 경로가 기기의 파일 하나(갤러리) — 다른 조합에서 같은 경로를 가리키던 기록도 지운다
-   * (ZIP은 내보낼 때마다 다른 파일이라 그대로 둔다)
+   * (ZIP은 내보낼 때마다 다른 파일이라 그대로 둔다). zip: ZIP 안 경로 — 기록에 zip 표시를 붙인다 (curation.markExported)
    */
   markExported: (
     projectId: string,
     done: readonly { key: string; imageId: number; path: string; bytes?: number }[],
     counters?: Record<string, number>,
-    opts?: { onDevice?: boolean }
+    opts?: { onDevice?: boolean; zip?: boolean }
   ) => void
   /** 히스토리에서 지운 그림을 모든 프로젝트에서 뺀다 */
   forgetImages: (historyIds: number[]) => void
@@ -121,6 +123,8 @@ interface ProjectsState {
   /** 그림 넣기 — 넣은 장수와 이미 있어 건너뛴 장수 */
   addPicks: (projectId: string, list: readonly sort.NewPick[]) => { added: number; duplicates: number }
   patchPick: (projectId: string, imageId: number, patch: sort.PickPatch) => void
+  /** 여러 장을 한 번에 (sort.patchPicks). 뺌으로 바꾼 그림은 되돌릴 틈 동안 보관 한도 정리에서 남긴다 */
+  patchPicks: (projectId: string, list: readonly { id: number; patch: sort.PickPatch }[]) => void
   /** 프로젝트에서만 뺀다 (원본은 그대로) */
   removePicks: (projectId: string, imageIds: readonly number[]) => void
   markPicksExported: (projectId: string, done: readonly { id: number; path: string; bytes?: number; zip?: boolean }[]) => void
@@ -443,6 +447,16 @@ export const useProjects = create<ProjectsState>()(
           ),
 
         setMarks: (projectId, key, ids, mark) => item(projectId, key, (i) => cur.setMarks(i, ids, mark)),
+        markImages: (projectId, key, ids, mark) => {
+          let undo: cur.MarkUndo | null = null
+          item(projectId, key, (i) => {
+            const r = cur.markImages(i, ids, mark)
+            if (r.undo.changes.length) undo = r.undo
+            return r.item
+          })
+          if (undo) keepForUndo([undo])
+          return undo
+        },
         setRepresentative: (projectId, key, id) => item(projectId, key, (i) => cur.setRepresentative(i, id)),
         replaceAdopted: (projectId, key, oldId, newId) => item(projectId, key, (i) => cur.replaceAdopted(i, oldId, newId)),
         setRedo: (projectId, key, on) =>
@@ -502,7 +516,7 @@ export const useProjects = create<ProjectsState>()(
           update(projectId, (p) => {
             const at = Date.now()
             let next = done.reduce(
-              (acc, d) => model.withItem(acc, d.key, (i) => cur.markExported(i, d.imageId, d.path, at, d.bytes)),
+              (acc, d) => model.withItem(acc, d.key, (i) => cur.markExported(i, d.imageId, d.path, at, d.bytes, !!opts?.zip)),
               p
             )
             if (opts?.onDevice) {
@@ -523,11 +537,9 @@ export const useProjects = create<ProjectsState>()(
             let any = false
             const projects = s.projects.map((p) => {
               let changed = false
-              let picks = p.picks
-              if (picks?.some((x) => ids.has(x.id))) {
-                picks = picks.filter((x) => !ids.has(x.id))
-                changed = true
-              }
+              // 넣은 그림에서 빼기 — 그 그림이 쓰던 이미지 코드는 비워 둔다 (sort.removePicks)
+              const base = sort.removePicks(p, historyIds)
+              if (base !== p) changed = true
               const items = { ...p.items }
               for (const [k, it] of Object.entries(p.items)) {
                 if (!it.images.some((img) => ids.has(img.id))) continue
@@ -536,7 +548,7 @@ export const useProjects = create<ProjectsState>()(
               }
               if (!changed) return p
               any = true
-              return { ...p, items, ...(picks ? { picks } : {}), updatedAt: Date.now() }
+              return { ...base, items, updatedAt: Date.now() }
             })
             return any ? { projects } : s
           })
@@ -554,6 +566,11 @@ export const useProjects = create<ProjectsState>()(
           return out
         },
         patchPick: (projectId, imageId, patch) => update(projectId, (p) => sort.patchPick(p, imageId, patch)),
+        patchPicks: (projectId, list) => {
+          update(projectId, (p) => sort.patchPicks(p, list))
+          const now = Date.now()
+          for (const x of list) if (x.patch.mark === 'dropped') undoKept.set(x.id, now + UNDO_KEEP_MS)
+        },
         removePicks: (projectId, imageIds) => update(projectId, (p) => sort.removePicks(p, imageIds)),
         markPicksExported: (projectId, done) => update(projectId, (p) => sort.markPicksExported(p, done)),
         assignPickCodes: (projectId) => update(projectId, (p) => sort.assignPickCodes(p)),
