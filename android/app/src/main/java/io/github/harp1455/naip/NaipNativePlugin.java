@@ -61,7 +61,7 @@ import java.util.concurrent.ExecutorService;
  * - listSaved (Phase 5): 이 앱이 Pictures/NAIP 아래에 저장한 파일 경로 (내보내기 충돌 미리보기용)
  * - deleteSaved: 이 앱이 Pictures/NAIP 아래에 저장한 파일 하나를 지운다 (정리 방식에서 이름을 고친 그림의 지난 파일)
  * - setKeepAwake: 대량 생성 중 화면 꺼짐 방지
- * - httpGet / installUpdate: GitHub 릴리스에서 새 APK를 확인·다운로드하고 설치 화면을 띄운다
+ * - httpGet / downloadUpdate / openUpdate: GitHub 릴리스에서 새 APK를 확인·다운로드(끊기면 이어 받기)하고 설치 화면을 띄운다
  * - httpRequest: 외부 저장소(Cloudflare R2·S3) 요청. 서명은 JS(src/remote/sigv4.ts)가 하고 여기서는 받은 헤더를 그대로 보낸다.
  *   헤더·본문은 로그에 남기지 않고, 실패 문구에는 예외 종류만 넣는다 (Authorization 헤더가 새지 않게)
  * - delay: 백그라운드에서도 늦어지지 않는 타이머 (장 사이 간격)
@@ -85,6 +85,8 @@ public class NaipNativePlugin extends Plugin {
     private static final String CHANNEL_UPDATE = "naip_update";
     /** 공유 사본(cache/share)은 이만큼 지나면 지운다 — 받는 앱이 다 읽을 시간은 넉넉히 */
     private static final long SHARE_KEEP_MS = 24L * 60 * 60 * 1000;
+    /** 앱을 벗어난 횟수 (handleOnPause) — 업데이트를 받다 끊겼을 때 그 사이 앱을 벗어났는지 본다 */
+    private volatile int pauses;
 
     /**
      * 갤러리 저장·클립보드 복사는 여기서 한 줄로 한다 — Capacitor 플러그인 스레드(모든 플러그인이 함께 씀)에서 base64를 풀고
@@ -149,10 +151,10 @@ public class NaipNativePlugin extends Plugin {
             long now = System.currentTimeMillis();
             NativeHelpers.pruneOlderThan(new File(cache, "share"), now, SHARE_KEEP_MS);
             File updates = new File(cache, "updates");
-            // 받다 만 파일 — 한 시간 넘게 그대로면 끊긴 것
-            File part = new File(updates, UPDATE_FILE + ".part");
-            if (part.isFile() && now - part.lastModified() > 60L * 60 * 1000) part.delete();
             File apk = new File(updates, UPDATE_FILE);
+            // 받다 만 파일 — 다시 누르면 이어 받는다. 하루 넘게 그대로면 버린다
+            File part = UpdateDownload.partOf(apk);
+            if (part.isFile() && now - part.lastModified() > SHARE_KEEP_MS) UpdateDownload.discardPart(apk);
             if (!apk.isFile()) return;
             PackageManager pm = getContext().getPackageManager();
             PackageInfo got = pm.getPackageArchiveInfo(apk.getPath(), 0);
@@ -174,6 +176,7 @@ public class NaipNativePlugin extends Plugin {
 
     @Override
     protected void handleOnPause() {
+        pauses++;
         GenerationJob.get().onPause();
     }
 
@@ -787,63 +790,54 @@ public class NaipNativePlugin extends Plugin {
             .start();
     }
 
-    /** 업데이트 실패 — code 는 JS(src/stores/update.ts updateErrorText)가 한국어 문구로 바꾼다 */
-    static final class UpdateFailure extends Exception {
-        final String code;
-
-        UpdateFailure(String code, String message) {
-            super(message);
-            this.code = code;
-        }
-    }
-
     /**
-     * 새 APK를 캐시에 내려받아(진행률은 updateProgress 이벤트) 시스템 설치 화면을 띄운다.
-     * 받은 크기가 Content-Length 와 같고, sha256(릴리스 자산의 digest)을 주면 그와 같아야 설치한다 — 다르면 지우고 거절한다.
-     * 같은 내용을 이미 받아 두었으면 다시 받지 않는다. 앱이 뒤에 있으면 설치 화면을 띄울 수 없어(Android 10+ 뒤에서 화면
-     * 띄우기 제한) "업데이트 준비됨" 알림을 남기고 launched=false 로 끝낸다 — 앱으로 돌아와 배너에서 설치한다
+     * 새 APK를 캐시에 내려받아 확인해 둔다 (진행률은 updateProgress 이벤트) — 설치 화면은 JS가 openUpdate 로 따로 띄운다
+     * (그사이 생성·올리기가 시작됐으면 띄우지 않게). 받은 크기가 맞고, sha256(릴리스 자산의 digest)을 주면 그와 같아야 한다.
+     * 같은 내용을 이미 받아 두었으면 다시 받지 않는다. 받다 끊기면 받은 만큼 남겨 두고, 다시 부르면 받던 데서 잇는다
+     * (UpdateDownload). 받는 사이 앱을 벗어났다면(Android 14+ 는 뒤에 있는 앱을 얼려 연결이 끊긴다) LEFT_APP 으로 알린다
      */
     @PluginMethod
-    public void installUpdate(PluginCall call) {
+    public void downloadUpdate(PluginCall call) {
         String url = call.getString("url", "");
         String token = call.getString("token");
         String sha256 = NativeHelpers.expectedSha256(call.getString("sha256"));
+        int pausedBefore = pauses;
         new Thread(() -> {
             try {
                 File dir = new File(getContext().getCacheDir(), "updates");
-                if (!dir.exists() && !dir.mkdirs()) throw new UpdateFailure("CACHE_DIR", "cannot create cache dir");
+                if (!dir.exists() && !dir.mkdirs()) throw new UpdateDownload.Failure("CACHE_DIR", "cannot create cache dir");
                 File apk = new File(dir, UPDATE_FILE);
 
-                // 같은 릴리스 파일을 이미 받아 확인해 두었다 (설치를 취소했거나 받는 사이 앱을 벗어났을 때)
+                // 같은 릴리스 파일을 이미 받아 확인해 두었다 (설치를 취소했거나, 받는 사이 앱을 벗어났거나, 생성 중이라 미뤘을 때)
                 boolean cached = sha256 != null && apk.isFile() && sha256.equals(NativeHelpers.sha256Of(apk));
-                if (!cached) download(url, token, sha256, dir, apk);
+                if (!cached) {
+                    UpdateDownload.download((u, t) -> open(u, "application/octet-stream", t), url, token, sha256, apk, (received, total) -> {
+                        JSObject progress = new JSObject();
+                        progress.put("received", received);
+                        progress.put("total", total);
+                        notifyListeners("updateProgress", progress);
+                    });
+                }
 
-                // 받은 파일이 정말 이 앱의 APK인지 확인하고 나서 설치 화면으로 넘긴다
+                // 받은 파일이 정말 이 앱의 APK인지 확인한다
                 PackageInfo info = getContext().getPackageManager().getPackageArchiveInfo(apk.getPath(), 0);
                 if (info == null || !getContext().getPackageName().equals(info.packageName)) {
                     apk.delete();
-                    throw new UpdateFailure("NOT_NAIP", "downloaded file is not a NAIP package");
+                    throw new UpdateDownload.Failure("NOT_NAIP", "downloaded file is not a NAIP package");
                 }
-
-                Uri uri = FileProvider.getUriForFile(getContext(), getContext().getPackageName() + ".fileprovider", apk);
-                Intent install = new Intent(Intent.ACTION_VIEW)
-                    .setDataAndType(uri, "application/vnd.android.package-archive")
-                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
-                JSObject result = new JSObject();
-                if (GenerationJob.get().isForeground()) {
-                    getActivity().startActivity(install);
-                    result.put("launched", true);
-                } else {
-                    notifyUpdateReady(install);
-                    result.put("launched", false);
-                }
-                call.resolve(result);
-            } catch (UpdateFailure e) {
-                call.reject(e.getMessage(), e.code, e);
-            } catch (java.net.SocketTimeoutException e) {
-                call.reject("timeout", "TIMEOUT", e);
+                call.resolve();
+            } catch (UpdateDownload.Failure e) {
+                // 덜 받은 채 끝났는데 그사이 앱을 벗어났었다 — 받은 만큼은 남아 있다
+                boolean left = "INCOMPLETE".equals(e.code) && pauses != pausedBefore;
+                call.reject(e.getMessage(), left ? "LEFT_APP" : e.code, e);
             } catch (java.io.IOException e) {
-                call.reject(String.valueOf(e.getMessage()), NativeHelpers.isNoSpace(e) ? "NO_SPACE" : "NETWORK", e);
+                // 연결이 끊겼다 — 받은 만큼은 남아 있어 다시 누르면 잇는다 (저장 공간이 모자라면 지웠다)
+                String code = NativeHelpers.isNoSpace(e)
+                    ? "NO_SPACE"
+                    : pauses != pausedBefore
+                        ? "LEFT_APP"
+                        : e instanceof java.net.SocketTimeoutException ? "TIMEOUT" : "NETWORK";
+                call.reject(String.valueOf(e.getMessage()), code, e);
             } catch (Exception e) {
                 call.reject(String.valueOf(e.getMessage()), "UPDATE_FAILED", e);
             }
@@ -851,60 +845,32 @@ public class NaipNativePlugin extends Plugin {
             .start();
     }
 
-    /** url 에서 받아 apk 로 둔다 — 다 받고 크기·SHA-256 을 확인한 뒤에만 옛 파일을 바꾼다 */
-    private void download(String url, String token, String sha256, File dir, File apk) throws Exception {
-        HttpURLConnection c = null;
-        File part = new File(dir, UPDATE_FILE + ".part");
+    /**
+     * 받아 둔 업데이트(downloadUpdate)의 시스템 설치 화면을 띄운다. 앱이 뒤에 있으면 띄울 수 없어(Android 10+ 뒤에서 화면
+     * 띄우기 제한) "업데이트 준비됨" 알림을 남기고 launched=false 로 끝낸다 — 앱으로 돌아와 배너에서 설치한다
+     */
+    @PluginMethod
+    public void openUpdate(PluginCall call) {
         try {
-            String current = url;
-            int status = 0;
-            for (int hop = 0; hop < 6; hop++) {
-                // 토큰은 처음 요청(GitHub)에만 — 리다이렉트된 저장소 주소로는 보내지 않는다
-                c = open(current, "application/octet-stream", hop == 0 ? token : null);
-                status = c.getResponseCode();
-                if (status < 300 || status >= 400) break;
-                current = c.getHeaderField("Location");
-                c.disconnect();
-                c = null;
-                if (current == null) throw new UpdateFailure("DOWNLOAD_HTTP", "redirect without location (" + status + ")");
+            File apk = new File(new File(getContext().getCacheDir(), "updates"), UPDATE_FILE);
+            if (!apk.isFile()) throw new UpdateDownload.Failure("UPDATE_FAILED", "no downloaded update");
+            Uri uri = FileProvider.getUriForFile(getContext(), getContext().getPackageName() + ".fileprovider", apk);
+            Intent install = new Intent(Intent.ACTION_VIEW)
+                .setDataAndType(uri, "application/vnd.android.package-archive")
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+            JSObject result = new JSObject();
+            if (GenerationJob.get().isForeground()) {
+                getActivity().startActivity(install);
+                result.put("launched", true);
+            } else {
+                notifyUpdateReady(install);
+                result.put("launched", false);
             }
-            if (c == null || status != 200) throw new UpdateFailure("DOWNLOAD_HTTP", "download failed (" + status + ")");
-
-            long total = c.getContentLengthLong();
-            long received = 0;
-            long lastNotified = 0;
-            MessageDigest md = MessageDigest.getInstance("SHA-256");
-            try (InputStream in = c.getInputStream(); OutputStream out = new FileOutputStream(part)) {
-                byte[] chunk = new byte[65536];
-                for (int n; (n = in.read(chunk)) > 0;) {
-                    out.write(chunk, 0, n);
-                    md.update(chunk, 0, n);
-                    received += n;
-                    long now = System.currentTimeMillis();
-                    if (now - lastNotified > 150) {
-                        lastNotified = now;
-                        JSObject progress = new JSObject();
-                        progress.put("received", received);
-                        progress.put("total", total);
-                        notifyListeners("updateProgress", progress);
-                    }
-                }
-            }
-            if (total >= 0 && received != total) {
-                part.delete();
-                throw new UpdateFailure("INCOMPLETE", "received " + received + " of " + total + " bytes");
-            }
-            if (sha256 != null && !sha256.equals(NativeHelpers.hex(md.digest()))) {
-                part.delete();
-                throw new UpdateFailure("DIGEST_MISMATCH", "SHA-256 does not match the release asset");
-            }
-            if (apk.exists() && !apk.delete()) throw new UpdateFailure("CACHE_DIR", "cannot replace the old download");
-            if (!part.renameTo(apk)) throw new UpdateFailure("CACHE_DIR", "cannot move the download");
+            call.resolve(result);
+        } catch (UpdateDownload.Failure e) {
+            call.reject(e.getMessage(), e.code, e);
         } catch (Exception e) {
-            part.delete();
-            throw e;
-        } finally {
-            if (c != null) c.disconnect();
+            call.reject(String.valueOf(e.getMessage()), "UPDATE_FAILED", e);
         }
     }
 

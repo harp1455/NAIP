@@ -28,10 +28,19 @@ export function watchWorkAwake(): () => void {
   }
 }
 
+function busyLabel(generating: boolean, uploading: boolean, exporting: boolean): string | null {
+  return generating ? '생성' : uploading ? 'R2 올리기' : exporting ? '내보내기' : null
+}
+
 /** 지금 도는 일 ("생성", "R2 올리기", "내보내기") — 없으면 null */
 export function useWorkBusy(): string | null {
   const generating = useGeneration((s) => s.running)
   const uploading = useUploads((s) => !!s.job?.running)
   const exporting = useExportRun((s) => s.running !== null)
-  return generating ? '생성' : uploading ? 'R2 올리기' : exporting ? '내보내기' : null
+  return busyLabel(generating, uploading, exporting)
+}
+
+/** useWorkBusy와 같되 화면 밖에서 — 업데이트를 다 받은 뒤 설치 화면을 띄우기 직전에 다시 본다 (받는 사이 시작된 일) */
+export function workBusyNow(): string | null {
+  return busyLabel(useGeneration.getState().running, !!useUploads.getState().job?.running, useExportRun.getState().running !== null)
 }

@@ -64,15 +64,29 @@ describe('네이티브 요청', () => {
     expect(body).toContain('if (!url.startsWith("https://"))')
     expect(body).not.toContain('"http://"')
   })
-  it('업데이트 받기는 받은 크기와 SHA-256을 확인한 뒤에만 옛 파일을 바꾼다', () => {
-    expect(native).toContain('received != total')
-    expect(native).toContain('"DIGEST_MISMATCH"')
-    expect(native.indexOf('"DIGEST_MISMATCH"')).toBeLessThan(native.indexOf('part.renameTo(apk)'))
+  it('업데이트 받기는 받은 크기와 SHA-256을 확인한 뒤에만 옛 파일을 바꾼다 (받기 자체는 tests/update-download.test.ts)', () => {
+    const download = read(`${JAVA}UpdateDownload.java`)
+    expect(download).toContain('received != total')
+    expect(download).toContain('"DIGEST_MISMATCH"')
+    expect(download.indexOf('"DIGEST_MISMATCH"')).toBeLessThan(download.indexOf('part.renameTo(apk)'))
+    expect(method(native, 'downloadUpdate')).toContain('UpdateDownload.download(')
+  })
+  it('받기와 설치 화면을 나눈다 — 받는 쪽은 설치 화면을 띄우지 않는다 (JS가 그사이 시작된 생성·올리기를 보고 openUpdate를 부른다)', () => {
+    const body = method(native, 'downloadUpdate')
+    expect(body).not.toContain('startActivity')
+    expect(body).not.toContain('notifyUpdateReady')
+    expect(read('src/stores/update.ts')).toMatch(/workBusyNow\(\)[\s\S]*openUpdate\(\)/)
   })
   it('앱이 뒤에 있으면 설치 화면 대신 알림으로 넘긴다', () => {
-    const body = method(native, 'installUpdate')
+    const body = method(native, 'openUpdate')
     expect(body).toContain('GenerationJob.get().isForeground()')
     expect(body).toContain('notifyUpdateReady(install)')
+  })
+  it('받는 사이 앱을 벗어나 끊겼으면 네트워크 탓이 아니라 LEFT_APP으로 알린다', () => {
+    expect(native).toMatch(/handleOnPause\(\) \{\s+pauses\+\+;/)
+    const body = method(native, 'downloadUpdate')
+    expect(body).toContain('int pausedBefore = pauses;')
+    expect(body).toContain('"LEFT_APP"')
   })
 })
 

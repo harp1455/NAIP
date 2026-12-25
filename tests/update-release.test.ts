@@ -7,7 +7,11 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 const calls = vi.hoisted(() => ({ release: {} as Record<string, unknown>, installs: 0 }))
 vi.mock('../src/lib/native', () => ({
   githubGet: vi.fn(async () => ({ status: 200, body: JSON.stringify(calls.release) })),
-  installUpdate: vi.fn(async () => void calls.installs++)
+  downloadUpdate: vi.fn(async () => {
+    calls.installs++
+    return true
+  }),
+  openUpdate: vi.fn(async () => true)
 }))
 
 import { compareVersions, CURRENT_BUILD, releaseKind, useUpdate } from '../src/stores/update'

@@ -14,8 +14,10 @@ interface NaipNativePlugin extends Plugin {
     bodyBase64?: string
     timeoutMs?: number
   }): Promise<{ status: number; headers: Record<string, string>; body: string }>
-  /** sha256: 릴리스 자산의 digest — 주면 받은 파일이 같아야 설치한다. launched=false: 앱이 뒤에 있어 알림으로 넘김 */
-  installUpdate(opts: { url: string; token?: string; sha256?: string }): Promise<{ launched?: boolean }>
+  /** 받아서 확인해 둔다 (끊기면 다음에 받던 데서 잇는다). sha256: 릴리스 자산의 digest — 주면 받은 파일이 같아야 한다 */
+  downloadUpdate(opts: { url: string; token?: string; sha256?: string }): Promise<void>
+  /** 받아 둔 업데이트의 설치 화면. launched=false: 앱이 뒤에 있어 알림으로 넘김 */
+  openUpdate(): Promise<{ launched?: boolean }>
   notificationStatus(): Promise<{ state: NotifyState }>
   /** 물어볼 수 있으면 묻고, 물을 수 없으면(denied) openSettings일 때 앱 알림 설정 화면을 연다 */
   requestNotifications(opts: { openSettings?: boolean }): Promise<{ state: NotifyState }>
@@ -274,10 +276,11 @@ export function nativeHttpRequest(opts: {
 }
 
 /**
- * APK를 내려받아 설치 화면을 띄운다. 웹에서는 다운로드 주소를 연다. sha256을 주면 받은 파일이 같아야 설치한다.
- * false: 받는 사이 앱을 벗어나 설치 화면을 띄우지 못했다 ("업데이트 준비됨" 알림, 앱에서 다시 누르면 받은 파일로 바로 설치)
+ * APK를 내려받아 확인해 둔다 — 설치 화면은 openUpdate (그 사이 시작된 생성·올리기를 끊지 않게 따로 띄운다).
+ * sha256을 주면 받은 파일이 같아야 한다. 받다 끊기면 받은 만큼 남겨 두어 다시 부르면 받던 데서 잇고, 이미 받아 둔 같은
+ * 파일이면 바로 끝난다. 웹에서는 다운로드 주소를 열고 false (받아 둔 것이 없다)
  */
-export async function installUpdate(
+export async function downloadUpdate(
   url: string,
   token: string | undefined,
   onProgress: (received: number, total: number) => void,
@@ -286,17 +289,23 @@ export async function installUpdate(
 ): Promise<boolean> {
   if (!isNative) {
     window.open(fallbackUrl, '_blank')
-    return true
+    return false
   }
   const handle = await NaipNative.addListener('updateProgress', (p: { received: number; total: number }) =>
     onProgress(p.received, p.total)
   )
   try {
-    const r = await NaipNative.installUpdate({ url, ...(token ? { token } : {}), ...(sha256 ? { sha256 } : {}) })
-    return r?.launched !== false
+    await NaipNative.downloadUpdate({ url, ...(token ? { token } : {}), ...(sha256 ? { sha256 } : {}) })
+    return true
   } finally {
     void handle.remove()
   }
+}
+
+/** 받아 둔 업데이트의 설치 화면을 띄운다. false: 앱이 뒤에 있어 띄우지 못했다 ("업데이트 준비됨" 알림 — 앱에서 다시 누르면 바로 설치) */
+export async function openUpdate(): Promise<boolean> {
+  const r = await NaipNative.openUpdate()
+  return r?.launched !== false
 }
 
 /**
