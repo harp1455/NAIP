@@ -60,6 +60,7 @@ import { useUploads } from '../remote/uploader'
 import { formatBytes, freeSpace } from '../storage'
 import { useGeneration } from '../stores/generation'
 import { useHistory } from '../stores/history'
+import { useStorageBoot } from '../stores/storage'
 import { toast } from '../stores/toast'
 import { useExportRun } from './project/ExportView'
 import { Segmented } from './SlotEditor'
@@ -101,7 +102,7 @@ const RESTORE_PHASE: Record<RestorePhase, string> = {
 type Step =
   | { name: 'home' }
   | { name: 'writing'; fileName: string | null; progress: ProgressInfo | null }
-  | { name: 'written'; fileName: string; result: WriteBackupResult; unavailable: DataSectionId[] }
+  | { name: 'written'; fileName: string; result: WriteBackupResult; unavailable: DataSectionId[]; legacyLeft: number }
   | { name: 'failed'; title: string; message: string }
   | { name: 'opening'; fileName: string; progress: ProgressInfo | null }
   | { name: 'preview'; src: RestoreSource; preview: SectionPreview[]; free: number | null; initial: RestoreChoice & { safety: boolean } }
@@ -121,6 +122,14 @@ export function restoreBlocker(s: { generating: boolean; preparing: boolean; exp
   if (s.exporting) return '프로젝트 내보내기가 끝난 뒤 복원할 수 있습니다.'
   if (s.uploading) return 'R2 올리기가 끝나거나 멈춘 뒤 복원할 수 있습니다.'
   return null
+}
+
+/**
+ * "마지막 백업" 기록에 담았다고 적을 섹션 — 아직 옮기지 않은 예전 히스토리가 있으면 히스토리를 담은 백업으로 치지 않는다
+ * (그 장들은 백업에 들어가지 않았는데 알림 카드가 히스토리 백업을 했다고 꺼지지 않게)
+ */
+export function recordedSections(sections: readonly SectionId[], legacyLeft: number): SectionId[] {
+  return legacyLeft > 0 ? sections.filter((id) => id !== 'history' && id !== 'historyOriginals') : [...sections]
 }
 
 /** 지금 스토어로 본 restoreBlocker */
@@ -297,6 +306,9 @@ function CreateGroup(props: {
   const last = useLastBackup()
   // 히스토리가 한 장도 없으면 "히스토리를 담은 백업: 없음"을 보이지 않는다
   const historyTotal = useHistory((h) => h.total)
+  // "나중에"로 미룬 예전 히스토리는 예전 저장소에만 있어 백업에 들어가지 않는다
+  const legacyLeft = useStorageBoot((b) => (b.phase === 'ready' ? b.legacyLeft : 0))
+  const withHistory = mode === 'full' || (mode === 'custom' && picked.has('history'))
 
   return (
     <Group title="백업 만들기" testId="backup-create">
@@ -344,6 +356,16 @@ function CreateGroup(props: {
       {est && est.unavailable.length > 0 && (
         <div className="pb-2" data-testid="backup-unavailable">
           <Note tone="warn">{unavailableText(est.unavailable)} — 이 백업에는 넣지 않습니다.</Note>
+        </div>
+      )}
+      {withHistory && legacyLeft > 0 && (
+        <div className="pb-2" data-testid="backup-legacy-left">
+          <Note tone="warn">
+            <p>아직 옮기지 않은 예전 히스토리 {legacyLeft.toLocaleString()}장은 이 백업에 들어가지 않습니다.</p>
+            <Button className="mt-1.5 w-full" disabled={props.busy} onClick={() => void useStorageBoot.getState().migrate()}>
+              예전 히스토리 옮기기
+            </Button>
+          </Note>
         </div>
       )}
       {tooBig && (
@@ -820,8 +842,9 @@ export default function BackupSheet(props: { onClose: () => void; initialMode?: 
       if (!r) return setStep({ name: 'home' })
       // 이 기기의 "마지막 백업" (백업 파일에는 들어가지 않는다)
       // 실제로 담긴 섹션으로 센다 — 가벼운 백업은 히스토리를 빼므로 히스토리 알림을 거두지 않는다
-      recordBackup(r.result.manifest.createdAt, mode, r.result.manifest.sections)
-      setStep({ name: 'written', fileName: r.fileName, result: r.result, unavailable: r.unavailable })
+      const legacyLeft = useStorageBoot.getState().legacyLeft
+      recordBackup(r.result.manifest.createdAt, mode, recordedSections(r.result.manifest.sections, legacyLeft))
+      setStep({ name: 'written', fileName: r.fileName, result: r.result, unavailable: r.unavailable, legacyLeft })
     } catch (e) {
       setStep({
         name: 'failed',
@@ -1089,6 +1112,11 @@ export default function BackupSheet(props: { onClose: () => void; initialMode?: 
               <p className="pt-1.5 text-xs text-dim">백업하는 동안 지워진 그림 {r.removedDuringBackup}장(보관 한도 정리 등)은 담지 않았습니다.</p>
             )}
             {step.unavailable.length > 0 && <p className="pt-1.5 text-xs text-danger">{unavailableText(step.unavailable)} — 이 백업에는 넣지 않았습니다.</p>}
+            {step.legacyLeft > 0 && r.manifest.sections.includes('history') && (
+              <p className="pt-1.5 text-xs text-danger">
+                아직 옮기지 않은 예전 히스토리 {step.legacyLeft.toLocaleString()}장은 이 백업에 들어가지 않았습니다 — 옮긴 뒤 다시 백업하세요.
+              </p>
+            )}
             <p className="pt-1.5 text-xs text-dim">토큰은 들어가지 않았습니다. 생성 대기열은 담지 않습니다.</p>
           </Group>
         </div>
