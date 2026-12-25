@@ -494,7 +494,8 @@ function ManifestEditor(props: { project: Project; codeList: string }): ReactNod
   )
 }
 
-function PresetManager(props: { project: Project; onClose: () => void }): ReactNode {
+/** 변환 프리셋 만들기·고치기·지우기 (정리 방식 내보내기도 쓴다) — 만든 프리셋을 이 프로젝트에 고른다 */
+export function PresetManager(props: { project: Project; onClose: () => void }): ReactNode {
   const presets = useProjects((s) => s.presets)
   const [editing, setEditing] = useState<PlatformPreset | 'new' | null>(null)
   return (

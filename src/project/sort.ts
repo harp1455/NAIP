@@ -186,6 +186,8 @@ export interface SortExportEntry {
   base: string
   /** 확장자 뺀 최종 이름 */
   name: string
+  /** 확장자 — 원본 형식 그대로, 변환 프리셋이면 그 형식, 메타데이터 지우기면 png */
+  ext: string
   fileName: string
   /** 폴더/파일 이름 */
   path: string
@@ -193,8 +195,15 @@ export interface SortExportEntry {
   renamed: boolean
   /** 기기에 있는 같은 경로가 이 그림이 지난번에 내보낸 파일이다 (덮어써도 된다) */
   own: boolean
-  /** PNG가 아니라 PNG로 바꿔야 한다 */
+  /** 원본과 다른 형식으로 바꾼다 (JPG → PNG 등) */
   convert: boolean
+  /** 이름을 고쳐 경로가 바뀌었는데 이 그림이 지난번에 갤러리에 쓴 파일이 기기에 남아 있다 — 그 경로 (새 파일을 쓴 뒤 지울 수 있다) */
+  previous?: string
+}
+
+/** 원본 형식의 확장자 (형식을 모르면 png) */
+export function pickExt(x: Pick<PickedImage, 'mime'>): string {
+  return x.mime === 'image/jpeg' ? 'jpg' : x.mime === 'image/webp' ? 'webp' : 'png'
 }
 
 export interface SortExportPlan {
@@ -207,44 +216,58 @@ export interface SortExportPlan {
 
 /**
  * 내보내기 계획 — 남김이고 캐릭터 이름·상황이 모두 있는 그림만, 넣은 순서대로.
- * existing: 기기에 이미 있는 경로(갤러리). 그 그림이 지난번에 내보낸 경로면 같은 이름을 다시 쓴다
+ * existing: 기기에 이미 있는 경로(갤러리). 그 그림이 지난번에 내보낸 경로면 같은 이름을 다시 쓴다.
+ * ext: 모든 그림의 확장자 (변환 프리셋 형식, 메타데이터 지우기면 png — save.exportExt). 없으면 그림마다 원본 형식
  */
-export function planSortExport(p: Project, opts: { folder?: string; existing?: readonly string[] } = {}): SortExportPlan {
+export function planSortExport(p: Project, opts: { folder?: string; existing?: readonly string[]; ext?: string } = {}): SortExportPlan {
   const folder = opts.folder !== undefined ? sanitizeName(opts.folder, { maxBytes: 120, maxLength: 60 }) || sortFolderName(p) : sortFolderName(p)
   const onDevice = new Set((opts.existing ?? []).map(pathKey))
   const counts = pickCounts(p)
+  // 확장자가 달라도 같은 이름이면 겹친 것으로 본다 (도윤_웃음.png와 도윤_웃음.jpg가 함께 생기지 않게)
   const used = new Set<string>()
   const clashCount = new Map<string, number>()
   const entries: SortExportEntry[] = []
+  // 갤러리에 쓴 지난 파일을 기록한 그림 수 — 둘 이상이 같은 파일을 가리키면 지우지 않는다
+  const claims = new Map<string, number>()
+  for (const x of projectPicks(p)) {
+    if (x.exported?.path && !x.exported.zip) claims.set(pathKey(x.exported.path), (claims.get(pathKey(x.exported.path)) ?? 0) + 1)
+  }
   for (const pick of projectPicks(p)) {
     if (pick.mark !== 'kept' || missingName(pick)) continue
     const base = `${cleanNamePart(pick.character!) || '이름없음'}_${cleanNamePart(pick.situation!) || '상황없음'}`
+    const ext = opts.ext ?? pickExt(pick)
     // 갤러리에 쓴 자기 파일만 덮어쓴다 — ZIP 안 경로는 기기 파일이 아니라서 같은 이름의 기기 파일(다른 프로젝트 것일 수 있음)을 자기 것으로 보지 않는다
     const own = pick.exported?.path && !pick.exported.zip ? pathKey(pick.exported.path) : null
     let n = 1
     let name = base
-    let path = `${folder}/${name}.png`
+    let path = `${folder}/${name}.${ext}`
     for (;;) {
       const k = pathKey(path)
-      if (!used.has(k) && (!onDevice.has(k) || k === own)) break
+      if (!used.has(pathKey(`${folder}/${name}`)) && (!onDevice.has(k) || k === own)) break
       n++
       name = `${base}_${n}`
-      path = `${folder}/${name}.png`
+      path = `${folder}/${name}.${ext}`
     }
-    used.add(pathKey(path))
+    used.add(pathKey(`${folder}/${name}`))
     const bk = pathKey(base)
     clashCount.set(bk, (clashCount.get(bk) ?? 0) + 1)
+    const previous = own && own !== pathKey(path) && onDevice.has(own) && claims.get(own) === 1 ? pick.exported!.path : undefined
     entries.push({
       pick,
       base,
       name,
-      fileName: `${name}.png`,
+      ext,
+      fileName: `${name}.${ext}`,
       path,
       renamed: n > 1,
       own: onDevice.has(pathKey(path)),
-      convert: (pick.mime ?? 'image/png') !== 'image/png'
+      convert: ext !== pickExt(pick),
+      ...(previous ? { previous } : {})
     })
   }
+  // 다른 그림이 이번에 쓰는 경로는 지난 파일이라도 지우지 않는다
+  const targets = new Set(entries.map((e) => pathKey(e.path)))
+  for (const e of entries) if (e.previous && targets.has(pathKey(e.previous))) delete e.previous
   const clashes: { base: string; count: number }[] = []
   const seen = new Set<string>()
   for (const e of entries) {

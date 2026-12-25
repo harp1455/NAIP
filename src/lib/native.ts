@@ -27,6 +27,8 @@ interface NaipNativePlugin extends Plugin {
   // ── Phase 5: 내보내기 목록 파일(Download/NAIP/…)과 이미 저장한 파일 목록
   saveTextFile(opts: { text: string; fileName: string; mimeType: string; path?: string; overwrite?: boolean }): Promise<NativeSaved>
   listSaved(opts: { path?: string }): Promise<{ paths: string[] }>
+  /** 이 앱이 Pictures/NAIP 아래에 저장한 파일 하나를 지운다 (이 앱 것이 아니면 deleted: false) */
+  deleteSaved(opts: { path: string }): Promise<{ deleted: boolean }>
   setKeepAwake(opts: { on: boolean }): Promise<void>
   readClipboard(): Promise<{ text: string }>
   delay(opts: { ms: number }): Promise<void>
@@ -401,4 +403,10 @@ export async function saveTextAt(text: string, mimeType: string, folderPath: str
 export async function listSavedImages(folderPath = ''): Promise<string[]> {
   if (!isNative) return []
   return (await NaipNative.listSaved({ path: cleanFolderPath(folderPath) })).paths
+}
+
+/** 이 앱이 Pictures/NAIP 아래에 저장한 파일 하나를 지운다 — path는 listSavedImages·저장 결과의 경로. 지웠으면 true (웹·남의 파일은 false) */
+export async function deleteSavedImage(path: string): Promise<boolean> {
+  if (!isNative) return false
+  return !!(await NaipNative.deleteSaved({ path })).deleted
 }
