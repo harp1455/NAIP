@@ -34,6 +34,7 @@ import { useSettings } from '../../stores/settings'
 import { Button, Empty, Select } from '../ui'
 import { ProgressBar, StatusBadge, STATUS_STYLE, Thumb, useKept, useKeptScroll, useMetas } from './common'
 import { CurationSheet, toastMarkUndo } from './CurationSheet'
+import { GroupNewsCard } from './AxisAddSheet'
 import { NextStepCard } from './Guide'
 import { PlanSheet } from './PlanSheet'
 import { ClassifySheet } from './ClassifySheet'
@@ -200,6 +201,8 @@ export function MatrixView(props: { project: Project; onEdit: () => void; onExpo
                 ))}
             </div>
           </NextStepCard>
+          {/* 가져온 변형 그룹에 새 항목이 생겼으면 한 줄 (넣기) */}
+          <GroupNewsCard project={p} />
         </div>
 
         {/* 축 값으로 거르기 · 보기 — 내려도 위에 남는다. 축이 많으면 거르기 칸이 다음 줄로 (옆으로 숨지 않게) */}
