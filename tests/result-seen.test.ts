@@ -2,7 +2,8 @@
  * 본 그림 기준 — 결과 줄·결과 탭 숫자가 "아직 안 본 그림"을 센다.
  */
 import { beforeEach, describe, expect, it } from 'vitest'
-import { projectImageIdSet, unseenCount, useResultSeen } from '../src/stores/resultSeen'
+import { unseenCount, useResultSeen } from '../src/stores/resultSeen'
+import { projectImageIdSet } from '../src/project/imageUse'
 import { createProject } from '../src/project/model'
 
 const ids = (...xs: number[]): { id: number }[] => xs.map((id) => ({ id }))

@@ -390,14 +390,32 @@ export function rejectHeldQuestion(combos: number, holds: number, historyLimit: 
 
 /**
  * 프로젝트를 지우기 전에 물을 글. 그림은 히스토리에 남지만, 프로젝트가 정리에서 지켜 주던 그림(projectKeptImageIds)도
- * 이제 다른 그림처럼 보관 한도를 따른다 — 한도가 켜져 있으면 그렇게 말한다 (지운 뒤 다음 생성에서 말없이 정리되지 않게)
+ * 이제 다른 그림처럼 보관 한도를 따른다 — 한도가 켜져 있으면 그렇게 말한다 (지운 뒤 다음 생성에서 말없이 정리되지 않게).
+ * loss를 주면 사라지는 선별 작업(손으로 적은 이름·상황, 이미지 코드, 채택)을 숫자로 적는다 — "기록만"이라고 하면 그 무게가 전해지지 않았다
  */
-export function deleteProjectQuestion(name: string, busy: number, historyLimit: number): string {
+export function deleteProjectQuestion(
+  name: string,
+  busy: number,
+  historyLimit: number,
+  loss?: { named: number; coded: number; adopted: number }
+): string {
+  const n = (v: number): string => v.toLocaleString('ko-KR')
+  const parts = loss
+    ? [
+        ...(loss.named ? [`캐릭터 이름·상황 ${n(loss.named)}장`] : []),
+        ...(loss.adopted ? [`채택 ${n(loss.adopted)}장`] : []),
+        ...(loss.coded ? [`이미지 코드 ${n(loss.coded)}개`] : [])
+      ]
+    : []
   return [
     `"${name}" 프로젝트를 삭제할까요?`,
+    parts.length
+      ? `손으로 정한 ${parts.join(', ')}${parts[parts.length - 1].endsWith('개') ? '와' : '과'} 내보내기·주소 규칙 같은 설정이 모두 사라집니다.`
+      : '이 프로젝트의 설정·선별 기록이 사라집니다.',
     historyLimit > 0
-      ? `설정·선별 기록만 지워지고, 만든 그림은 히스토리에 남습니다. 다만 히스토리 보관 한도(${historyLimit.toLocaleString('ko-KR')}장)가 켜져 있어, 삭제한 뒤에는 이 그림들도 한도를 넘을 때 오래된 것부터 정리될 수 있습니다 (남길 그림은 먼저 즐겨찾기하세요).`
-      : '설정·선별 기록만 지워지고, 만든 그림은 히스토리에 그대로 남습니다.',
+      ? `만든 그림은 히스토리에 남습니다. 다만 히스토리 보관 한도(${historyLimit.toLocaleString('ko-KR')}장)가 켜져 있어, 삭제한 뒤에는 이 그림들도 한도를 넘을 때 오래된 것부터 정리될 수 있습니다 (남길 그림은 먼저 즐겨찾기하세요).`
+      : '만든 그림은 히스토리에 그대로 남습니다.',
+    '삭제한 뒤 잠깐 뜨는 "되돌리기"로 되살릴 수 있습니다.',
     ...(busy ? [`이 프로젝트의 그림 ${busy}장이 아직 대기·생성 중입니다.`] : [])
   ].join('\n')
 }

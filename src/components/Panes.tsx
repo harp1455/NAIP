@@ -1,5 +1,5 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { Check, CheckSquare, Copy, Download, FolderPlus, Search, Share2, Star, Trash2, X } from 'lucide-react'
+import { Check, CheckSquare, Copy, Download, FolderKanban, FolderPlus, Search, Share2, Star, Trash2, X } from 'lucide-react'
 import * as db from '../lib/db'
 import type { HistoryMeta } from '../lib/db'
 import { checkerStyle, hasAlphaBackground } from '../lib/alpha'
@@ -18,6 +18,9 @@ import { useSettings } from '../stores/settings'
 import { toast } from '../stores/toast'
 import { Button, Empty, IconButton } from './ui'
 import { AddToProjectSheet } from './project/AddToProjectSheet'
+import { useDeleteImages } from './DeleteImagesDialog'
+import { projectImageIdSet } from '../project/imageUse'
+import { useProjects } from '../project/store'
 
 /** 한 번에 공유하는 장수 한도 — 공유 창으로 너무 많이 넘기면 받는 앱이 멈춘다 */
 const SHARE_MAX = 100
@@ -246,6 +249,8 @@ const HistoryThumb = memo(function HistoryThumb(props: {
   meta: HistoryMeta
   selecting: boolean
   selected: boolean
+  /** 프로젝트에 든 그림 — 지우면 프로젝트에서도 빠진다 */
+  inProject: boolean
   onPress: (id: number) => void
   onHold: (meta: HistoryMeta) => void
 }): ReactNode {
@@ -281,6 +286,11 @@ const HistoryThumb = memo(function HistoryThumb(props: {
       ) : (
         <span className="block h-full w-full bg-raised" />
       )}
+      {props.inProject && (
+        <span title="프로젝트에 든 그림" className="absolute left-1 top-1 flex h-5 w-5 items-center justify-center rounded-full bg-black/70 text-accent">
+          <FolderKanban size={11} />
+        </span>
+      )}
       {m.kind !== 't2i' && (
         <span className="absolute bottom-1 left-1 rounded bg-black/70 px-1 text-[10px]">
           {{ i2i: 'i2i', inpaint: '인페', director: '도구', upscale: '2x', t2i: '' }[m.kind]}
@@ -311,8 +321,10 @@ function oldestFirst(ids: Iterable<number>): number[] {
 }
 
 export function HistoryPane(): ReactNode {
-  const { items, total, hasMore, loadMore, view, remove, filter, setFilter, matchCount, matchingIds, favoriteIds, setFav } =
-    useHistory()
+  const { items, total, hasMore, loadMore, view, filter, setFilter, matchCount, matchingIds, favoriteIds, setFav } = useHistory()
+  const del = useDeleteImages()
+  const projects = useProjects((s) => s.projects)
+  const inProjects = useMemo(() => projectImageIdSet(projects), [projects])
   const searching = !!filter && 'search' in filter
   const [query, setQuery] = useState(searching ? (filter as { search: string }).search : '')
   const [searchOpen, setSearchOpen] = useState(searching)
@@ -526,10 +538,14 @@ export function HistoryPane(): ReactNode {
             <IconButton
               label="선택한 이미지 삭제"
               disabled={!selected.size || busy}
-              onClick={() => {
-                if (!window.confirm(`선택한 ${selected.size}장을 히스토리에서 삭제할까요?`)) return
-                void remove([...selected]).then(() => setSelected(null))
-              }}
+              onClick={() =>
+                // 프로젝트에 든 그림이 있으면 무엇이 함께 사라지는지 알리고, 남기고 지우기를 기본으로 묻는다
+                del.ask([...selected], {
+                  question: `선택한 ${selected.size}장을 히스토리에서 삭제할까요?`,
+                  subject: `선택한 ${selected.size}장`,
+                  onDone: () => setSelected(null)
+                })
+              }
             >
               <Trash2 size={18} className="text-danger" />
             </IconButton>
@@ -672,6 +688,7 @@ export function HistoryPane(): ReactNode {
                     meta={m}
                     selecting={!!selected}
                     selected={selected?.has(m.id) ?? false}
+                    inProject={inProjects.has(m.id)}
                     onPress={onPress}
                     onHold={onHold}
                   />
@@ -690,6 +707,7 @@ export function HistoryPane(): ReactNode {
           onDone={() => setSelected(null)}
         />
       )}
+      {del.dialog}
     </div>
   )
 }

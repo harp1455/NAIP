@@ -1,6 +1,6 @@
 import { useEffect, useMemo } from 'react'
 import { create } from 'zustand'
-import type { Project } from '../project/types'
+import { projectImageIdSet } from '../project/imageUse'
 import { useProjects } from '../project/store'
 import { useHistory } from './history'
 
@@ -35,20 +35,6 @@ export function unseenCount<T extends { id: number }>(recent: readonly T[], seen
   return n
 }
 
-/**
- * 프로젝트에 든 그림 id — 프로젝트로 생성한 그림(조합)과 정리 프로젝트에 넣은 그림(파일에서 넣은 것 포함).
- * 이런 그림은 프로젝트의 행렬·선별에서 보므로 결과의 "새 결과"로 세지 않는다
- * (프로젝트 위주로 쓰면 배지와 "새 결과 N장" 줄이 다 본 뒤에도 늘 켜져 있었다)
- */
-export function projectImageIdSet(projects: readonly Project[]): Set<number> {
-  const ids = new Set<number>()
-  for (const p of projects) {
-    for (const it of Object.values(p.items)) for (const img of it.images) ids.add(img.id)
-    for (const x of Array.isArray(p.picks) ? p.picks : []) if (x && typeof x.id === 'number') ids.add(x.id)
-  }
-  return ids
-}
-
 export function useUnseenCount(): number {
   const recent = useHistory((h) => h.recent)
   const seenId = useResultSeen((s) => s.seenId)
@@ -57,7 +43,8 @@ export function useUnseenCount(): number {
   // 새 그림이 있을 때만 프로젝트 그림을 모은다 (생성 중에는 프로젝트가 자주 바뀐다)
   const fresh = recent.length > 0 && recent[0].id > seenId
   const inProject = useMemo(() => (fresh ? projectImageIdSet(projects) : null), [fresh, projects])
-  // 프로젝트로 생성한 그림은 조합에 들어가기 전(분류 표시만 있을 때)에도 세지 않는다
+  // 프로젝트에 든 그림은 프로젝트의 행렬·선별에서 본다 — 세지 않는다 (프로젝트 위주로 쓰면 배지와 "새 결과 N장" 줄이
+  // 다 본 뒤에도 늘 켜져 있었다). 프로젝트로 생성한 그림은 조합에 들어가기 전(분류 표시만 있을 때)에도 세지 않는다
   return unseenCount(recent, seenId, (m) => viewed.has(m.id) || !!m.project || !!inProject?.has(m.id))
 }
 

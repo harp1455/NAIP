@@ -6,6 +6,7 @@ import {
   Dices,
   Download,
   Ellipsis,
+  FolderKanban,
   FolderPlus,
   ImageUp,
   ScanFace,
@@ -38,6 +39,9 @@ import { useImporter } from '../stores/importer'
 import { useRefs, type RefType } from '../stores/refs'
 import { useResultSeen } from '../stores/resultSeen'
 import { Sheet } from './ui'
+import { useDeleteImages } from './DeleteImagesDialog'
+import { imageInProjects } from '../project/imageUse'
+import { useProjects } from '../project/store'
 import { AddToProjectSheet } from './project/AddToProjectSheet'
 import { RemoteLinks } from './remote/RemoteLinks'
 import { ZoomImage } from './ZoomImage'
@@ -148,7 +152,7 @@ function InfoBlock(props: { label: string; text: string; what: string; copyText?
 
 export function ImageViewer(props: { onUseSource: () => void }): ReactNode {
   const history = useHistory()
-  const { viewing, view, remove } = history
+  const { viewing, view } = history
   // 연 곳의 목록 안에서 넘겨 본다 — 결과 탭에서 열었으면 최근 목록(필터 무관), 히스토리 탭에서 열었으면 거른 목록
   const fromRecent = history.viewFrom === 'recent'
   const items = fromRecent ? history.recent : history.items
@@ -173,6 +177,9 @@ export function ImageViewer(props: { onUseSource: () => void }): ReactNode {
   /** 원본을 다 그렸나 — 그때까지 흐린 썸네일을 뒤에 깔아 둔다 (넘길 때 빈 화면이 보이지 않게) */
   const [loaded, setLoaded] = useState(false)
   useBackClose(() => view(null))
+  const del = useDeleteImages()
+  /** 프로젝트에 든 그림 — 지우면 프로젝트에서도 빠진다 (머리 줄에 표시) */
+  const inProject = useProjects((s) => viewing !== null && imageInProjects(viewing, s.projects))
   // 앞뒤 장의 원본을 미리 읽어 둔다 — 넘기면 바로 선명하게
   usePreloadImages(neighborsToPreload(items, index), imageUrl)
 
@@ -253,6 +260,12 @@ export function ImageViewer(props: { onUseSource: () => void }): ReactNode {
           </span>
           <span className="shrink-0">seed {meta.seed}</span>
         </button>
+        {inProject && (
+          <span className="flex h-6 shrink-0 items-center gap-1 rounded-full bg-raised px-2 text-[11px] text-accent" title="프로젝트에 든 그림">
+            <FolderKanban size={12} />
+            프로젝트
+          </span>
+        )}
         {meta.saved && (
           <span className="flex h-6 shrink-0 items-center gap-1 rounded-full bg-ok px-2 text-[11px] font-semibold text-black">
             <Download size={12} strokeWidth={3} />
@@ -414,9 +427,13 @@ export function ImageViewer(props: { onUseSource: () => void }): ReactNode {
             label="삭제"
             danger
             onClick={() => {
-              if (!window.confirm('이 이미지를 히스토리에서 삭제할까요?')) return
               const next = items[index + 1] ?? items[index - 1]
-              void remove([meta.id]).then(() => view(next?.id ?? null))
+              // 프로젝트에 든 그림이면 무엇이 함께 사라지는지 알리고 묻는다
+              del.ask([meta.id], {
+                question: '이 이미지를 히스토리에서 삭제할까요?',
+                subject: '이 이미지',
+                onDone: () => view(next?.id ?? null)
+              })
             }}
           >
             <Trash2 size={19} />
@@ -531,6 +548,7 @@ export function ImageViewer(props: { onUseSource: () => void }): ReactNode {
         </MorePanel>
       )}
       {projectOpen && <AddToProjectSheet ids={[meta.id]} metas={[meta]} onClose={() => setProjectOpen(false)} />}
+      {del.dialog}
       {refPicker && (
         <Sheet top title="이 이미지를 레퍼런스로" onClose={() => setRefPicker(false)}>
           <p className="mb-2 text-xs text-dim">

@@ -201,6 +201,11 @@ function keepForUndo(undos: readonly cur.MarkUndo[], now = Date.now()): void {
   for (const u of undos) for (const c of u.changes) if (c.to === 'rejected') undoKept.set(c.id, now + UNDO_KEEP_MS)
 }
 
+/** 프로젝트를 지운 뒤 되돌릴 틈 동안 그 프로젝트가 남기던 그림도 보관 한도 정리에서 지우지 않는다 (되살렸는데 그림이 없지 않게) */
+export function keepImagesForUndo(ids: Iterable<number>, now = Date.now()): void {
+  for (const id of ids) undoKept.set(id, now + UNDO_KEEP_MS)
+}
+
 export const useProjects = create<ProjectsState>()(
   persist(
     (set, get) => {
