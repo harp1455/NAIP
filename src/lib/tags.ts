@@ -18,9 +18,25 @@ export interface TagHit {
   used?: number
 }
 
+/** 한동안 자동완성을 쓰지 않으면 워커를 내려 태그 표 메모리(수십 MB)를 돌려준다 (토큰 워커와 같이) */
+export const TAG_WORKER_IDLE_MS = 5 * 60 * 1000
+
+interface TagQuery {
+  id: number
+  base: string
+  query: string
+  setting: TagSourceSetting
+  opts: { limit?: number; artistOnly?: boolean }
+}
+
 let worker: Worker | null = null
+let idle: ReturnType<typeof setTimeout> | undefined
 let nextId = 1
 const pending = new Map<number, (hits: TagHit[]) => void>()
+/** 워커가 지금 계산하는 검색 */
+let running: number | null = null
+/** 그동안 들어온 가장 새 검색 — 지난 검색은 워커에 보내지 않고 빈 결과로 끝낸다 (화면도 버리는 결과) */
+let waiting: TagQuery | null = null
 
 function tagWorker(): Worker {
   if (worker) return worker
@@ -28,14 +44,42 @@ function tagWorker(): Worker {
   created.onmessage = (e: MessageEvent<{ id: number; hits?: TagHit[] }>) => {
     pending.get(e.data.id)?.(e.data.hits ?? [])
     pending.delete(e.data.id)
+    if (e.data.id === running) running = null
+    sendNext()
   }
   created.onerror = () => {
     for (const resolve of pending.values()) resolve([])
     pending.clear()
+    running = null
+    waiting = null
     if (worker === created) worker = null
   }
   worker = created
   return created
+}
+
+/** 쉬고 있으면 기다리는 검색을 보내고, 할 일이 없으면 한동안 뒤에 워커를 내린다 */
+function sendNext(): void {
+  if (running !== null) return
+  clearTimeout(idle)
+  if (!waiting) {
+    idle = setTimeout(() => {
+      if (running !== null || waiting) return
+      worker?.terminate()
+      worker = null
+    }, TAG_WORKER_IDLE_MS)
+    return
+  }
+  const next = waiting
+  waiting = null
+  running = next.id
+  try {
+    tagWorker().postMessage(next)
+  } catch {
+    running = null
+    pending.get(next.id)?.([])
+    pending.delete(next.id)
+  }
 }
 
 /**
@@ -51,7 +95,12 @@ export function searchTags(
   return new Promise((resolve) => {
     const id = nextId++
     pending.set(id, resolve)
-    tagWorker().postMessage({ id, base: new URL('./tags/', document.baseURI).href, query, setting, opts })
+    if (waiting) {
+      pending.get(waiting.id)?.([])
+      pending.delete(waiting.id)
+    }
+    waiting = { id, base: new URL('./tags/', document.baseURI).href, query, setting, opts }
+    sendNext()
   })
 }
 

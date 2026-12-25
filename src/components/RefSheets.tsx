@@ -36,6 +36,8 @@ function useAdder(
 export function VibeSheet(props: { onClose: () => void }): ReactNode {
   const { vibes, addVibes, patchVibe, removeVibe } = useRefs()
   const model = usePrompt((p) => p.params.model)
+  // V5 계열은 바이브를 보내지 않는다 — 창은 그대로 열어 두되(바꿔 둘 모델용으로 고칠 수 있게) 맨 위에 알린다
+  const sendsVibes = modelCapabilities(model).vibes
   const [busy, error, add] = useAdder(addVibes, 'image/*,.naiv4vibe,application/json')
   return (
     <Sheet
@@ -48,6 +50,11 @@ export function VibeSheet(props: { onClose: () => void }): ReactNode {
         </Button>
       }
     >
+      {!sendsVibes && (
+        <p role="alert" className="mb-2 rounded-md bg-danger/15 px-2.5 py-1.5 text-xs text-danger">
+          V5 모델은 바이브를 보내지 않습니다 — V4·V4.5 모델로 생성할 때만 실립니다.
+        </p>
+      )}
       <p className="mb-2 text-xs text-dim">
         켜 둔 바이브는 생성 시작 때 한 번 인코딩됩니다(이미지당 2 Anlas). 같은 모델·정보 추출값이면
         저장된 인코딩을 다시 씁니다. NovelAI에서 내보낸 .naiv4vibe 파일도 추가할 수 있습니다(인코딩 비용 없음).
@@ -67,7 +74,9 @@ export function VibeSheet(props: { onClose: () => void }): ReactNode {
                 )}
                 <div className="min-w-0 flex-1">
                   <div className="truncate text-sm">{v.name}</div>
-                  <div className="text-xs text-dim">{encoded ? '인코딩됨' : v.image ? '미인코딩 · 2 Anlas' : '이 모델·추출값의 인코딩 없음'}</div>
+                  <div className="text-xs text-dim">
+                    {!sendsVibes ? '이 모델에는 보내지 않음' : encoded ? '인코딩됨' : v.image ? '미인코딩 · 2 Anlas' : '이 모델·추출값의 인코딩 없음'}
+                  </div>
                 </div>
                 <Toggle
                   label={`${v.name} 사용`}
