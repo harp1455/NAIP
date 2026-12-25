@@ -117,9 +117,15 @@ describe('matrix expansion', () => {
 
   it('warns about axes left without values and refuses an empty matrix', () => {
     const p = sample()
-    const m = expandMatrix(p, { values: { l: [] } })
+    // 켠 값이 하나도 없는 축은 빼고 펼친다 (행렬도 그 모양이다)
+    p.axes[2].values[0].enabled = false
+    const m = expandMatrix(p)
     expect(m.warnings.map((w) => w.code)).toEqual(['emptyAxis'])
     expect(m.combos).toHaveLength(10)
+    // 고른 값이 없으면 그 축을 빼지 않고 조합 0개 (빼고 펼치면 행렬에 없는 조합을 생성한다)
+    const none = expandMatrix(sample(), { values: { l: [] } })
+    expect(none.combos).toEqual([])
+    expect(none.warnings[0]).toMatchObject({ code: 'emptyAxis', level: 'error' })
     const empty = createProject('빈 프로젝트')
     const e = expandMatrix(empty)
     expect(e.combos).toEqual([])
