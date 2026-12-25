@@ -901,7 +901,8 @@ export const useGeneration = create<GenerationState>()((set, get) => {
       for (const snapshotVibe of batch.vibes) {
         const v = useRefs.getState().vibes.find((x) => x.id === snapshotVibe.id) ?? snapshotVibe
         const key = vibeKey(base.model, snapshotVibe.infoExtracted)
-        let encoded = v.encodings[key]
+        // 지금 바이브에서 오래된 인코딩을 정리했어도 이 배치를 넣을 때의 것이 있으면 그대로 쓴다 (다시 인코딩하지 않는다)
+        let encoded = v.encodings[key] ?? snapshotVibe.encodings?.[key]
         if (!encoded) {
           if (!v.image) throw new Error(`"${v.name}" 바이브에 ${base.model} 인코딩이 없습니다`)
           await pace(signal)

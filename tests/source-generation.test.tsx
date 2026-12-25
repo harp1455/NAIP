@@ -1,6 +1,6 @@
 /**
- * i2i·인페인트 소스로 생성할 때 — 칠한 곳이 너무 작은 마스크는 보내기 전에 멈추기, 씬 탭에 소스를 쓴다는 줄.
- * 네트워크는 흉내 낸다 — 실제 NovelAI API는 부르지 않는다.
+ * i2i·인페인트 소스로 생성할 때 — 칠한 곳이 너무 작은 마스크는 보내기 전에 멈추기, 씬 탭에 소스를 쓴다는 줄,
+ * 대기열 배치의 바이브 인코딩. 네트워크는 흉내 낸다 — 실제 NovelAI API는 부르지 않는다.
  */
 import 'fake-indexeddb/auto'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -72,14 +72,16 @@ import { renderToString } from 'react-dom/server'
 import { setStorageForTests } from '../src/storage'
 import { createSqlJsDriver } from '../src/storage/sqljs'
 import { memoryFileStore } from '../src/storage/files'
-import { useGeneration } from '../src/stores/generation'
+import { buildRequest, useGeneration, type Batch } from '../src/stores/generation'
 import { usePrompt, withParamDefaults } from '../src/stores/prompt'
 import { useHistory } from '../src/stores/history'
 import { useSettings } from '../src/stores/settings'
 import { useScenes } from '../src/stores/scenes'
 import { useSource } from '../src/stores/source'
-import { useRefs } from '../src/stores/refs'
+import { useRefs, vibeKey, type Vibe } from '../src/stores/refs'
 import { useTokenWarn } from '../src/stores/tokenWarn'
+import { fragmentLibrary, fragmentSourceFrom } from '../src/stores/fragments'
+import { snapshotCastPlan } from '../src/stores/characters'
 import { ScenePane } from '../src/components/ScenePane'
 
 const V45 = 'nai-diffusion-4-5-full'
@@ -166,5 +168,38 @@ describe('the scene tab shows that scenes use the i2i source', () => {
     expect(out).toContain('빼기')
     useSource.setState({ mask: null })
     expect(html()).toContain('모든 씬에 i2i 소스를 씁니다')
+  })
+})
+
+describe('a queued batch keeps the vibe encoding it was queued with', () => {
+  it('uses the snapshot encoding when the live vibe no longer has it', async () => {
+    const key = vibeKey(V45, 0.7)
+    const vibe: Vibe = { id: 77, name: 'v', image: 'IMG', thumb: '', strength: 0.6, infoExtracted: 0.7, enabled: true, encodings: { [key]: 'OLD' } }
+    // 넣은 뒤 다른 값을 인코딩하며 이 값의 인코딩이 정리된 바이브
+    useRefs.setState({ vibes: [{ ...vibe, encodings: {} }] })
+    const lib = fragmentLibrary()
+    const prompt = usePrompt.getState()
+    const batch: Batch = {
+      id: 9001,
+      label: 'queued',
+      base: buildRequest(0),
+      snap: { base: prompt.base, additional: '', detail: '', negative: '', params: { ...prompt.params }, chars: [] },
+      fixedSeed: null,
+      source: { image: null, mask: null, strength: 0.7, noise: 0, originId: null },
+      vibes: [vibe],
+      charRefs: [],
+      fragmentLib: lib,
+      fragments: fragmentSourceFrom(lib),
+      plan: [{ offset: 0 }],
+      verbatim: false,
+      cast: snapshotCastPlan(),
+      continueSequence: false
+    }
+    await useGeneration.getState().enqueueBatches([batch])
+    await idle()
+    // 고치기 전: 지금 바이브만 보고 다시 인코딩(2 Anlas)했다
+    expect(encodes).toEqual([])
+    expect(calls).toHaveLength(1)
+    expect(calls[0].opts.vibes?.[0].encodedVibeBase64).toBe('OLD')
   })
 })
