@@ -11,10 +11,7 @@ import { describe, expect, it } from 'vitest'
 const ROOT = fileURLToPath(new URL('..', import.meta.url))
 
 /** 일부러 남겨 둔 것: 이름 → 이유 */
-const KEEP: Record<string, string> = {
-  // 같은 파일의 import 줄을 다른 작업이 고치는 중이라, 합친 뒤에 지운다
-  PICK_MARKS: 'project/sort.ts — 합친 뒤 지울 것'
-}
+const KEEP: Record<string, string> = {}
 
 function walk(dir: string, out: string[] = []): string[] {
   for (const name of readdirSync(dir)) {

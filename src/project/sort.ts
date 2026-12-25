@@ -316,8 +316,6 @@ export function clashNotice(plan: SortExportPlan): string | null {
   return `같은 이름이 있어 뒤에 _2, _3을 붙입니다: ${list}${more}`
 }
 
-export const PICK_MARKS: readonly PickMark[] = ['unreviewed', 'kept', 'dropped']
-
 // ── 이미지 코드 (외부 저장소·채팅 프롬프트용) ───────────────────────────────
 
 export function sortCodeSettings(p: Pick<Project, 'sortCodes'>): SortCodeSettings {

@@ -149,11 +149,6 @@ export async function addImage(meta: HistoryMeta, blob: Blob): Promise<void> {
   await (await repo()).add(meta, blob)
 }
 
-/** 검색어에 맞는 이미지 id (최신순, 전부) */
-export async function searchIds(query: string): Promise<number[]> {
-  return (await repo()).ids({ search: query })
-}
-
 /** id 목록의 meta (순서 유지, 지워진 것은 건너뜀) */
 export async function getMetas(ids: number[]): Promise<HistoryMeta[]> {
   return (await repo()).getMany(ids)
