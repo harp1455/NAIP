@@ -17,6 +17,7 @@ import { useImporter } from '../stores/importer'
 import { hasUnsavedPrompt, mergePromptParts, usePrompt } from '../stores/prompt'
 import { useRefs } from '../stores/refs'
 import { useSource } from '../stores/source'
+import { SourceSizeNote } from './SourceSheet'
 import { RecentAdditionalButton } from './RecentPromptSheet'
 import { ResolutionSelect } from './ResolutionSelect'
 import { SendPreviewSheet } from './SendPreviewSheet'
@@ -263,6 +264,7 @@ export function PromptPanel(props: { open: (s: SheetName) => void }): ReactNode 
           />
         </div>
       </div>
+      <SourceSizeNote />
       {sendOpen && <SendPreviewSheet onClose={() => setSendOpen(false)} />}
     </div>
   )

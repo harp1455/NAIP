@@ -39,6 +39,40 @@ export function vibeKey(model: string, infoExtracted: number): string {
   return `${model}|${infoExtracted}`
 }
 
+/** 이 바이브에 이 모델로 인코딩해 둔 정보 추출값들 (작은 것부터) */
+export function encodedInfoValues(v: Pick<Vibe, 'encodings'>, model: string): number[] {
+  const prefix = `${model}|`
+  return Object.keys(v.encodings)
+    .filter((k) => k.startsWith(prefix))
+    .map((k) => Number(k.slice(prefix.length)))
+    .filter((x) => Number.isFinite(x))
+    .sort((a, b) => a - b)
+}
+
+/** 원본 그림이 있는 바이브는 모델마다 최근 인코딩을 이만큼만 남긴다 — 정보 추출값을 바꿀 때마다 쌓이지 않게 (원본으로 다시 만들 수 있다) */
+const KEEP_ENCODINGS_PER_MODEL = 3
+
+/** 인코딩을 더한 encodings — 새 것을 맨 뒤에 두고, 원본이 있으면 같은 모델의 오래된 것을 지운다 (원본이 없으면 지우지 않는다) */
+export function withVibeEncoding(v: Pick<Vibe, 'image' | 'encodings'>, key: string, data: string): Record<string, string> {
+  const next = { ...v.encodings }
+  delete next[key]
+  next[key] = data
+  if (!v.image) return next
+  const model = key.slice(0, key.lastIndexOf('|') + 1)
+  const same = Object.keys(next).filter((k) => k.slice(0, k.lastIndexOf('|') + 1) === model)
+  for (const k of same.slice(0, Math.max(0, same.length - KEEP_ENCODINGS_PER_MODEL))) delete next[k]
+  return next
+}
+
+/**
+ * 고른 파일이 .naiv4vibe(이미 인코딩된 바이브)인지 — 휴대폰 파일 선택기는 이 확장자를 모르는 형식(octet-stream)으로 주거나
+ * 이름에 .json을 붙이기도 해서, 그림이 아니면 바이브 파일로 읽는다
+ */
+export function isVibeFile(f: Pick<File, 'name' | 'type'>): boolean {
+  if (/\.naiv4vibe$/i.test(f.name) || f.type === 'application/json' || /\.json$/i.test(f.name)) return true
+  return !f.type.startsWith('image/') && !/\.(png|jpe?g|webp|gif|bmp|avif|heic|heif)$/i.test(f.name)
+}
+
 interface RefsState {
   vibes: Vibe[]
   charRefs: CharRef[]
@@ -182,7 +216,7 @@ export const useRefs = create<RefsState>()(
       hydrated: false,
       addVibes: async (files) => {
         for (const f of files) {
-          if (/\.naiv4vibe$/i.test(f.name) || f.type === 'application/json') {
+          if (isVibeFile(f)) {
             const vibe = await parseVibeFile(f)
             set((s) => ({ vibes: [...s.vibes, vibe] }))
             continue
@@ -206,7 +240,7 @@ export const useRefs = create<RefsState>()(
       setVibeEncoding: (id, key, data) =>
         set((s) => ({
           vibes: s.vibes.map((v) =>
-            v.id === id ? { ...v, encodings: { ...v.encodings, [key]: data } } : v
+            v.id === id ? { ...v, encodings: withVibeEncoding(v, key, data) } : v
           )
         })),
       removeVibe: (id) => set((s) => ({ vibes: s.vibes.filter((v) => v.id !== id) })),

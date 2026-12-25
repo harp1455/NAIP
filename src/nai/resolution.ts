@@ -54,3 +54,51 @@ export function snapNaiResolution(w: number, h: number): { width: number; height
   const snap = (value: number): number => snapNaiDimension(value)
   return { width: snap(width), height: snap(height) }
 }
+
+/** Opus 무료 생성의 픽셀 상한 (1024², 스텝 28 이하) — nai/anlas.ts freeEligible과 같다 */
+export const OPUS_FREE_PIXELS = 1024 * 1024
+
+/**
+ * i2i 소스에 맞춘 생성 해상도. free면 Opus 무료 범위(1024²) 안에서 — 64 배수로 반올림해 넘치면 내림한 것 중
+ * 비율이 가장 가까운 것. 아니면 NAIS3와 같은 snapNaiResolution (1216² 상한)
+ */
+export function sourceGenerationSize(w: number, h: number, free: boolean): { width: number; height: number } {
+  if (!free) return snapNaiResolution(w, h)
+  const scale = w * h > OPUS_FREE_PIXELS ? Math.sqrt(OPUS_FREE_PIXELS / (w * h)) : 1
+  const sw = w * scale
+  const sh = h * scale
+  const rounded = { width: snapNaiDimension(sw), height: snapNaiDimension(sh) }
+  if (rounded.width * rounded.height <= OPUS_FREE_PIXELS) return rounded
+  const down = (v: number): number => Math.max(NAI_MIN_RESOLUTION, Math.floor(v / NAI_RESOLUTION_STEP) * NAI_RESOLUTION_STEP)
+  const ratio = w / h
+  const fits = [
+    { width: down(sw), height: rounded.height },
+    { width: rounded.width, height: down(sh) },
+    { width: down(sw), height: down(sh) }
+  ].filter((s) => s.width * s.height <= OPUS_FREE_PIXELS)
+  const off = (s: { width: number; height: number }): number => Math.abs(s.width / s.height / ratio - 1)
+  return fits.reduce((best, s) => (off(s) < off(best) - 1e-9 ? s : best))
+}
+
+/** 생성 크기의 비율이 소스와 이만큼 넘게 다르면 보낼 때 그림이 눈에 띄게 늘어난다 */
+const STRETCH_TOLERANCE = 0.01
+
+/** 소스(sw×sh)를 생성 크기(gw×gh)로 늘이면 비율이 얼마나 바뀌는지 (0 = 같은 비율) */
+export function aspectChange(sw: number, sh: number, gw: number, gh: number): number {
+  if (!(sw > 0 && sh > 0 && gw > 0 && gh > 0)) return 0
+  return Math.abs(gw / gh / (sw / sh) - 1)
+}
+
+/**
+ * 소스를 이 생성 크기로 보내면 눈에 띄게 늘어나는지 — 소스에 맞춘 크기(fit)는 64 배수라 조금 어긋나도 더 맞출 수 없어 빼고,
+ * 그보다 비율이 1% 넘게 다르면 늘어난다
+ */
+export function stretchesSource(
+  source: { width: number; height: number },
+  gen: { width: number; height: number },
+  fit: { width: number; height: number }
+): boolean {
+  if (gen.width === fit.width && gen.height === fit.height) return false
+  const change = aspectChange(source.width, source.height, gen.width, gen.height)
+  return change > STRETCH_TOLERANCE && change > aspectChange(source.width, source.height, fit.width, fit.height) + 1e-9
+}

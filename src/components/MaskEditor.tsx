@@ -15,7 +15,7 @@ import {
   FolderOpen
 } from 'lucide-react'
 import { canvasOf, loadImage, pngDataUrl } from '../lib/image'
-import { alphaToMask, dilate, erode, invert, maskCoverage, maskToRgba } from '../lib/mask'
+import { alphaToMask, dilate, erode, growStep, invert, maskCoverage, maskToRgba, sentBrushSize, strokeBounds } from '../lib/mask'
 import { clamp, cx } from '../lib/util'
 import { useMasks } from '../stores/masks'
 import { Button, IconButton, Sheet } from './ui'
@@ -27,6 +27,8 @@ import { Button, IconButton, Sheet } from './ui'
  * - 한 손가락 = 칠하기, 두 손가락 = 확대·이동 (두 번째 손가락이 닿으면 그리던 획은 취소).
  * - 되돌리기는 동작 기록을 처음부터 다시 그리는 방식이라 단계 수 제한이 없고 메모리를 적게 쓴다
  *   (NAIS3 mask-workspace의 동작 재생 방식).
+ * - 칠하는 동안은 손가락이 움직일 때마다 그리지 않고 한 화면 프레임에 한 번, 바뀐 사각형만 다시 칠한다.
+ *   붓 테두리(커서)도 React를 다시 그리지 않고 요소의 style만 바꾼다.
  */
 
 type Point = { x: number; y: number }
@@ -40,14 +42,16 @@ type Action =
 
 const COLORS = ['#e8914f', '#e5645a', '#3d8bff', '#3fc47a', '#c24dff', '#ffffff']
 const MAX_SCALE = 16
-/** 확장·축소 한 번의 크기 — NovelAI 마스크는 8px 블록 단위로 정리된다 */
-const GROW_STEP = 8
 
 export function MaskEditor(props: {
   image: string
   width: number
   height: number
   mask: string | null
+  /** 보낼 크기 (생성 해상도) — 확장·축소를 이 크기의 8px 블록에 맞추고, 붓 크기가 보낼 때 몇 px인지 보여 준다 */
+  target?: { width: number; height: number }
+  /** 적용하기 전에 본다 — 알릴 말을 돌려주면 알리고 적용하지 않는다 (편집기는 열어 둔다) */
+  check?: (mask: string) => Promise<string | null>
   onSave: (mask: string | null) => void
   onClose: () => void
 }): ReactNode {
@@ -74,7 +78,11 @@ export function MaskEditor(props: {
   const [libraryOpen, setLibraryOpen] = useState(false)
   const [fit, setFit] = useState({ w: 0, h: 0 })
   const view = useRef({ s: 1, x: 0, y: 0 })
-  const [cursor, setCursor] = useState<{ x: number; y: number; d: number } | null>(null)
+  /** 붓 테두리 — 움직일 때마다 React를 다시 그리지 않게 style만 바꾼다 */
+  const cursorEl = useRef<HTMLDivElement>(null)
+  /** 확장·축소 한 번 (편집기 픽셀) — 보낼 크기에서 8px 블록 하나 */
+  const step = growStep(W, H, props.target)
+  const sentBrush = sentBrushSize(size, W, H, props.target)
 
   // ── 그리기 ──────────────────────────────────────────────
   const strokeOn = (ctx: CanvasRenderingContext2D, a: Extract<Action, { type: 'stroke' }>, from = 0): void => {
@@ -126,18 +134,29 @@ export function MaskEditor(props: {
     }
   }
 
-  /** 마스크를 고른 색으로 표시 캔버스에 옮긴다 */
-  const paintDisplay = useCallback((): void => {
-    const d = display.current?.getContext('2d')
-    if (!d) return
-    d.globalCompositeOperation = 'source-over'
-    d.clearRect(0, 0, W, H)
-    d.drawImage(mask.current, 0, 0)
-    d.globalCompositeOperation = 'source-in'
-    d.fillStyle = color
-    d.fillRect(0, 0, W, H)
-    d.globalCompositeOperation = 'source-over'
-  }, [color, W, H])
+  /** 마스크를 고른 색으로 표시 캔버스에 옮긴다 — r을 주면 그 사각형만 (칠하는 동안) */
+  const paintDisplay = useCallback(
+    (r?: { x: number; y: number; w: number; h: number } | null): void => {
+      const d = display.current?.getContext('2d')
+      if (!d || r === null) return
+      const { x, y, w, h } = r ?? { x: 0, y: 0, w: W, h: H }
+      d.save()
+      if (r) {
+        // source-in은 칠하는 사각형 밖까지 지우므로 그 사각형 안으로 자른다
+        d.beginPath()
+        d.rect(x, y, w, h)
+        d.clip()
+      }
+      d.globalCompositeOperation = 'source-over'
+      d.clearRect(x, y, w, h)
+      d.drawImage(mask.current, x, y, w, h, x, y, w, h)
+      d.globalCompositeOperation = 'source-in'
+      d.fillStyle = color
+      d.fillRect(x, y, w, h)
+      d.restore()
+    },
+    [color, W, H]
+  )
 
   /** 처음(불러온 마스크)부터 index까지의 동작을 다시 그린다 */
   const replay = useCallback((): void => {
@@ -249,10 +268,46 @@ export function MaskEditor(props: {
     }
   }
   const showCursor = (clientX: number, clientY: number): void => {
+    const el = cursorEl.current
+    if (!el) return
     const r = display.current!.getBoundingClientRect()
     const sr = stage.current!.getBoundingClientRect()
-    setCursor({ x: clientX - sr.left, y: clientY - sr.top, d: (size * r.width) / W })
+    const d = (size * r.width) / W
+    const shown = Math.max(2, d)
+    el.style.display = 'block'
+    el.style.width = el.style.height = `${shown}px`
+    el.style.transform = `translate3d(${clientX - sr.left - d / 2}px, ${clientY - sr.top - d / 2}px, 0)`
   }
+  const hideCursor = (): void => {
+    if (cursorEl.current) cursorEl.current.style.display = 'none'
+  }
+
+  // 손가락이 움직일 때는 점만 모으고, 그리기·표시·커서는 다음 화면 프레임에 한 번 몰아서 한다
+  const frame = useRef(0)
+  /** 그리던 획에서 이미 마스크에 그린 마지막 점, 다음 프레임에 옮길 커서 위치 */
+  const queued = useRef<{ drawn: number; cursor: { x: number; y: number } | null }>({ drawn: 0, cursor: null })
+  const flush = (): void => {
+    frame.current = 0
+    const q = queued.current
+    const d = drawing.current
+    if (d && d.action.points.length - 1 > q.drawn) {
+      const pts = d.action.points
+      strokeOn(mask.current.getContext('2d', { willReadFrequently: true })!, d.action, q.drawn)
+      paintDisplay(strokeBounds(pts, q.drawn, d.action.size, W, H))
+      q.drawn = pts.length - 1
+    }
+    if (q.cursor) showCursor(q.cursor.x, q.cursor.y)
+    q.cursor = null
+  }
+  const schedule = (): void => {
+    if (!frame.current) frame.current = requestAnimationFrame(flush)
+  }
+  const dropFrame = (): void => {
+    if (frame.current) cancelAnimationFrame(frame.current)
+    frame.current = 0
+    queued.current.cursor = null
+  }
+  useEffect(() => () => cancelAnimationFrame(frame.current), [])
 
   const startPinch = (): void => {
     const [a, c] = [...pointers.current.values()]
@@ -268,26 +323,32 @@ export function MaskEditor(props: {
     pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY })
     if (pointers.current.size === 2) {
       // 두 번째 손가락: 그리던 획을 없던 일로 하고 확대·이동으로 바꾼다
+      dropFrame()
       if (drawing.current) {
         drawing.current = null
         replay()
       }
-      setCursor(null)
+      hideCursor()
       startPinch()
       return
     }
     if (pointers.current.size > 2) return
+    dropFrame()
     const p = toImage(e.clientX, e.clientY)
     const action: Extract<Action, { type: 'stroke' }> = { type: 'stroke', erase: tool === 'eraser', size, points: [p] }
     drawing.current = { action, startedAt: performance.now() }
+    queued.current.drawn = 0
     strokeOn(mask.current.getContext('2d', { willReadFrequently: true })!, action)
-    paintDisplay()
+    paintDisplay(strokeBounds(action.points, 0, size, W, H))
     showCursor(e.clientX, e.clientY)
   }
 
   const onMove = (e: React.PointerEvent): void => {
     if (!pointers.current.has(e.pointerId)) {
-      if (e.pointerType === 'mouse') showCursor(e.clientX, e.clientY)
+      if (e.pointerType === 'mouse') {
+        queued.current.cursor = { x: e.clientX, y: e.clientY }
+        schedule()
+      }
       return
     }
     pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY })
@@ -307,11 +368,9 @@ export function MaskEditor(props: {
     const pts = d.action.points
     const p = toImage(e.clientX, e.clientY)
     const last = pts[pts.length - 1]
-    if (Math.hypot(p.x - last.x, p.y - last.y) < 0.5) return
-    pts.push(p)
-    strokeOn(mask.current.getContext('2d', { willReadFrequently: true })!, d.action, pts.length - 2)
-    paintDisplay()
-    showCursor(e.clientX, e.clientY)
+    queued.current.cursor = { x: e.clientX, y: e.clientY }
+    if (Math.hypot(p.x - last.x, p.y - last.y) >= 0.5) pts.push(p)
+    schedule()
   }
 
   const onUp = (e: React.PointerEvent): void => {
@@ -323,9 +382,14 @@ export function MaskEditor(props: {
       }
       return
     }
+    // 아직 그리지 않은 점을 마저 그린다
+    if (frame.current) {
+      cancelAnimationFrame(frame.current)
+      flush()
+    }
     const d = drawing.current
     drawing.current = null
-    setCursor(null)
+    hideCursor()
     if (!d) return
     // 이미 마스크 캔버스에 그렸으므로 기록만 남긴다
     actions.current = actions.current.slice(0, index.current)
@@ -351,8 +415,11 @@ export function MaskEditor(props: {
     const data = mask.current.getContext('2d', { willReadFrequently: true })!.getImageData(0, 0, W, H)
     return maskCoverage(alphaToMask(data.data)) > 0 ? mask.current.toDataURL('image/png') : null
   }
-  const save = (): void => {
-    props.onSave(exportMask())
+  const save = async (): Promise<void> => {
+    const data = exportMask()
+    const problem = data && props.check ? await props.check(data) : null
+    if (problem) return window.alert(problem)
+    props.onSave(data)
     props.onClose()
   }
   const saveToLibrary = (): void => {
@@ -388,7 +455,7 @@ export function MaskEditor(props: {
       footer={
         <>
           <Button onClick={props.onClose}>취소</Button>
-          <Button variant="primary" className="flex-1" onClick={save}>
+          <Button variant="primary" className="flex-1" onClick={() => void save()}>
             마스크 적용
           </Button>
         </>
@@ -402,7 +469,12 @@ export function MaskEditor(props: {
           onPointerMove={onMove}
           onPointerUp={onUp}
           onPointerCancel={onUp}
-          onPointerLeave={(e) => e.pointerType === 'mouse' && !pointers.current.size && setCursor(null)}
+          onPointerLeave={(e) => {
+            if (e.pointerType === 'mouse' && !pointers.current.size) {
+              dropFrame()
+              hideCursor()
+            }
+          }}
           onContextMenu={(e) => e.preventDefault()}
         >
           <div
@@ -426,17 +498,10 @@ export function MaskEditor(props: {
               style={{ opacity: peek ? 0 : opacity, imageRendering: 'pixelated' }}
             />
           </div>
-          {cursor && (
-            <div
-              className="pointer-events-none absolute rounded-full border border-white mix-blend-difference"
-              style={{
-                left: cursor.x - cursor.d / 2,
-                top: cursor.y - cursor.d / 2,
-                width: Math.max(2, cursor.d),
-                height: Math.max(2, cursor.d)
-              }}
-            />
-          )}
+          <div
+            ref={cursorEl}
+            className="pointer-events-none absolute left-0 top-0 hidden rounded-full border border-white mix-blend-difference"
+          />
           <span className="pointer-events-none absolute left-2 top-2 rounded-full bg-black/60 px-2 py-0.5 font-mono text-[11px] text-white">
             {W}×{H} · {Math.round(view.current.s * 100)}%
           </span>
@@ -482,7 +547,10 @@ export function MaskEditor(props: {
               onChange={(e) => setSize(clamp(Number(e.target.value.replace(/\D/g, '')) || 1, 1, 1024))}
               className="h-9 w-14 rounded-md border border-line bg-field text-center font-mono text-sm"
             />
-            <span className="text-[11px] text-dim">px</span>
+            <span className="shrink-0 text-[11px] leading-tight text-dim" title={sentBrush ? `보낼 크기 기준 약 ${sentBrush}px` : undefined}>
+              px
+              {sentBrush !== null && <span className="block text-[10px]">보낼 때 {sentBrush}</span>}
+            </span>
           </div>
           {/* 2줄: 편집 동작 */}
           <div className="scroll-thin flex items-center gap-1 overflow-x-auto px-2 py-1.5">
@@ -508,8 +576,8 @@ export function MaskEditor(props: {
             <button
               type="button"
               className={cx(tb, 'active:bg-raised')}
-              title={`칠한 영역을 ${GROW_STEP}px 넓힙니다`}
-              onClick={() => push({ type: 'grow', px: GROW_STEP })}
+              title="칠한 영역을 보낼 크기 기준 8px 넓힙니다"
+              onClick={() => push({ type: 'grow', px: step })}
             >
               <Plus size={16} />
               확장
@@ -517,8 +585,8 @@ export function MaskEditor(props: {
             <button
               type="button"
               className={cx(tb, 'active:bg-raised')}
-              title={`칠한 영역을 ${GROW_STEP}px 좁힙니다`}
-              onClick={() => push({ type: 'grow', px: -GROW_STEP })}
+              title="칠한 영역을 보낼 크기 기준 8px 좁힙니다"
+              onClick={() => push({ type: 'grow', px: -step })}
             >
               <Minus size={16} />
               축소

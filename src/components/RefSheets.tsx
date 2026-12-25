@@ -7,7 +7,8 @@ import { pickImageFiles } from '../lib/image'
 import { cx } from '../lib/util'
 import { useSource } from '../stores/source'
 import { usePrompt } from '../stores/prompt'
-import { useRefs, vibeKey } from '../stores/refs'
+import { encodedInfoValues, useRefs, vibeKey, type Vibe } from '../stores/refs'
+import { toast } from '../stores/toast'
 import { Button, Empty, IconButton, Row, Select, Sheet, SliderRow, Toggle } from './ui'
 
 function useAdder(
@@ -33,12 +34,32 @@ function useAdder(
   return [busy, error, run]
 }
 
+/**
+ * 바이브 추가의 파일 형식 — 휴대폰 파일 선택기는 .naiv4vibe를 형식으로 바꾸지 못해 빼 버리고, 받은 파일은 대개 octet-stream이라
+ * 그것도 넣어야 고를 수 있다 (고른 뒤 isVibeFile로 가른다)
+ */
+export const VIBE_ACCEPT = 'image/*,.naiv4vibe,application/json,application/octet-stream'
+
+/** 정보 추출을 바꿔 저장된 인코딩에서 벗어나면 — 다음 생성에 드는 것을 알리고 되돌릴 수 있게 */
+export function infoChangeNote(v: Pick<Vibe, 'name' | 'image' | 'encodings' | 'infoExtracted'>, model: string, next: number): string | null {
+  if (!v.encodings[vibeKey(model, v.infoExtracted)] || v.encodings[vibeKey(model, next)]) return null
+  return v.image
+    ? `「${v.name}」 다음 생성 때 다시 인코딩합니다 (2 Anlas)`
+    : `「${v.name}」 이 값의 인코딩이 없어 생성이 멈춥니다 (원본 없음)`
+}
+
 export function VibeSheet(props: { onClose: () => void }): ReactNode {
   const { vibes, addVibes, patchVibe, removeVibe } = useRefs()
   const model = usePrompt((p) => p.params.model)
   // V5 계열은 바이브를 보내지 않는다 — 창은 그대로 열어 두되(바꿔 둘 모델용으로 고칠 수 있게) 맨 위에 알린다
   const sendsVibes = modelCapabilities(model).vibes
-  const [busy, error, add] = useAdder(addVibes, 'image/*,.naiv4vibe,application/json')
+  const [busy, error, add] = useAdder(addVibes, VIBE_ACCEPT)
+  const changeInfo = (v: Vibe, infoExtracted: number): void => {
+    const note = infoChangeNote(v, model, infoExtracted)
+    const before = v.infoExtracted
+    patchVibe(v.id, { infoExtracted })
+    if (note) toast(note, false, { label: '되돌리기', run: () => useRefs.getState().patchVibe(v.id, { infoExtracted: before }) })
+  }
   return (
     <Sheet
       title="바이브 트랜스퍼"
@@ -64,6 +85,8 @@ export function VibeSheet(props: { onClose: () => void }): ReactNode {
       <ul className="flex flex-col gap-2">
         {vibes.map((v) => {
           const encoded = !!v.encodings[vibeKey(model, v.infoExtracted)]
+          // 이 모델로 인코딩해 둔 값 — 정보 추출이 바뀌었을 때 한 번에 돌아가게 (지금 값이 인코딩돼 있으면 감춘다)
+          const saved = encoded ? [] : encodedInfoValues(v, model)
           return (
             <li key={v.id} className="rounded-lg border border-line bg-field p-2.5">
               <div className="flex items-center gap-2.5">
@@ -99,15 +122,31 @@ export function VibeSheet(props: { onClose: () => void }): ReactNode {
                 format={(x) => x.toFixed(2)}
                 onChange={(strength) => patchVibe(v.id, { strength })}
               />
+              {/* 값마다 따로 인코딩(2 Anlas)하므로 0.05 단위로 — 스쳐서 0.01만 바뀌어도 새로 인코딩하지 않게 */}
               <SliderRow
                 label="정보 추출"
                 value={v.infoExtracted}
-                min={0.01}
+                min={0.05}
                 max={1}
-                step={0.01}
+                step={0.05}
                 format={(x) => x.toFixed(2)}
-                onChange={(infoExtracted) => patchVibe(v.id, { infoExtracted })}
+                onChange={(infoExtracted) => changeInfo(v, infoExtracted)}
               />
+              {saved.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5 text-xs text-dim">
+                  <span>인코딩된 값</span>
+                  {saved.map((x) => (
+                    <button
+                      key={x}
+                      type="button"
+                      className="h-8 rounded-full border border-line px-2.5 font-mono text-fg active:bg-raised"
+                      onClick={() => patchVibe(v.id, { infoExtracted: x })}
+                    >
+                      {x.toFixed(2)}
+                    </button>
+                  ))}
+                </div>
+              )}
             </li>
           )
         })}

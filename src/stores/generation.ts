@@ -9,6 +9,7 @@ import {
   isV5Model,
   modelCapabilities,
   promptTokenLimit,
+  sendsTransparentBackground,
   sentModelFor
 } from '../nai/models'
 import { clampReferenceStrength, referenceCaption, referencesForModel } from '../nai/reference'
@@ -901,7 +902,8 @@ export const useGeneration = create<GenerationState>()((set, get) => {
       for (const snapshotVibe of batch.vibes) {
         const v = useRefs.getState().vibes.find((x) => x.id === snapshotVibe.id) ?? snapshotVibe
         const key = vibeKey(base.model, snapshotVibe.infoExtracted)
-        let encoded = v.encodings[key]
+        // 지금 바이브에서 오래된 인코딩을 정리했어도 이 배치를 넣을 때의 것이 있으면 그대로 쓴다 (다시 인코딩하지 않는다)
+        let encoded = v.encodings[key] ?? snapshotVibe.encodings?.[key]
         if (!encoded) {
           if (!v.image) throw new Error(`"${v.name}" 바이브에 ${base.model} 인코딩이 없습니다`)
           await pace(signal)
@@ -919,10 +921,14 @@ export const useGeneration = create<GenerationState>()((set, get) => {
       let i2iBase: Omit<NonNullable<BuildOptions['i2i']>, 'extraNoiseSeed'> | null = null
       let model = base.model
       if (source.image) {
-        const imageBase64 = await resizeToPngBase64(source.image, base.width, base.height)
+        // 배경 투명으로 보내지 않으면 소스의 투명한 곳은 흰색 위에 합쳐 보낸다 (그대로 두면 검게 들어갈 수 있다)
+        const keepAlpha = !!base.transparentBackground && sendsTransparentBackground(base.model, !!source.mask)
+        const imageBase64 = await resizeToPngBase64(source.image, base.width, base.height, { opaque: !keepAlpha })
         const maskBase64 = source.mask
           ? await normalizeInpaintMask(source.mask, base.width, base.height)
           : null
+        // 칠한 곳이 8px 블록 기준에 못 미쳐 마스크가 비면 — 말없이 그림 전체 i2i로 보내지 않고 보내기 전에 멈춘다
+        if (source.mask && !maskBase64) throw new Error('칠한 부분이 너무 작아 인페인트할 곳이 없습니다 — 마스크를 조금 더 크게 칠해 주세요')
         if (maskBase64) model = inpaintingModelFor(model)
         i2iBase = {
           strength: source.strength,
