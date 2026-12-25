@@ -282,7 +282,8 @@ public class NaipNativePlugin extends Plugin {
         } catch (OverwriteDenied e) {
             call.reject(e.getMessage(), "OVERWRITE_DENIED", e);
         } catch (Exception e) {
-            call.reject("save failed: " + e.getMessage(), e);
+            // 코드는 JS(src/lib/native.ts nativeError)가 한국어 문구로 바꾼다
+            call.reject("save failed: " + e.getMessage(), NativeHelpers.isNoSpace(e) ? "NO_SPACE" : "SAVE_FAILED", e);
         }
     }
 
@@ -508,7 +509,8 @@ public class NaipNativePlugin extends Plugin {
         } catch (OverwriteDenied e) {
             call.reject(e.getMessage(), "OVERWRITE_DENIED", e);
         } catch (Exception e) {
-            call.reject("save failed: " + e.getMessage(), e);
+            // 코드는 JS(src/lib/native.ts nativeError)가 한국어 문구로 바꾼다
+            call.reject("save failed: " + e.getMessage(), NativeHelpers.isNoSpace(e) ? "NO_SPACE" : "SAVE_FAILED", e);
         }
     }
 
@@ -543,7 +545,7 @@ public class NaipNativePlugin extends Plugin {
             result.put("paths", paths);
             call.resolve(result);
         } catch (Exception e) {
-            call.reject("list failed: " + e.getMessage(), e);
+            call.reject("list failed: " + e.getMessage(), "LIST_FAILED", e);
         }
     }
 
@@ -577,7 +579,7 @@ public class NaipNativePlugin extends Plugin {
             clipboard.setPrimaryClip(clip);
             call.resolve();
         } catch (Exception e) {
-            call.reject("copy failed: " + e.getMessage(), e);
+            call.reject("copy failed: " + e.getMessage(), NativeHelpers.isNoSpace(e) ? "NO_SPACE" : "COPY_FAILED", e);
         }
     }
 
@@ -585,7 +587,7 @@ public class NaipNativePlugin extends Plugin {
     public void copyText(PluginCall call) {
         ClipboardManager clipboard = getContext().getSystemService(ClipboardManager.class);
         if (clipboard == null) {
-            call.reject("clipboard unavailable");
+            call.reject("clipboard unavailable", "CLIPBOARD");
             return;
         }
         clipboard.setPrimaryClip(ClipData.newPlainText(call.getString("label", "NAIP"), call.getString("text", "")));

@@ -1,5 +1,5 @@
 import { stripMetadata } from '../lib/strip'
-import { cleanFileName, isNative, saveToGallery } from '../lib/native'
+import { cleanFileName, isNative, nativeError, saveToGallery } from '../lib/native'
 import { getStorage } from './index'
 import { originalPath } from './history-repo'
 import { NaipStorage } from './native'
@@ -32,13 +32,18 @@ export async function saveStoredToGallery(id: number, mime: string, fileName: st
     fileName,
     mimeType: mime,
     ...(sub ? { folder: sub } : {})
+  }).catch((e: unknown) => {
+    // 거절 코드를 한국어로 ("저장 공간이 부족합니다" 등). 원본이 없으면 "원본 파일이 없습니다" (lib/save.ts가 가린다)
+    throw nativeError(e)
   })
 }
 
 /** 원본 파일을 클립보드로 (휴대폰 전용) */
 export async function copyStoredImage(id: number, mime: string): Promise<void> {
   await getStorage()
-  await NaipStorage.copyImageFile({ path: originalPath(id, mime), mimeType: mime })
+  await NaipStorage.copyImageFile({ path: originalPath(id, mime), mimeType: mime }).catch((e: unknown) => {
+    throw nativeError(e)
+  })
 }
 
 /** 원본 파일들을 공유 창으로 (휴대폰 전용) */
@@ -46,6 +51,8 @@ export async function shareStoredImages(items: { id: number; mime: string; fileN
   await getStorage()
   const { uris } = await NaipStorage.prepareShare({
     items: items.map((i) => ({ path: originalPath(i.id, i.mime), name: i.fileName }))
+  }).catch((e: unknown) => {
+    throw nativeError(e)
   })
   const { Share } = await import('@capacitor/share')
   await Share.share({ files: uris })

@@ -496,7 +496,9 @@ public class NaipStoragePlugin extends Plugin {
                 call.resolve(out);
             } catch (Exception e) {
                 if (uri != null) resolver.delete(uri, null, null);
-                call.reject("save failed: " + e.getMessage(), e);
+                // 코드는 JS(src/lib/native.ts nativeError)가 한국어 문구로 바꾼다. "원본 파일이 없습니다"는 문구로도 가린다 (lib/save.ts)
+                String code = "원본 파일이 없습니다".equals(e.getMessage()) ? "MISSING_ORIGINAL" : NativeHelpers.isNoSpace(e) ? "NO_SPACE" : "SAVE_FAILED";
+                call.reject("save failed: " + e.getMessage(), code, e);
             }
         });
     }
@@ -530,7 +532,8 @@ public class NaipStoragePlugin extends Plugin {
                 clipboard.setPrimaryClip(clip);
                 call.resolve();
             } catch (Exception e) {
-                call.reject("copy failed: " + e.getMessage(), e);
+                String code = "원본 파일이 없습니다".equals(e.getMessage()) ? "MISSING_ORIGINAL" : NativeHelpers.isNoSpace(e) ? "NO_SPACE" : "COPY_FAILED";
+                call.reject("copy failed: " + e.getMessage(), code, e);
             }
         });
     }
@@ -561,7 +564,8 @@ public class NaipStoragePlugin extends Plugin {
                 out.put("uris", uris);
                 call.resolve(out);
             } catch (Exception e) {
-                call.reject("share failed: " + e.getMessage(), e);
+                String code = "원본 파일이 없습니다".equals(e.getMessage()) ? "MISSING_ORIGINAL" : NativeHelpers.isNoSpace(e) ? "NO_SPACE" : "SHARE_FAILED";
+                call.reject("share failed: " + e.getMessage(), code, e);
             }
         });
     }

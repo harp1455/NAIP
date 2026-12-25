@@ -48,6 +48,27 @@ export type NotifyState = 'granted' | 'prompt' | 'denied'
 const NaipNative = registerPlugin<NaipNativePlugin>('NaipNative')
 export const isNative = Capacitor.isNativePlatform()
 
+/**
+ * 네이티브 거절 코드(NaipNativePlugin·NaipStoragePlugin의 call.reject code) → 한국어. 원래 메시지(영어·기기 언어)는
+ * 화면에 내지 않고 detail에만 남긴다. 코드가 없거나 모르는 코드면 그대로 둔다
+ */
+const NATIVE_TEXT: Record<string, string> = {
+  NO_SPACE: '기기 저장 공간이 부족합니다',
+  SAVE_FAILED: '기기 저장소에 쓰지 못했습니다',
+  MISSING_ORIGINAL: '원본 파일이 없습니다',
+  COPY_FAILED: '클립보드에 복사하지 못했습니다',
+  CLIPBOARD: '클립보드를 쓸 수 없습니다',
+  SHARE_FAILED: '공유할 파일을 준비하지 못했습니다',
+  LIST_FAILED: '저장한 파일 목록을 읽지 못했습니다'
+}
+
+export function nativeError(e: unknown): Error {
+  const err = e as { code?: string; message?: string }
+  const text = err?.code ? NATIVE_TEXT[err.code] : undefined
+  if (!text) return e instanceof Error ? e : new Error(String(err?.message ?? e))
+  return Object.assign(new Error(text), { code: err.code, detail: err.message ?? '' })
+}
+
 export function fileNameFor(id: number, seed: number, mime: string): string {
   const d = new Date(id)
   const p = (n: number, l = 2): string => String(n).padStart(l, '0')
@@ -67,11 +88,14 @@ export function cleanFileName(name: string): string {
 export async function saveToGallery(blob: Blob, fileName: string, folder?: string): Promise<void> {
   if (isNative) {
     const sub = folder ? cleanFileName(folder) : ''
+    const base64 = await blobToBase64(blob)
     await NaipNative.saveToGallery({
-      base64: await blobToBase64(blob),
+      base64,
       fileName,
       mimeType: blob.type || 'image/png',
       ...(sub ? { folder: sub } : {})
+    }).catch((e: unknown) => {
+      throw nativeError(e)
     })
     return
   }
@@ -283,7 +307,10 @@ function delay(ms: number, signal?: AbortSignal): Promise<void> {
  */
 export async function copyImageToClipboard(blob: Blob): Promise<void> {
   if (isNative) {
-    await NaipNative.copyImage({ base64: await blobToBase64(blob), mimeType: blob.type || 'image/png' })
+    const base64 = await blobToBase64(blob)
+    await NaipNative.copyImage({ base64, mimeType: blob.type || 'image/png' }).catch((e: unknown) => {
+      throw nativeError(e)
+    })
     return
   }
   // 브라우저 클립보드는 PNG만 받는다
@@ -413,7 +440,7 @@ export function cleanFolderPath(path: string): string {
 function nativeSaveError(e: unknown): Error {
   const err = e as { code?: string; message?: string }
   if (err?.code === 'OVERWRITE_DENIED') return new OverwriteDeniedError(err.message ?? 'overwrite denied')
-  return e instanceof Error ? e : new Error(String(err?.message ?? e))
+  return nativeError(e)
 }
 
 /** 이미지를 Pictures/NAIP/폴더/이름 으로 (휴대폰 전용 — 웹은 내보내기에서 zip으로 받는다) */
