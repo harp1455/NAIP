@@ -1,5 +1,14 @@
 import { stripMetadata } from '../lib/strip'
-import { cleanFileName, isNative, saveToGallery, type GallerySaved } from '../lib/native'
+import {
+  cleanExportFileName,
+  cleanFileName,
+  cleanFolderPath,
+  isNative,
+  OverwriteDeniedError,
+  saveToGallery,
+  type GallerySaved,
+  type NativeSaved
+} from '../lib/native'
 import { getStorage } from './index'
 import { originalPath } from './history-repo'
 import { NaipStorage } from './native'
@@ -36,6 +45,38 @@ export async function saveStoredToGallery(id: number, mime: string, fileName: st
   // 실제로 붙은 이름 (못 받으면 바란 이름으로 본다)
   const name = typeof r?.name === 'string' && r.name ? r.name : fileName
   return { name, path: typeof r?.path === 'string' && r.path ? r.path : `${sub ? `${sub}/` : ''}${name}`, renamed: name !== fileName }
+}
+
+/**
+ * 원본 파일을 그대로 Pictures/NAIP/폴더…/이름 으로 (휴대폰 전용) — lib/native saveImageAt과 같은 이름·폴더 정리와 덮어쓰기,
+ * 그림을 base64로 웹뷰를 거쳐 넘기지 않는다 (프로젝트 내보내기에서 변환·메타데이터 지우기가 없을 때). bytes = 복사한 크기
+ */
+export async function saveStoredImageAt(
+  id: number,
+  mime: string,
+  folderPath: string,
+  fileName: string,
+  overwrite = false
+): Promise<NativeSaved & { bytes?: number }> {
+  if (!isNative) throw new Error('휴대폰 앱에서만 저장할 수 있습니다')
+  await getStorage()
+  const path = cleanFolderPath(folderPath)
+  const name = cleanExportFileName(fileName)
+  try {
+    const r = await NaipStorage.saveFileToGallery({ path: originalPath(id, mime), fileName: name, mimeType: mime, folderPath: path, overwrite })
+    return {
+      uri: r.uri,
+      name: r.name ?? name,
+      path: r.path ?? `${path ? `${path}/` : ''}${r.name ?? name}`,
+      overwritten: !!r.overwritten,
+      renamed: !!r.renamed,
+      ...(typeof r.bytes === 'number' ? { bytes: r.bytes } : {})
+    }
+  } catch (e) {
+    const err = e as { code?: string; message?: string }
+    if (err?.code === 'OVERWRITE_DENIED') throw new OverwriteDeniedError(err.message ?? 'overwrite denied')
+    throw e
+  }
 }
 
 /** 원본 파일을 클립보드로 (휴대폰 전용) */

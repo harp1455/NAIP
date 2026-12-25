@@ -2,8 +2,6 @@ package io.github.harp1455.naip;
 
 import android.content.ClipData;
 import android.content.ClipboardManager;
-import android.content.ContentResolver;
-import android.content.ContentValues;
 import android.database.Cursor;
 import android.database.DatabaseErrorHandler;
 import android.database.sqlite.SQLiteCursor;
@@ -453,71 +451,47 @@ public class NaipStoragePlugin extends Plugin {
         for (int n; (n = in.read(buf)) > 0;) out.write(buf, 0, n);
     }
 
-    /** 파일을 그대로 Pictures/NAIP[/폴더] 에 복사한다 (NaipNativePlugin.saveToGallery와 같은 MediaStore 규칙) */
+    /**
+     * 파일을 그대로 Pictures/NAIP[/폴더] 에 복사한다 (NaipNativePlugin.saveToGallery와 같은 MediaStore 규칙 — 같은 writeMedia).
+     * folderPath를 주면 "a/b" 여러 단계 하위 폴더(단계마다 정리)와 overwrite(이 앱이 만든 같은 파일을 새로 씀)를 받는다 —
+     * 프로젝트 내보내기가 변환·메타데이터 지우기 없는 원본을 base64로 웹뷰를 거치지 않고 저장할 때.
+     * 돌려주는 name·path·renamed는 실제로 붙은 이름이다 (같은 이름이 있으면 MediaStore가 "이름 (1).png"로 바꾼다)
+     */
     @PluginMethod
     public void saveFileToGallery(PluginCall call) {
         String path = call.getString("path");
         String fileName = call.getString("fileName");
         String mimeType = call.getString("mimeType", "image/png");
         String folder = call.getString("folder");
+        String folderPath = call.getString("folderPath");
+        boolean overwrite = Boolean.TRUE.equals(call.getBoolean("overwrite", false));
         if (path == null || fileName == null) {
             call.reject("path and fileName are required");
             return;
         }
         fileExecutor.execute(() -> {
-            ContentResolver resolver = getContext().getContentResolver();
-            Uri uri = null;
             try {
                 File src = resolve(path);
                 if (!src.isFile()) throw new IOException("원본 파일이 없습니다");
-                String root = Environment.DIRECTORY_PICTURES + "/NAIP/";
-                String sub0 = folder != null && !folder.isEmpty() ? folder + "/" : "";
-                ContentValues values = new ContentValues();
-                values.put(MediaStore.Images.Media.DISPLAY_NAME, fileName);
-                values.put(MediaStore.Images.Media.MIME_TYPE, mimeType);
-                values.put(
-                    MediaStore.Images.Media.RELATIVE_PATH,
-                    Environment.DIRECTORY_PICTURES + "/NAIP" + (folder != null && !folder.isEmpty() ? "/" + folder : "")
+                String sub = folderPath != null ? NaipNativePlugin.cleanPath(folderPath) : (folder != null ? folder : "");
+                JSObject out = NaipNativePlugin.writeMedia(
+                    getContext().getContentResolver(),
+                    MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY),
+                    Environment.DIRECTORY_PICTURES + "/NAIP" + (sub.isEmpty() ? "" : "/" + sub),
+                    folderPath != null ? NaipNativePlugin.cleanFileSegment(fileName) : fileName,
+                    mimeType,
+                    (target) -> {
+                        try (InputStream in = new FileInputStream(src)) {
+                            copy(in, target);
+                        }
+                    },
+                    overwrite
                 );
-                values.put(MediaStore.Images.Media.IS_PENDING, 1);
-                uri = resolver.insert(MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), values);
-                if (uri == null) throw new IOException("MediaStore insert failed");
-                try (InputStream in = new FileInputStream(src); OutputStream out = resolver.openOutputStream(uri)) {
-                    if (out == null) throw new IOException("cannot open output stream");
-                    copy(in, out);
-                }
-                values.clear();
-                values.put(MediaStore.Images.Media.IS_PENDING, 0);
-                // 공개하지 못하면 대기 상태로 남아 갤러리에 보이지 않는다 — 성공으로 돌려주지 않는다 (아래에서 지운다)
-                if (resolver.update(uri, values, null, null) < 1) throw new IOException("MediaStore publish failed");
-                // 같은 이름이 있으면 MediaStore가 "이름 (1).png"처럼 바꾼다 — 실제로 붙은 이름·폴더를 돌려준다
-                String name = fileName;
-                String rel = root + sub0;
-                try (
-                    Cursor c = resolver.query(
-                        uri,
-                        new String[] { MediaStore.MediaColumns.DISPLAY_NAME, MediaStore.MediaColumns.RELATIVE_PATH },
-                        null,
-                        null,
-                        null
-                    )
-                ) {
-                    if (c != null && c.moveToFirst()) {
-                        if (c.getString(0) != null) name = c.getString(0);
-                        if (c.getString(1) != null) rel = c.getString(1).endsWith("/") ? c.getString(1) : c.getString(1) + "/";
-                    }
-                } catch (Exception ignored) {
-                    // 못 읽으면 바란 이름으로 본다
-                }
-                String sub = rel.regionMatches(true, 0, root, 0, root.length()) ? rel.substring(root.length()) : sub0;
-                JSObject out = new JSObject();
-                out.put("uri", uri.toString());
-                out.put("name", name);
-                out.put("path", sub + name);
-                out.put("renamed", !name.equals(fileName));
+                out.put("bytes", src.length());
                 call.resolve(out);
+            } catch (NaipNativePlugin.OverwriteDenied e) {
+                call.reject(e.getMessage(), "OVERWRITE_DENIED", e);
             } catch (Exception e) {
-                if (uri != null) resolver.delete(uri, null, null);
                 call.reject("save failed: " + e.getMessage(), e);
             }
         });

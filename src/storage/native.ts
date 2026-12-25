@@ -26,13 +26,18 @@ interface NaipStoragePlugin extends Plugin {
   freeBytes(): Promise<{ free: number }>
   storageInfo(): Promise<StorageInfo>
   clearCache(): Promise<{ freed: number }>
-  /** name·path(Pictures/NAIP 아래)·renamed = 실제로 붙은 이름 (같은 이름이 있으면 기기가 "이름 (1)"로 바꾼다) */
+  /**
+   * name·path(Pictures/NAIP 아래)·renamed = 실제로 붙은 이름 (같은 이름이 있으면 기기가 "이름 (1)"로 바꾼다).
+   * folderPath를 주면 "a/b" 여러 단계 폴더와 overwrite(이 앱이 만든 같은 파일을 새로 씀, 남의 것이면 OVERWRITE_DENIED)
+   */
   saveFileToGallery(opts: {
     path: string
     fileName: string
     mimeType: string
     folder?: string
-  }): Promise<{ uri: string; name?: string; path?: string; renamed?: boolean }>
+    folderPath?: string
+    overwrite?: boolean
+  }): Promise<{ uri: string; name?: string; path?: string; renamed?: boolean; overwritten?: boolean; bytes?: number }>
   copyImageFile(opts: { path: string; mimeType: string }): Promise<void>
   prepareShare(opts: { items: { path: string; name: string }[] }): Promise<{ uris: string[] }>
 }

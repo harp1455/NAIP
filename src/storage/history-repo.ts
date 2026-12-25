@@ -308,6 +308,25 @@ export function createHistoryRepo(driver: SqlDriver, files: FileStore) {
       return toMetas(ids.flatMap((id) => (byId.has(id) ? [byId.get(id)!] : [])))
     },
 
+    /**
+     * id 목록의 프롬프트·보낸 내용·MIME만 (없는 것은 건너뜀) — 내보내기 목록의 prompt 열처럼 이것만 쓸 때
+     * 행 전체(설정 원본 snap 등)를 읽지 않으려고
+     */
+    async prompts(ids: number[]): Promise<Pick<HistoryMeta, 'id' | 'prompt' | 'mime' | 'sent'>[]> {
+      const out: Pick<HistoryMeta, 'id' | 'prompt' | 'mime' | 'sent'>[] = []
+      for (const part of chunk(ids)) {
+        const rows = await driver.query<Pick<ImageRow, 'id' | 'prompt' | 'mime' | 'sent'>>(
+          `SELECT id, prompt, mime, sent FROM images WHERE id IN (${marks(part.length)})`,
+          part
+        )
+        for (const r of rows) {
+          const sent = parseJson<HistoryMeta['sent']>(r.sent)
+          out.push({ id: Number(r.id), prompt: r.prompt, mime: r.mime, ...(sent ? { sent } : {}) })
+        }
+      }
+      return out
+    },
+
     /** 최신순 limit장. beforeId를 주면 그보다 오래된 것부터 (커서 페이지) */
     async list(q: HistoryQuery, limit: number, beforeId?: number): Promise<HistoryMeta[]> {
       const w = whereOf(q, beforeId)

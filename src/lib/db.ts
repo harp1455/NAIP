@@ -159,6 +159,11 @@ export async function getMetas(ids: number[]): Promise<HistoryMeta[]> {
   return (await repo()).getMany(ids)
 }
 
+/** id 목록의 프롬프트·보낸 내용·MIME만 (순서 상관없음, 지워진 것은 빠짐) — 행 전체를 읽지 않는다 */
+export async function getPrompts(ids: number[]): Promise<Pick<HistoryMeta, 'id' | 'prompt' | 'mime' | 'sent'>[]> {
+  return (await repo()).prompts(ids)
+}
+
 export async function listMeta(limit: number, beforeId?: number): Promise<HistoryMeta[]> {
   return (await repo()).list({}, limit, beforeId)
 }
