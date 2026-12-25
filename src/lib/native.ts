@@ -94,8 +94,21 @@ export async function shareImage(blob: Blob, fileName: string): Promise<void> {
   else await saveToGallery(blob, fileName)
 }
 
-export function setKeepAwake(on: boolean): void {
-  if (isNative) void NaipNative.setKeepAwake({ on }).catch(() => {})
+/** 화면을 켜 두기를 바라는 일 (생성·저장소 옮기기·R2 올리기·내보내기·백업) — 하나라도 남아 있으면 켜 둔다 */
+const awake = new Set<string>()
+
+/** 화면 꺼짐 막기. 일마다 key를 달리 준다 — 생성이 끝나 끄더라도 아직 도는 올리기의 화면은 켜 둔 채로 */
+export function setKeepAwake(on: boolean, key = 'generation'): void {
+  const before = awake.size > 0
+  if (on) awake.add(key)
+  else awake.delete(key)
+  const after = awake.size > 0
+  if (isNative && before !== after) void NaipNative.setKeepAwake({ on: after }).catch(() => {})
+}
+
+/** 시험용: 지금 화면을 켜 두기를 바라는 일 */
+export function keepAwakeKeys(): string[] {
+  return [...awake]
 }
 
 let holdWired = false

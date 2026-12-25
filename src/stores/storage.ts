@@ -66,7 +66,7 @@ export const useStorageBoot = create<StorageBootState>()((set, get) => ({
   },
   migrate: async (opts) => {
     set({ phase: 'migrating', progress: null, result: null, error: null })
-    setKeepAwake(true)
+    setKeepAwake(true, 'storage')
     let last = 0
     try {
       const storage = await getStorage()
@@ -101,7 +101,7 @@ export const useStorageBoot = create<StorageBootState>()((set, get) => ({
     } catch (e) {
       set({ phase: 'failed', error: (e as Error).message })
     } finally {
-      setKeepAwake(false)
+      setKeepAwake(false, 'storage')
     }
   },
   finishSkipping: async () => {

@@ -7,6 +7,7 @@ import { useHistory } from '../stores/history'
 import { anlasOf, DELAY_MAX, DELAY_MIN, useSettings } from '../stores/settings'
 import { CURRENT_BUILD, useUpdate } from '../stores/update'
 import { useGeneration } from '../stores/generation'
+import { useWorkBusy } from '../lib/workAwake'
 import { BUILTIN_RESOLUTIONS } from '../nai/resolutionList'
 import { ResolutionListSheet } from './ResolutionListSheet'
 import { V5Gauge } from './V5Gauge'
@@ -106,7 +107,8 @@ function SpeedReport(): ReactNode {
 function UpdateGroup(): ReactNode {
   const s = useSettings()
   const u = useUpdate()
-  const generating = useGeneration((g) => g.running)
+  // 생성·R2 올리기·내보내기 중에는 설치하지 않는다 (설치하면 앱이 다시 시작돼 그 일이 끊긴다)
+  const work = useWorkBusy()
   const [showToken, setShowToken] = useState(false)
   const newer = u.info !== null && u.info.build > CURRENT_BUILD
   const busy = u.status === 'checking' || u.status === 'downloading'
@@ -141,7 +143,7 @@ function UpdateGroup(): ReactNode {
           <Button
             variant="primary"
             className="w-full"
-            disabled={busy || generating}
+            disabled={busy || !!work}
             onClick={() => void u.install()}
           >
             {u.status === 'downloading'
@@ -149,8 +151,8 @@ function UpdateGroup(): ReactNode {
               : `내려받아 설치 (${(u.info!.size / 1048576).toFixed(1)}MB)`}
           </Button>
           <p className="mt-1.5 text-[11px] text-dim">
-            {generating
-              ? '생성이 끝난 뒤 설치할 수 있습니다.'
+            {work
+              ? `${work} 중에는 설치할 수 없습니다 — 끝난 뒤 설치해 주세요.`
               : '내려받은 뒤 뜨는 설치 화면에서 "업데이트"를 누르면 됩니다. 처음 한 번은 "이 출처 허용"을 켜야 합니다. 데이터는 그대로 유지됩니다.'}
           </p>
         </div>
@@ -318,8 +320,8 @@ export function SettingsPane(): ReactNode {
             label="생성 중 화면 켜 두기"
             hint={
               s.background
-                ? '생성하는 동안 이 앱 화면이 저절로 꺼지지 않게 합니다'
-                : '생성하는 동안 이 앱 화면이 저절로 꺼지지 않게 합니다. 백그라운드 생성이 꺼져 있어 화면이 꺼지면 생성이 멈출 수 있습니다'
+                ? '생성·R2 올리기·내보내기·백업 동안 이 앱 화면이 저절로 꺼지지 않게 합니다'
+                : '생성·R2 올리기·내보내기·백업 동안 이 앱 화면이 저절로 꺼지지 않게 합니다. 백그라운드 생성이 꺼져 있어 화면이 꺼지면 생성이 멈출 수 있습니다'
             }
           >
             <Toggle label="생성 중 화면 켜 두기" checked={s.keepAwake} onChange={(keepAwake) => s.patch({ keepAwake })} />

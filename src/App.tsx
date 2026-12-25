@@ -5,6 +5,7 @@ import { handleBack } from './lib/back'
 import { noteFirstUse } from './lib/lastBackup'
 import { isNative, onStopRequested } from './lib/native'
 import { watchTyping } from './lib/typing'
+import { useWorkBusy, watchWorkAwake } from './lib/workAwake'
 import { cx } from './lib/util'
 import { estimateCurrent, useGeneration } from './stores/generation'
 import { useHistory } from './stores/history'
@@ -99,7 +100,8 @@ function AnlasChip(): ReactNode {
 /** 새 빌드가 있으면 화면 위에 띄우는 한 줄 — 버튼 하나로 내려받아 설치 화면까지 간다 */
 function UpdateBanner(): ReactNode {
   const u = useUpdate()
-  const generating = useGeneration((s) => s.running)
+  // 생성·R2 올리기·내보내기 중에는 설치하지 않는다 (설치하면 앱이 다시 시작돼 그 일이 끊긴다)
+  const work = useWorkBusy()
   if (!u.info || u.info.build <= CURRENT_BUILD || u.dismissed) return null
   const downloading = u.status === 'downloading'
   return (
@@ -109,15 +111,15 @@ function UpdateBanner(): ReactNode {
       </span>
       <button
         type="button"
-        disabled={downloading || generating}
+        disabled={downloading || !!work}
         onClick={() => void u.install()}
         className="flex h-9 shrink-0 items-center gap-1 rounded-lg bg-accent px-3 font-semibold text-accent-fg"
       >
         <ArrowDownToLine size={14} />
         {downloading
           ? `${u.progress === null ? '…' : `${Math.round(u.progress * 100)}%`}`
-          : generating
-            ? '생성 후 가능'
+          : work
+            ? `${work} 후 가능`
             : u.status === 'error'
               ? '다시 시도'
               : '업데이트'}
@@ -190,6 +192,8 @@ export default function App(): ReactNode {
 
   // 글을 치는 동안(키보드가 열려 화면이 줄었을 때) 아래 탭·생성 줄을 숨긴다 (index.css body.typing)
   useEffect(() => watchTyping(), [])
+  // R2 올리기·내보내기 동안 화면 켜 두기 (lib/workAwake.ts)
+  useEffect(() => watchWorkAwake(), [])
   // 백업 알림 카드는 처음 연 날부터 14일 뒤에야 띄운다 (lib/lastBackup.ts)
   useEffect(() => noteFirstUse(), [])
 
