@@ -15,6 +15,7 @@ import { profileLabel, s3For, useR2, type R2Profile } from '../../remote/profile
 import { describeS3Error, S3Error, type RemoteObject } from '../../remote/s3'
 import { sha256Hex } from '../../remote/sigv4'
 import { defaultTransport } from '../../remote/transport'
+import { countingTransport } from '../../remote/usage'
 import { getStorage } from '../../storage'
 import type { RemoteRecord } from '../../storage/remote-repo'
 import { copyTextWithToast } from '../../lib/share'
@@ -140,7 +141,8 @@ function DetailSheet(props: {
     if (!url) return
     setBusy(true)
     try {
-      setCheck(await checkPublicUrl(url, { size: obj.size }, defaultTransport()))
+      // 공개 주소 받기도 Class B로 센다 (올린 뒤 확인·연결 테스트와 같게)
+      setCheck(await checkPublicUrl(url, { size: obj.size }, countingTransport(profile.id, defaultTransport(), () => 'B')))
     } finally {
       setBusy(false)
     }

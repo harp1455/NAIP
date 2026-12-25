@@ -1,3 +1,6 @@
+/// <reference types="node" />
+import { readdirSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 vi.hoisted(() => {
@@ -63,6 +66,18 @@ describe('countingTransport', () => {
     const pub = countingTransport('p1', async (): Promise<HttpResponse> => ({ status: 200, headers: {}, body: '' }), () => 'B')
     await pub({ method: 'GET', url: 'https://img.example.com/01.webp', headers: {} })
     expect(usageThisMonth(useR2Usage.getState().usage, 'p1')).toMatchObject({ a: 0, b: 1 })
+  })
+
+  it('공개 주소 확인은 어디서 하든(올린 뒤·연결 테스트·둘러보기) Class B로 센다', () => {
+    const root = join(__dirname, '../src')
+    const files = readdirSync(root, { recursive: true, encoding: 'utf8' }).filter((f) => /\.tsx?$/.test(f))
+    const calls: string[] = []
+    for (const f of files) {
+      const src = readFileSync(join(root, f), 'utf8')
+      for (const m of src.matchAll(/checkPublicUrl\((?!url: string)[^\n]*/g)) calls.push(`${f}: ${m[0]}`)
+    }
+    expect(calls.length).toBeGreaterThanOrEqual(3)
+    for (const c of calls) expect(c).toMatch(/countingTransport\([^\n]*, \(\) => 'B'\)/)
   })
 
   it('저장하기 전 연결의 요청을 저장한 연결로 옮긴다', () => {
