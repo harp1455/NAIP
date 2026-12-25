@@ -56,10 +56,12 @@ import {
 } from '../backup'
 import { lastBackupLines, recordBackup, useLastBackup } from '../lib/lastBackup'
 import { cx } from '../lib/util'
+import { useUploads } from '../remote/uploader'
 import { formatBytes, freeSpace } from '../storage'
 import { useGeneration } from '../stores/generation'
 import { useHistory } from '../stores/history'
 import { toast } from '../stores/toast'
+import { useExportRun } from './project/ExportView'
 import { Segmented } from './SlotEditor'
 import { Button, IconButton, Row, Select, Sheet, Toggle } from './ui'
 
@@ -109,6 +111,28 @@ type Step =
   | { name: 'nais3'; data: BackupData; plan: Nais3ExportPlan; withRefs: boolean }
   | { name: 'nais3-writing' }
   | { name: 'nais3-done'; fileName: string; bytes: number }
+
+/**
+ * 복원을 지금 시작할 수 없는 까닭 (할 수 있으면 null). 뒤에서 도는 일이 복원과 같은 기록을 고친다 —
+ * 생성(누른 뒤 확인 중 포함)은 히스토리·프로젝트 대기 장수를, 프로젝트 내보내기·R2 올리기는 내보냄 표시·번호·코드를
+ */
+export function restoreBlocker(s: { generating: boolean; preparing: boolean; exporting: boolean; uploading: boolean }): string | null {
+  if (s.generating || s.preparing) return '생성 중에는 복원할 수 없습니다.'
+  if (s.exporting) return '프로젝트 내보내기가 끝난 뒤 복원할 수 있습니다.'
+  if (s.uploading) return 'R2 올리기가 끝나거나 멈춘 뒤 복원할 수 있습니다.'
+  return null
+}
+
+/** 지금 스토어로 본 restoreBlocker */
+function restoreBlockedNow(): string | null {
+  const g = useGeneration.getState()
+  return restoreBlocker({
+    generating: g.running,
+    preparing: g.preparing,
+    exporting: !!useExportRun.getState().running,
+    uploading: !!useUploads.getState().job?.running
+  })
+}
 
 function errorText(e: unknown): string {
   return e instanceof Error ? e.message : String(e)
@@ -738,6 +762,10 @@ export default function BackupSheet(props: { onClose: () => void; initialMode?: 
   const abort = useRef<AbortController | null>(null)
   const openSrc = useRef<RestoreSource | null>(null)
   const generating = useGeneration((g) => g.running)
+  const preparing = useGeneration((g) => g.preparing)
+  const exporting = useExportRun((s) => !!s.running)
+  const uploading = useUploads((s) => !!s.job?.running)
+  const blocked = restoreBlocker({ generating, preparing, exporting, uploading })
   const busy = ['writing', 'opening', 'applying', 'nais3-writing'].includes(step.name)
 
   const refreshSafety = (): void => {
@@ -805,6 +833,12 @@ export default function BackupSheet(props: { onClose: () => void; initialMode?: 
     file: { name: string; source: Parameters<typeof openRestoreSource>[0]['source']; close?: () => Promise<void> },
     init: { mode: RestoreMode; history: HistoryChoice }
   ): Promise<void> => {
+    const why = restoreBlockedNow()
+    if (why) {
+      await file.close?.().catch(() => {})
+      toast(why, true)
+      return
+    }
     const ctrl = new AbortController()
     abort.current = ctrl
     setStep({ name: 'opening', fileName: file.name, progress: null })
@@ -855,16 +889,23 @@ export default function BackupSheet(props: { onClose: () => void; initialMode?: 
     }
   }
 
-  const apply = async (src: RestoreSource, plan: RestorePlan, safety: boolean): Promise<void> => {
+  const apply = async (src: RestoreSource, plan: RestorePlan, safety: boolean, choice: RestoreChoice): Promise<void> => {
+    // 확인 화면을 보는 사이 생성·내보내기가 시작됐을 수 있다 — 누른 순간에 다시 본다 (아무것도 바꾸기 전)
+    const why = restoreBlockedNow()
+    if (why) {
+      toast(why, true)
+      return
+    }
     const ctrl = new AbortController()
     abort.current = ctrl
     setStep({ name: 'applying', phase: safety ? 'safety' : 'sections', progress: null })
     // 어디서 멈췄는지에 따라 안내가 다르다 (자동 백업 전에 멈췄으면 아무것도 바뀌지 않았다)
     let reached: RestorePhase = safety ? 'safety' : 'sections'
     try {
-      // 확인 화면에 보여 준 계획 그대로 넣는다
+      // 확인 화면에서 고른 그대로, 넣기 바로 전의 지금 데이터로 계획을 다시 세워 넣는다 (그 사이 바뀐 기록을 덮어쓰지 않게)
       const summary = await applyRestore(src, plan, {
         safety,
+        choice,
         signal: ctrl.signal,
         onPhase: (phase) => {
           reached = phase
@@ -930,14 +971,12 @@ export default function BackupSheet(props: { onClose: () => void; initialMode?: 
           </Note>
           <CreateGroup busy={busy} initialMode={props.initialMode} onCreate={(m, s) => void create(m, s)} />
           <Group title="복원" testId="backup-restore">
-            <Button className="w-full" disabled={busy || generating} onClick={() => void pickAndOpen()}>
+            <Button className="w-full" disabled={busy || !!blocked} onClick={() => void pickAndOpen()}>
               <FolderOpen size={18} />
               백업 파일 열기
             </Button>
             <p className="py-2 text-xs leading-relaxed text-dim">
-              {generating
-                ? '생성 중에는 복원할 수 없습니다.'
-                : 'NAIP 백업(.naipbackup), NAIS3 백업(.nais), 예전 JSON 백업을 열 수 있습니다. 고른 뒤 무엇이 들었고 무엇이 바뀌는지 먼저 보여 줍니다.'}
+              {blocked ?? 'NAIP 백업(.naipbackup), NAIS3 백업(.nais), 예전 JSON 백업을 열 수 있습니다. 고른 뒤 무엇이 들었고 무엇이 바뀌는지 먼저 보여 줍니다.'}
             </p>
           </Group>
           <Group title="NAIS3로 내보내기 (.nais)">
@@ -966,7 +1005,7 @@ export default function BackupSheet(props: { onClose: () => void; initialMode?: 
                       </div>
                     </div>
                     <div className="mt-1.5 flex gap-1.5">
-                      <Button className="flex-1" disabled={busy || generating} onClick={() => void rollback(b)}>
+                      <Button className="flex-1" disabled={busy || !!blocked} onClick={() => void rollback(b)}>
                         <RotateCcw size={16} />
                         되돌리기
                       </Button>
@@ -1115,7 +1154,7 @@ export default function BackupSheet(props: { onClose: () => void; initialMode?: 
           >
             뒤로
           </Button>
-          <Button variant={destructive ? 'danger' : 'primary'} className="flex-1" onClick={() => void apply(step.src, step.plan, step.safety)}>
+          <Button variant={destructive ? 'danger' : 'primary'} className="flex-1" onClick={() => void apply(step.src, step.plan, step.safety, step.choice)}>
             복원 시작
           </Button>
         </>

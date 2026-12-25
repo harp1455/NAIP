@@ -33,13 +33,21 @@ const ls = vi.hoisted(() => {
   return { m, failKeys }
 })
 
-import { planRestore, type BackupData } from '../src/backup'
+import { bytesSource, memorySink, planRestore, writeNaipBackup, type BackupData } from '../src/backup'
 import { applyRestorePlan, collectStoreData, normalizeBackupData } from '../src/backup/stores'
 import { expandMatrix } from '../src/project/matrix'
 import { useProjects } from '../src/project/store'
 import type { Project } from '../src/project/types'
+import { restoreBlocker } from '../src/components/BackupSheet'
+import { holdForRestore, isRestoring, RESTORING_NOTE } from '../src/lib/restoring'
+import { setStorageForTests } from '../src/storage'
+import { memoryFileStore } from '../src/storage/files'
+import { createSqlJsDriver } from '../src/storage/sqljs'
 import { useCharacters } from '../src/stores/characters'
+import { useGeneration } from '../src/stores/generation'
 import { useScenes } from '../src/stores/scenes'
+import { useSettings } from '../src/stores/settings'
+import { useToast } from '../src/stores/toast'
 
 /** 캐릭터 하나·표정 하나인 프로젝트를 만들고 그 조합 키를 돌려준다 */
 function makeProject(name: string): { id: string; key: string } {
@@ -118,6 +126,101 @@ describe('restore when the app storage is full', () => {
     const ok = applyRestorePlan(planRestore(collectStoreData(), normalizeBackupData({ projects: { projects: [other], activeId: null } as never }), { mode: 'merge' }))
     expect(ok).toMatchObject({ applied: ['projects'], failed: [] })
     expect(JSON.parse(ls.m.get('naip-projects')!).state.projects.map((p: Project) => p.name)).toEqual(['지금 것', '다른 폰'])
+  })
+})
+
+async function backupFile(data: BackupData) {
+  const sink = memorySink()
+  await writeNaipBackup(data, sink, { mode: 'light', appVersion: '0.18.0' })
+  const app = await import('../src/backup/app')
+  return { app, src: await app.openRestoreSource({ name: 'other.naipbackup', source: bytesSource(sink.bytes()) }) }
+}
+
+describe('restore applies to the data as it is when it starts, not when it was confirmed', () => {
+  beforeEach(async () => {
+    await setStorageForTests(await createSqlJsDriver(), memoryFileStore())
+  })
+
+  it('keeps export records written in the background between the confirm screen and the apply', async () => {
+    const { id, key } = makeProject('도윤')
+    const s = useProjects.getState()
+    s.addImage(id, key, { id: 501, ts: 1, seed: 1, width: 832, height: 1216, mime: 'image/png' })
+    s.setMarks(id, key, [501], 'adopted')
+    const other = JSON.parse(JSON.stringify({ ...projectOf(id), id: 'other', name: '다른 폰', items: {} })) as Project
+    const { app, src } = await backupFile({ projects: { projects: [other], activeId: null } as never })
+    const choice = { mode: 'merge' as const, sections: {}, history: 'skip' as const, originals: false }
+    const plan = await app.planFor(src, choice)
+    // 확인 화면을 보는 동안 뒤에서 도는 갤러리 내보내기가 한 장을 내보냈다
+    useProjects.getState().markExported(id, [{ key, imageId: 501, path: 'NAIP/도윤/A001.png', bytes: 10 }], { 'folder:NAIP/도윤': 1 }, { onDevice: true })
+    const summary = await app.applyRestore(src, plan, { safety: false, choice })
+    expect(summary.applied.map((a) => a.section)).toEqual(['projects'])
+    expect(projectOf(id).items[key].images[0].exported).toMatchObject({ path: 'NAIP/도윤/A001.png' })
+    expect(projectOf(id).exportCounters).toEqual({ 'folder:NAIP/도윤': 1 })
+    expect(projectOf('other').name).toBe('다른 폰')
+  })
+
+  it('says so when the re-planned sections differ from what was confirmed', async () => {
+    makeProject('지금 것')
+    const { app, src } = await backupFile({ projects: { projects: [], activeId: null } as never })
+    const choice = { mode: 'overwrite' as const, sections: {}, history: 'skip' as const, originals: false }
+    const plan = await app.planFor(src, choice)
+    makeProject('확인 뒤에 만든 것')
+    const summary = await app.applyRestore(src, plan, { safety: false, choice })
+    expect(summary.warnings.some((w) => w.includes('확인한 뒤 지금 데이터가 바뀌어') && w.includes('에셋 프로젝트'))).toBe(true)
+  })
+
+  it('reports a section it could not save in the summary', async () => {
+    makeProject('지금 것')
+    const other = JSON.parse(JSON.stringify({ ...projectOf(useProjects.getState().projects[0].id), id: 'other', name: '다른 폰' })) as Project
+    const { app, src } = await backupFile({ projects: { projects: [other], activeId: null } as never })
+    const choice = { mode: 'merge' as const, sections: {}, history: 'skip' as const, originals: false }
+    const plan = await app.planFor(src, choice)
+    ls.failKeys.add('naip-projects')
+    const summary = await app.applyRestore(src, plan, { safety: false, choice })
+    expect(summary.failed).toEqual(['projects'])
+    expect(summary.applied).toEqual([])
+    expect(summary.skipped).toContainEqual(expect.objectContaining({ section: 'projects', reason: '저장 공간 부족' }))
+    expect(summary.warnings.some((w) => w.includes('저장 공간이 모자라'))).toBe(true)
+  })
+})
+
+describe('no generation starts while a restore is being applied', () => {
+  it('holds generation for the whole apply and releases it after', async () => {
+    await setStorageForTests(await createSqlJsDriver(), memoryFileStore())
+    const { app, src } = await backupFile({ scenes: { scenes: [] } as never })
+    const choice = { mode: 'merge' as const, sections: {}, history: 'skip' as const, originals: false }
+    const plan = await app.planFor(src, choice)
+    const seen: boolean[] = []
+    await app.applyRestore(src, plan, { safety: false, choice, onPhase: () => seen.push(isRestoring()) })
+    expect(seen.length).toBeGreaterThan(0)
+    expect(seen.every(Boolean)).toBe(true)
+    expect(isRestoring()).toBe(false)
+  })
+
+  it('start and resume refuse with a note while held', async () => {
+    useSettings.setState({ token: 'pst-test-token-not-real-0000' })
+    const release = holdForRestore()
+    try {
+      await useGeneration.getState().start()
+      expect(useGeneration.getState().running).toBe(false)
+      expect(useToast.getState()).toMatchObject({ text: RESTORING_NOTE, error: true })
+      useToast.getState().hide()
+      await useGeneration.getState().resume([], false)
+      expect(useToast.getState().text).toBe(RESTORING_NOTE)
+      expect(await useGeneration.getState().enqueueBatches([{ id: 1, plan: [] } as never])).toBe(false)
+    } finally {
+      release()
+    }
+    expect(isRestoring()).toBe(false)
+  })
+
+  it('the restore screen is blocked while generating (also while the press is being checked), exporting or uploading', () => {
+    const none = { generating: false, preparing: false, exporting: false, uploading: false }
+    expect(restoreBlocker(none)).toBeNull()
+    expect(restoreBlocker({ ...none, preparing: true })).toBe('생성 중에는 복원할 수 없습니다.')
+    expect(restoreBlocker({ ...none, generating: true })).toBe('생성 중에는 복원할 수 없습니다.')
+    expect(restoreBlocker({ ...none, exporting: true })).toContain('내보내기')
+    expect(restoreBlocker({ ...none, uploading: true })).toContain('R2 올리기')
   })
 })
 

@@ -9,6 +9,7 @@
  * - 히스토리 "바꾸기"는 지금 기록을 먼저 지우지 않는다 (ports.ts restoreHistorySafely).
  */
 import { makeThumb, pngDataUrl, toPngBase64 } from '../lib/image'
+import { holdForRestore } from '../lib/restoring'
 import { uid } from '../lib/util'
 import { freeSpace, getStorage } from '../storage'
 import { useProjects } from '../project/store'
@@ -62,6 +63,11 @@ export async function currentData(timeoutMs = 15_000): Promise<CurrentData> {
   if (pending.length) {
     throw new Error('바이브·레퍼런스·마스크를 아직 불러오는 중입니다 — 잠시 뒤 다시 시도하세요')
   }
+  return dataNow(failed)
+}
+
+/** 지금 스토어의 데이터 (동기 — 불러오지 못한 섹션은 뺀다) */
+function dataNow(failed: DataSectionId[]): CurrentData {
   const data = collectStoreData()
   for (const id of failed) delete data[id]
   return { data, unavailable: failed }
@@ -326,7 +332,10 @@ export interface RestoreChoice {
  * 스토어에 넣을 때도 같은 함수를 거치므로 넣는 내용은 그대로다
  */
 async function planningData(): Promise<CurrentData> {
-  const cur = await currentData()
+  return forPlanning(await currentData())
+}
+
+function forPlanning(cur: CurrentData): CurrentData {
   if (cur.data.characters != null) cur.data.characters = normalizeCharactersSection(cur.data.characters) as BackupData['characters']
   return cur
 }
@@ -339,11 +348,20 @@ export async function previewFor(src: RestoreSource): Promise<SectionPreview[]> 
 
 /** 지금 데이터로 계획을 세운다 (확인 화면에 보여 주고, 그 계획 그대로 적용한다) */
 export async function planFor(src: RestoreSource, choice: RestoreChoice): Promise<RestorePlan> {
+  const plan = planWith(await planningData(), src, choice)
+  // 히스토리를 넣지 않아도 보관 한도 정리가 늘 수 있다 (히스토리를 넣는 복원은 확인 화면과 결과 화면이 따로 알린다)
+  const prune = plan.history ? null : await restorePruneWarning(plan).catch(() => null)
+  if (prune) plan.warnings.push(prune)
+  return plan
+}
+
+/** 주어진 지금 데이터로 계획을 세운다 (동기 — 적용 직전에 다시 세울 때 그 사이에 스토어가 바뀌지 않게) */
+function planWith(cur: CurrentData, src: RestoreSource, choice: RestoreChoice): RestorePlan {
   const sections: Partial<Record<SectionId, SectionAction>> = choice.mode === 'selective' ? { ...choice.sections } : {}
   const hasHistory = !!src.history && !!src.reader && choice.history !== 'skip'
   sections.history = choice.history === 'replace' ? 'overwrite' : choice.history === 'merge' ? 'merge' : 'skip'
   if (!choice.originals) sections.historyOriginals = 'skip'
-  const { data, unavailable } = await planningData()
+  const { data, unavailable } = cur
   // 불러오지 못한 섹션은 지금 것이 무엇인지 모른다 — 합치기·덮어쓰기 모두 저장된 것을 바꿔 쓰게 되므로 건너뛴다
   const blocked = unavailable.filter((id) => src.data[id] != null)
   const plan = planRestore(data, without(src.data, blocked), {
@@ -359,9 +377,6 @@ export async function planFor(src: RestoreSource, choice: RestoreChoice): Promis
     plan.unavailable = blocked
     plan.warnings.unshift(`${unavailableText(blocked)} — 저장된 것을 덮어쓰지 않도록 백업의 그 항목은 복원하지 않습니다`)
   }
-  // 히스토리를 넣지 않아도 보관 한도 정리가 늘 수 있다 (히스토리를 넣는 복원은 확인 화면과 결과 화면이 따로 알린다)
-  const prune = plan.history ? null : await restorePruneWarning(plan).catch(() => null)
-  if (prune) plan.warnings.push(prune)
   return plan
 }
 
@@ -446,11 +461,37 @@ function projectImageIds(plan: RestorePlan): number[] {
   return [...out]
 }
 
+/** 두 계획에서 섹션 통계가 다른 섹션 */
+function changedSections(a: RestorePlan, b: RestorePlan): DataSectionId[] {
+  return DATA_SECTION_IDS.filter((id) => JSON.stringify(a.sections[id]?.stats ?? null) !== JSON.stringify(b.sections[id]?.stats ?? null))
+}
+
 export async function applyRestore(
   src: RestoreSource,
-  plan: RestorePlan,
-  opts: { safety: boolean; onPhase?: (phase: RestorePhase) => void; onProgress?: ProgressCallback; signal?: AbortSignal }
+  confirmed: RestorePlan,
+  opts: {
+    safety: boolean
+    /**
+     * 확인 화면에서 고른 것 — 주면 넣기 바로 전에 지금 스토어로 계획을 다시 세워 넣는다 (확인한 계획은 그때의 스토어로 세웠다).
+     * 확인을 읽고 자동 백업을 쓰는 사이 뒤에서 도는 내보내기 등이 고친 프로젝트 기록(내보냄 표시·번호·코드)을 옛 결과로 덮어쓰지 않게
+     */
+    choice?: RestoreChoice
+    onPhase?: (phase: RestorePhase) => void
+    onProgress?: ProgressCallback
+    signal?: AbortSignal
+  }
 ): Promise<RestoreSummary> {
+  // 복원하는 동안은 생성을 새로 시작하지 않는다 (지금 도는 생성은 화면이 복원 전에 막는다 — BackupSheet restoreBlocker)
+  const release = holdForRestore()
+  try {
+    return await applyRestoreHeld(src, confirmed, opts)
+  } finally {
+    release()
+  }
+}
+
+async function applyRestoreHeld(src: RestoreSource, confirmed: RestorePlan, opts: Parameters<typeof applyRestore>[2]): Promise<RestoreSummary> {
+  let plan = confirmed
   const summary: RestoreSummary = {
     safety: null,
     applied: [],
@@ -462,15 +503,28 @@ export async function applyRestore(
     missingProjectImages: 0,
     warnings: [...plan.warnings]
   }
+  // 히스토리 바꾸기가 지울 수 있는 것은 "복원 시작"을 누른 때 있던 그림뿐이다 — 그 뒤 들어온 그림은 백업에 없어도 지우지 않는다
+  const historyBefore = confirmed.history?.action === 'replace' && src.reader ? await (await ports()).importPort.allIds() : undefined
   // 1) 자동 백업 — 실패하면 아무것도 바꾸지 않고 멈춘다
   if (opts.safety) {
     opts.onPhase?.('safety')
     summary.safety = await createSafetyBackup(`${src.fileName} 복원 전`)
   }
   if (opts.signal?.aborted) throw new BackupError('aborted', '취소했습니다')
+  const hydration = opts.choice ? await waitHydrated(15_000) : null
+  if (hydration?.pending.length) throw new Error('바이브·레퍼런스·마스크를 아직 불러오는 중입니다 — 잠시 뒤 다시 시도하세요')
 
   // 2) 섹션 (빠르다 — 스토어에 한 번씩 넣는다)
   opts.onPhase?.('sections')
+  if (opts.choice && hydration) {
+    // 다시 세우기와 넣기 사이에는 기다리는 곳이 없다 — 그 사이에 스토어가 바뀌지 않는다
+    plan = planWith(forPlanning(dataNow(hydration.failed)), src, opts.choice)
+    for (const w of plan.warnings) if (!summary.warnings.includes(w)) summary.warnings.push(w)
+    const changed = changedSections(confirmed, plan)
+    if (changed.length) {
+      summary.warnings.push(`확인한 뒤 지금 데이터가 바뀌어 ${changed.map((id) => SECTION_LABELS[id]).join('·')}은(는) 바뀐 지금 데이터에 같은 방식으로 넣었습니다.`)
+    }
+  }
   const done = applyRestorePlan(plan)
   const applied = new Set(done.applied)
   // 모양이 잘못돼 넣지 않은 섹션 (여는 단계에서 이미 빼므로 보통은 없다) — 그 스토어는 그대로다
@@ -511,6 +565,7 @@ export async function applyRestore(
       summary.history = await restoreHistorySafely(src.reader, p.importPort, {
         mode: plan.history.action,
         originals: plan.history.originals,
+        before: historyBefore,
         onProgress: opts.onProgress,
         signal: opts.signal
       })

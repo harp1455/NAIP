@@ -201,10 +201,13 @@ export interface SafeHistoryResult extends HistoryRestoreResult {
 export async function restoreHistorySafely(
   reader: NaipBackupReader,
   port: AppHistoryImportPort,
-  opts: RestoreHistoryOptions
+  opts: RestoreHistoryOptions & {
+    /** 지울 수 있는 지금 기록 (복원을 시작한 때 있던 것) — 그 뒤에 들어온 그림은 백업에 없어도 지우지 않는다. 없으면 지금 모든 기록 */
+    before?: readonly number[]
+  }
 ): Promise<SafeHistoryResult> {
   if (opts.mode === 'merge') return { ...(await restoreHistory(reader, port, opts)), removed: 0, keptBecauseOfProblems: 0 }
-  const before = await port.allIds()
+  const before = opts.before ?? (await port.allIds())
   const seen = new Set<number>()
   const deferred: HistoryImportPort = {
     existingIds: async () => new Set(),
