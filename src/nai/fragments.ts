@@ -135,6 +135,19 @@ function processSimpleWildcards(prompt: string, rng: () => number): string {
     .join('\n')
 }
 
+/**
+ * 보낼 문장에 남은 조각 참조의 이름 — 치환한 뒤에도 `<…>`가 남았으면 그 조각이 없거나 비어서 글자 그대로 보내진다
+ */
+export function unresolvedFragments(texts: readonly string[]): string[] {
+  const names = new Set<string>()
+  for (const text of texts)
+    for (const m of text.matchAll(/<([^<>]+)>/g)) {
+      const name = m[1].trim().replace(/^\*\s*/, '')
+      if (name) names.add(name)
+    }
+  return [...names]
+}
+
 export function processWildcards(
   prompt: string,
   source: FragmentSource,

@@ -7,6 +7,7 @@ import { highlightRanges } from '../nai/weights'
 import { disabledSpans, enableAll, toggleDisabled } from '../nai/disabled'
 import { formatCount, searchTags, type TagCategory, type TagHit, type TagSourceSetting } from '../lib/tags'
 import { cx } from '../lib/util'
+import { fragmentSourceFrom, useFragments } from '../stores/fragments'
 import { useSettings } from '../stores/settings'
 import { boostUsedTags, useTagUsage } from '../stores/tagUsage'
 
@@ -174,7 +175,14 @@ export function PromptEditor(props: {
   /** 지금 커서·고른 범위 (끄기·켜기 단추가 무엇을 할지 보이려고) */
   const [caret, setCaret] = useState<{ start: number; end: number } | null>(null)
 
-  const ranges = useMemo(() => highlightRanges(props.value), [props.value])
+  // 없는 조각 이름은 다르게 칠한다 (글자 그대로 보내진다)
+  const fragments = useFragments((f) => f.fragments)
+  const folders = useFragments((f) => f.folders)
+  const known = useMemo(() => {
+    const source = fragmentSourceFrom({ fragments, folders })
+    return (path: string): boolean => !!source.getLines(path)?.length
+  }, [fragments, folders])
+  const ranges = useMemo(() => highlightRanges(props.value, known), [props.value, known])
   const offCount = useMemo(() => disabledSpans(props.value).length, [props.value])
 
   const syncToken = (): void => {
@@ -320,14 +328,18 @@ export function PromptEditor(props: {
         aria-hidden="true"
         className={cx('pointer-events-none absolute inset-0 overflow-hidden text-transparent', text)}
       >
-        {ranges.map((r) => (
+        {ranges.map((r, i) => (
+          // key는 순번 — 시작 위치로 두면 앞에 한 글자만 넣어도 뒤의 span이 모두 새로 만들어진다
           <span
-            key={r.start}
+            key={i}
             className={r.kind ? 'rounded-[3px]' : undefined}
             style={
-              r.kind
-                ? { backgroundColor: `color-mix(in srgb, var(--mark-${r.kind}) ${Math.round(r.alpha * 100)}%, transparent)` }
-                : undefined
+              r.kind === 'missing'
+                ? // 없는 조각 — 글자 그대로 보내진다 (물결 밑줄)
+                  { textDecoration: 'underline wavy', textDecorationColor: 'var(--color-danger)', textDecorationThickness: '1.5px' }
+                : r.kind
+                  ? { backgroundColor: `color-mix(in srgb, var(--mark-${r.kind}) ${Math.round(r.alpha * 100)}%, transparent)` }
+                  : undefined
             }
           >
             {props.value.slice(r.start, r.end)}
@@ -375,9 +387,9 @@ export function PromptEditor(props: {
           data-off-overlay=""
           className={cx('pointer-events-none absolute inset-0 overflow-hidden text-transparent', text)}
         >
-          {ranges.map((r) => (
+          {ranges.map((r, i) => (
             <span
-              key={r.start}
+              key={i}
               data-off={r.kind === 'off' ? '' : undefined}
               style={
                 r.kind === 'off'
