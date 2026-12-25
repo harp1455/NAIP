@@ -1,5 +1,6 @@
 import { useMemo, useState, type ReactNode } from 'react'
 import { ChevronDown, FileSearch, Image as ImageIcon, Layers, Puzzle, ScanFace, ScanText, Users, Wand2 } from 'lucide-react'
+import { releaseActiveField, setActiveField, useActiveField, type PromptFieldKey } from '../lib/activeField'
 import { openCastDrawer } from '../lib/drawer'
 import { modelCapabilities, promptTokenLimit, isMediumEffortModel, MEDIUM_EFFORT_FIXED, sentModelFor } from '../nai/models'
 import { fromMetadata } from '../lib/apply'
@@ -17,6 +18,7 @@ import { useImporter } from '../stores/importer'
 import { hasUnsavedPrompt, mergePromptParts, usePrompt } from '../stores/prompt'
 import { useRefs } from '../stores/refs'
 import { useSource } from '../stores/source'
+import { fieldSummary } from './CastPanel'
 import { SourceSizeNote } from './SourceSheet'
 import { RecentAdditionalButton } from './RecentPromptSheet'
 import { ResolutionSelect } from './ResolutionSelect'
@@ -36,6 +38,19 @@ function TokenBadge(props: { count: number | null; limit: number }): ReactNode {
       title="쓴 토큰 수 / 토큰 한도"
     >
       {props.count ?? '…'}/{props.limit}
+    </span>
+  )
+}
+
+/**
+ * 접어 둔 고정 칸 머리의 한 줄 — 내용의 앞부분(넘치면 …)과 "펴기". 머리 전체(44px)를 누르면 펴고 그 칸에 커서를 둔다.
+ * 고정 칸(작가·화풍)은 드물게 바꾸므로 처음엔 접혀 있다 — 접고 편 것은 기억한다 (naip-sections의 prompt.base)
+ */
+function FoldedSummary(props: { text: string }): ReactNode {
+  return (
+    <span className="flex min-h-11 min-w-0 items-center gap-2">
+      <span className="min-w-0 flex-1 truncate">{fieldSummary(props.text)}</span>
+      <span className="shrink-0 pr-1 text-accent">펴기</span>
     </span>
   )
 }
@@ -112,6 +127,18 @@ export function PromptPanel(props: { open: (s: SheetName) => void }): ReactNode 
   const preset = p.presets.find((x) => x.id === p.activePresetId)
   const edited = !!preset && hasUnsavedPrompt(p)
   const [sendOpen, setSendOpen] = useState(false)
+  // 도구 줄(강조·약화·끄기·붙여넣기·비우기)은 마지막으로 누른 칸 아래에만 — 처음엔 가변 칸 (lib/activeField.ts)
+  const active = useActiveField('prompt')
+  const toolRow = (key: PromptFieldKey): { shown: boolean; activate: () => void } => ({
+    shown: active === key,
+    activate: () => setActiveField('prompt', key)
+  })
+  /** 칸을 접으면 거기 있던 도구 줄은 가변 칸으로 */
+  const folded = (key: PromptFieldKey) => (open: boolean) => {
+    if (!open) releaseActiveField('prompt', key)
+  }
+  /** 접어 둔 고정 칸을 눌러 폈다 — 펴진 칸에 바로 커서를 둔다 */
+  const [focusBase, setFocusBase] = useState(false)
   return (
     <div className="flex flex-col gap-1 p-3">
       <button
@@ -147,31 +174,44 @@ export function PromptPanel(props: { open: (s: SheetName) => void }): ReactNode 
         {/* 머리 줄 단추(보낼 문장·최근)는 보이는 높이 32px 그대로, 누르는 곳은 40px (::before) — 넓힌 곳이 옆 칸을 덮지 않게
             보낼 문장 아래(pt-1)와 칸 사이(gap-2)에 4px씩 더 둔다 */}
         <div className="flex flex-col gap-2 pl-0.5 pt-1">
-          <Section title="고정" persistKey="prompt.base">
+          <Section
+            title="고정"
+            persistKey="prompt.base"
+            defaultOpen={false}
+            summary={<FoldedSummary text={p.base} />}
+            onToggle={(open) => {
+              setFocusBase(open)
+              folded('base')(open)
+            }}
+          >
             <TextArea
               label="고정 프롬프트"
               rows={6}
               value={p.base}
               onChange={(base) => p.set({ base })}
               placeholder="작가·화풍 등 매번 유지할 프롬프트"
+              toolRow={toolRow('base')}
+              autoFocus={focusBase}
             />
           </Section>
-          <Section title="가변" persistKey="prompt.additional" right={<RecentAdditionalButton />}>
+          <Section title="가변" persistKey="prompt.additional" right={<RecentAdditionalButton />} onToggle={folded('additional')}>
             <TextArea
               label="가변 프롬프트"
               rows={3}
               value={p.additional}
               onChange={(additional) => p.set({ additional })}
               placeholder="매번 지우고 바꿀 프롬프트"
+              toolRow={toolRow('additional')}
             />
           </Section>
-          <Section title="디테일" persistKey="prompt.detail">
+          <Section title="디테일" persistKey="prompt.detail" onToggle={folded('detail')}>
             <TextArea
               label="디테일 프롬프트"
               rows={2}
               value={p.detail}
               onChange={(detail) => p.set({ detail })}
               placeholder="조명·품질 등 뒤에 붙일 프롬프트"
+              toolRow={toolRow('detail')}
             />
           </Section>
         </div>
@@ -181,6 +221,7 @@ export function PromptPanel(props: { open: (s: SheetName) => void }): ReactNode 
         title="네거티브"
         persistKey="prompt.negative"
         right={<TokenBadge count={negCount} limit={limit} />}
+        onToggle={folded('negative')}
       >
         <TextArea
           label="네거티브 프롬프트"
@@ -188,6 +229,7 @@ export function PromptPanel(props: { open: (s: SheetName) => void }): ReactNode 
           value={p.negative}
           onChange={(negative) => p.set({ negative })}
           placeholder={medium ? 'V5 Medium은 네거티브를 보내지 않습니다' : '제외할 요소'}
+          toolRow={toolRow('negative')}
         />
       </Section>
 

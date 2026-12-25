@@ -134,6 +134,21 @@ describe('the generate button', () => {
     expect(bar()).toContain('유료 확인 대기')
   })
 
+  it('the 장 사이 간격 line shows only while generating (it gives its height back to the prompt screen when idle)', () => {
+    usePrompt.setState({ count: 5 })
+    useGeneration.setState({ failed: 2, lastBatch: { count: 3, perImageMs: 400, waitMs: 300, downloadMs: 50, processMs: 50, gapMs: 1000, sentBytes: 1, receivedBytes: 1 } })
+    const idle = bar()
+    expect(idle).not.toContain('장 사이 간격')
+    expect(idle).not.toContain('지난 배치 장당')
+    expect(idle).not.toContain('1장씩')
+    expect(idle).not.toContain('text-center text-[11px]')
+    useGeneration.setState({ running: true, phase: 'generating', total: 5, done: 1, failed: 0 })
+    const running = bar()
+    expect(running).toContain('생성 중 · ')
+    expect(running).toContain('장 사이 간격 1.0~2.0초')
+    expect(running).not.toContain('지난 배치 장당')
+  })
+
   it('with no token, a small line opens the settings tab (not a red cost)', () => {
     useSettings.setState({ token: '' })
     expect(bar()).toContain('설정 열기')

@@ -239,7 +239,6 @@ export function GenerateBar(props: {
   const pct = g.total ? Math.round((settled / g.total) * 100) : 0
   const progress = `${Math.min(settled + 1, g.total)}/${g.total}`
   const scene = props.scene
-  const batch = scene ? scene.count : count
   const [queueOpen, setQueueOpen] = useState(false)
   const tooSoon = (): boolean => tapTooSoon(runningSince, performance.now())
 
@@ -346,21 +345,14 @@ export function GenerateBar(props: {
       )}
       {queueOpen && <QueueSheet onClose={() => setQueueOpen(false)} />}
       <RetryRow />
-      <p className="mt-1.5 text-center text-[11px] text-dim">
-        {g.running && g.stopping
-          ? '이 장을 받은 뒤 멈춥니다 · 바로 끊으려면 한 번 더 · '
-          : g.running && PHASE_LABEL[g.phase]
-            ? `${PHASE_LABEL[g.phase]} · `
-            : ''}
-        {g.running && left
-          ? `남은 시간 약 ${left} · `
-          : !g.running && batch > 1
-            ? `1장씩 ${batch}번 요청 · `
-            : ''}
-        장 사이 간격 {delayMin.toFixed(1)}~{delayMax.toFixed(1)}초
-        {g.failed > 0 && !g.running ? ` · 실패 ${g.failed}장` : ''}
-        {!g.running && g.lastBatch ? ` · 지난 배치 장당 ${(g.lastBatch.perImageMs / 1000).toFixed(1)}초` : ''}
-      </p>
+      {/* 단계·남은 시간·장 사이 간격 줄은 생성 중에만 — 멈춰 있을 때는 프롬프트 화면에 그 높이를 돌려준다 */}
+      {g.running && (
+        <p className="mt-1.5 text-center text-[11px] text-dim">
+          {g.stopping ? '이 장을 받은 뒤 멈춥니다 · 바로 끊으려면 한 번 더 · ' : PHASE_LABEL[g.phase] ? `${PHASE_LABEL[g.phase]} · ` : ''}
+          {left ? `남은 시간 약 ${left} · ` : ''}
+          장 사이 간격 {delayMin.toFixed(1)}~{delayMax.toFixed(1)}초
+        </p>
+      )}
     </div>
   )
 }
