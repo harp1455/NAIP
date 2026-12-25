@@ -10,6 +10,7 @@ import { useGeneration } from '../stores/generation'
 import { BUILTIN_RESOLUTIONS } from '../nai/resolutionList'
 import { ResolutionListSheet } from './ResolutionListSheet'
 import { V5Gauge } from './V5Gauge'
+import { LicenseNotice } from './LicenseNotice'
 import { StorageGroup } from './StorageSettings'
 import { R2Settings } from './remote/R2Settings'
 import { Button, IconButton, Row, Select, SliderRow, TextInput, Toggle } from './ui'
@@ -457,6 +458,7 @@ export function SettingsPane(): ReactNode {
           {CURRENT_BUILD ? ` (빌드 ${CURRENT_BUILD})` : ''} · NAIS3(sunanakgo) 기반 · GPL-3.0. NovelAI와 무관한 비공식 개인용
           클라이언트입니다.
         </p>
+        <LicenseNotice />
       </div>
       {backupOpen && (
         <Suspense fallback={null}>

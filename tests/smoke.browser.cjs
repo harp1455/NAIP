@@ -59,10 +59,11 @@ const CORS = { 'access-control-allow-origin': '*' }
 
 let browser
 let closeServer
+let outDir
 
 before(async () => {
   const vite = await import('vite')
-  const outDir = path.join(os.tmpdir(), `naip-smoke-${PORT}`)
+  outDir = path.join(os.tmpdir(), `naip-smoke-${PORT}`)
   await vite.build({ root: ROOT, logLevel: 'error', build: { outDir, emptyOutDir: true } })
   const server = await vite.preview({ root: ROOT, build: { outDir }, preview: { port: PORT, strictPort: true }, logLevel: 'error' })
   closeServer = () => new Promise((resolve) => server.httpServer.close(resolve))
@@ -72,6 +73,7 @@ before(async () => {
 after(async () => {
   await browser?.close()
   await closeServer?.()
+  if (outDir) require('node:fs').rmSync(outDir, { recursive: true, force: true })
 })
 
 /**
@@ -143,6 +145,9 @@ describe('화면 스모크', () => {
     const { ctx, page, seen } = await open()
     await page.getByRole('button', { name: '설정', exact: true }).last().click()
     await page.getByText('앱 업데이트').first().waitFor()
+    // 설정 맨 아래의 오픈소스 고지는 빌드가 넣은 파일을 읽어 보여 준다
+    await page.getByText('오픈소스 라이선스').click()
+    await page.getByText(/---- react-dom [\d.]+ — MIT ----/).waitFor()
     assert.deepEqual(seen.errors, [])
     assert.deepEqual(seen.outside, [])
     await ctx.close()

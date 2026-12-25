@@ -119,6 +119,13 @@ APK 빌드에는 JDK 21과 Android SDK(platform 35)가 필요합니다 (`ANDROID
 
 ## 라이선스
 
-GPL-3.0 (`LICENSE`). NAIS3 (© sunanakgo, GPL-3.0)의 코드, SDStudio (© sunho, MIT)의 V5 레퍼런스 규칙,
-@msgpack/msgpack (ISC), sql.js (MIT, 브라우저 개발 빌드의 히스토리 저장소), fflate (MIT, 백업 압축),
-Qwen 3.5 토크나이저 자료(Apache-2.0, `public/qwen35`)와 NAIA2.0 (DNT-LAB, GPL-3.0)의 한국어 태그 키워드 데이터를 포함합니다. NovelAI와는 무관합니다.
+GPL-3.0 (`LICENSE`). NovelAI와는 무관합니다. 다음을 포함합니다.
+
+- 코드: NAIS3 (© sunanakgo, GPL-3.0), SDStudio (© sunho, MIT)의 V5 레퍼런스 규칙
+- 라이브러리: React·react-dom·zustand (MIT), lucide-react (ISC), Capacitor (MIT), JSZip (MIT 또는 GPL-3.0), fflate·sql.js (MIT),
+  idb-keyval·@huggingface/tokenizers (Apache-2.0), @msgpack/msgpack (ISC), Android의 AndroidX·Apache Cordova (Apache-2.0)
+- 자료: T5 토크나이저 어휘(`public/t5_vocab.json`, Google T5, Apache-2.0, NAIS3에서), Qwen 3.5 토크나이저(Apache-2.0, `public/qwen35`),
+  단부루 태그(NAIS3 `tags.json`), e621 태그(e621 db export), NAIA2.0 (DNT-LAB, GPL-3.0)의 한국어 태그 키워드
+
+빌드는 앱에 들어가는 npm 패키지 전부의 라이선스 전문을 `THIRD_PARTY_NOTICES.txt`로 만들어 넣고(`scripts/third-party-notices.mjs`),
+앱의 설정 맨 아래 "오픈소스 라이선스"에서 볼 수 있습니다.
