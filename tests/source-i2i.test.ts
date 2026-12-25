@@ -23,7 +23,7 @@ const disk = vi.hoisted(() => {
 // 그림은 읽지 않는다 — 넣은 그림의 크기만 흉내 낸다
 const picture = vi.hoisted(() => ({ width: 832, height: 1216, normalized: 'MASK' as string | null }))
 vi.mock('../src/lib/image', () => ({
-  toPngBase64: async () => ({ base64: 'IMG', width: picture.width, height: picture.height }),
+  toSourceImage: async () => ({ base64: 'IMG', width: picture.width, height: picture.height }),
   normalizeInpaintMask: async () => picture.normalized,
   makeThumb: async () => '',
   pngDataUrl: (b: string) => `data:image/png;base64,${b}`,

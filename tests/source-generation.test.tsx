@@ -49,12 +49,13 @@ vi.mock('../src/nai/client', async () => {
   }
 })
 const normalized = vi.hoisted(() => ({ value: 'MASK' as string | null }))
+const resize = vi.hoisted(() => vi.fn(async (..._args: unknown[]) => 'SRC'))
 vi.mock('../src/lib/image', () => ({
   makeThumb: async () => 'data:image/jpeg;base64,AAAA',
   normalizeInpaintMask: async () => normalized.value,
   processCharRefImage: async () => '',
   processCharRefImageV5: async () => '',
-  resizeToPngBase64: async () => 'SRC',
+  resizeToPngBase64: resize,
   blobToBase64: async () => '',
   toPngBase64: async () => ({ base64: '', width: 1, height: 1 }),
   pngDataUrl: (b: string) => `data:image/png;base64,${b}`,
@@ -95,6 +96,7 @@ const idle = async (): Promise<void> => {
 beforeEach(async () => {
   calls.length = 0
   encodes.length = 0
+  resize.mockClear()
   normalized.value = 'MASK'
   await setStorageForTests(await createSqlJsDriver(), memoryFileStore())
   useSettings.setState({
@@ -136,6 +138,34 @@ describe('a mask that normalizes to nothing stops before sending', () => {
     expect(calls).toHaveLength(1)
     expect(calls[0].request.model).toBe('nai-diffusion-4-5-full-inpainting')
     expect(calls[0].opts.i2i).toMatchObject({ maskBase64: 'MASK', strength: 1 })
+  })
+})
+
+describe('a transparent source is sent on white unless the batch keeps a transparent background', () => {
+  it('asks for an opaque source for an ordinary i2i', async () => {
+    useSource.setState({ image: 'SRC', mask: null, width: 832, height: 1216 })
+    await useGeneration.getState().start()
+    await idle()
+    expect(calls).toHaveLength(1)
+    // 고치기 전: 옵션 없이 캔버스로 다시 만들어 투명한 곳이 (0,0,0,0) 검정으로 갔다
+    expect(resize.mock.calls[0].slice(1)).toEqual([832, 1216, { opaque: true }])
+  })
+
+  it('a V5 transparent-background i2i keeps the alpha', async () => {
+    usePrompt.getState().patchParams({ model: 'nai-diffusion-5-full', transparentBackground: true })
+    useSource.setState({ image: 'SRC', mask: null, width: 832, height: 1216 })
+    await useGeneration.getState().start()
+    await idle()
+    expect(calls).toHaveLength(1)
+    expect(resize.mock.calls[0][3]).toEqual({ opaque: false })
+  })
+
+  it('the switch does nothing on a model that cannot send a transparent background', async () => {
+    usePrompt.getState().patchParams({ transparentBackground: true })
+    useSource.setState({ image: 'SRC', mask: null, width: 832, height: 1216 })
+    await useGeneration.getState().start()
+    await idle()
+    expect(resize.mock.calls[0][3]).toEqual({ opaque: true })
   })
 })
 

@@ -1,5 +1,5 @@
 import { create } from 'zustand'
-import { toPngBase64 } from '../lib/image'
+import { toSourceImage } from '../lib/image'
 import { sourceGenerationSize } from '../nai/resolution'
 import { usePrompt } from './prompt'
 import { useSettings } from './settings'
@@ -15,7 +15,10 @@ interface SizeRestore {
 
 /** i2i / 인페인트 소스 (세션 한정 — 저장하지 않음) */
 interface SourceState {
-  /** PNG base64 */
+  /**
+   * base64 — 넣은 PNG·JPEG·WebP 원본 그대로이거나, NovelAI가 받는 가장 큰 생성 크기(3 Mi 픽셀)보다 크면 그 안으로 줄인 것
+   * (lib/image toSourceImage). 보낼 때 생성 크기의 PNG로 맞춘다
+   */
   image: string | null
   width: number
   height: number
@@ -123,7 +126,7 @@ export const useSource = create<SourceState>()((set) => ({
   originParent: null,
   sizeRestore: null,
   setImage: async (src, opts) => {
-    const { base64, width, height } = await toPngBase64(src)
+    const { base64, width, height } = await toSourceImage(src)
     const prev = useSource.getState()
     const keep =
       !!opts?.keepMask &&

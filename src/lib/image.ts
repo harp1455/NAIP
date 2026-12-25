@@ -1,5 +1,8 @@
+import { toBase64 } from '../backup/bytes'
 import { planReferenceBucket } from '../nai/reference'
-import { flattenOnChecker } from './alpha'
+import { NAI_MAX_GENERATION_PIXELS } from '../nai/resolution'
+import { flattenOnChecker, hasTransparentPixel } from './alpha'
+import { base64ImageType, bytesImageType, pngHeader } from './png'
 
 /** 캔버스 기반 이미지 유틸 (NAIS3가 sharp로 하던 전처리를 WebView에서 수행) */
 
@@ -30,8 +33,9 @@ export function stripDataUrl(s: string): string {
   return s.replace(/^data:[^,]+,/, '')
 }
 
+/** base64 → data URL. 보통 PNG지만 i2i 소스는 JPEG·WebP 원본일 수 있어 서명으로 형식을 고른다 */
 export function pngDataUrl(base64: string): string {
-  return base64.startsWith('data:') ? base64 : `data:image/png;base64,${base64}`
+  return base64.startsWith('data:') ? base64 : `data:${base64ImageType(base64) ?? 'image/png'};base64,${base64}`
 }
 
 export function blobToBase64(blob: Blob): Promise<string> {
@@ -58,11 +62,83 @@ export async function toPngBase64(src: string | Blob, maxSide = 4096): Promise<{
   return { base64: stripDataUrl(c.toDataURL('image/png')), width: w, height: h }
 }
 
-/** 지정 해상도로 강제 리사이즈(fit: fill) — i2i 소스를 요청 해상도에 맞춘다 */
-export async function resizeToPngBase64(src: string, width: number, height: number): Promise<string> {
+/** i2i 소스로 들고 있을 크기의 상한 — NovelAI가 받는 가장 큰 생성 크기(3 Mi 픽셀). 어떤 생성 크기로 보내도 이보다 작아 화질이 같다 */
+export const SOURCE_MAX_PIXELS = NAI_MAX_GENERATION_PIXELS
+export const SOURCE_MAX_SIDE = 4096
+
+/** 소스로 들고 있을 크기 — 긴 변 SOURCE_MAX_SIDE, 넓이 SOURCE_MAX_PIXELS 안으로 (비율 유지). 넘지 않으면 그대로 */
+export function sourceKeepSize(width: number, height: number): { width: number; height: number } {
+  const scale = Math.min(1, SOURCE_MAX_SIDE / Math.max(width, height), Math.sqrt(SOURCE_MAX_PIXELS / (width * height)))
+  if (!(scale < 1)) return { width, height }
+  return { width: Math.max(1, Math.floor(width * scale)), height: Math.max(1, Math.floor(height * scale)) }
+}
+
+/**
+ * i2i·인페인트 소스로 들고 있을 그림. 보낼 때 생성 크기로 맞추므로(resizeToPngBase64) 그보다 크게 들고 있을 까닭이 없다.
+ * - 상한 안의 PNG·JPEG·WebP는 원본 바이트 그대로 — 다시 인코딩하면 JPEG 사진이 몇 배 큰 PNG가 되고,
+ *   투명한 곳 밑의 색이 지워진다 (NAIS3도 원본 파일을 그대로 보낸다)
+ * - 상한을 넘으면 줄인다 (JPEG는 JPEG로, 그 밖은 PNG로)
+ */
+export async function toSourceImage(src: Blob | string): Promise<{ base64: string; width: number; height: number }> {
+  const blob = typeof src === 'string' ? await (await fetch(src)).blob() : src
+  const head = new Uint8Array(await blob.slice(0, 32).arrayBuffer())
+  const type = bytesImageType(head)
+  const img = await loadImage(blob)
+  const w = img.naturalWidth
+  const h = img.naturalHeight
+  const keep = sourceKeepSize(w, h)
+  // PNG는 머리의 크기가 화면에 보이는 크기와 같을 때만 (방향 정보로 돌려 보이는 그림은 다시 만든다)
+  const png = type === 'image/png' ? pngHeader(head) : null
+  const asIs = type !== null && (type !== 'image/png' || (png?.width === w && png?.height === h))
+  if (asIs && keep.width === w && keep.height === h) {
+    return { base64: toBase64(new Uint8Array(await blob.arrayBuffer())), width: w, height: h }
+  }
+  const [c, ctx] = canvasOf(keep.width, keep.height)
+  ctx.imageSmoothingQuality = 'high'
+  ctx.drawImage(img, 0, 0, keep.width, keep.height)
+  const jpeg = type === 'image/jpeg'
+  return { base64: stripDataUrl(c.toDataURL(jpeg ? 'image/jpeg' : 'image/png', jpeg ? 0.95 : undefined)), ...keep }
+}
+
+/** base64 PNG 머리의 크기 (PNG가 아니면 null) */
+function pngSizeOf(base64: string): { width: number; height: number } | null {
+  const b = stripDataUrl(base64)
+  if (base64ImageType(b) !== 'image/png') return null
+  try {
+    return pngHeader(Uint8Array.from(atob(b.slice(0, 44)), (ch) => ch.charCodeAt(0)))
+  } catch {
+    return null
+  }
+}
+
+/**
+ * 지정 해상도로 강제 리사이즈(fit: fill) — i2i 소스를 요청 해상도에 맞춘다. 크기가 같은 PNG는 원본 바이트 그대로 보낸다.
+ * opaque: 투명한 곳을 흰색 위에 합쳐 불투명하게 — 캔버스를 거치면 투명한 곳의 색이 검정(0,0,0,0)이 되어,
+ * 서버가 알파를 버리면 배경이 검게 들어간다 (배경 투명으로 보낼 때만 투명도를 그대로 둔다)
+ */
+export async function resizeToPngBase64(
+  src: string,
+  width: number,
+  height: number,
+  opts?: { opaque?: boolean }
+): Promise<string> {
   const img = await loadImage(pngDataUrl(src))
-  if (img.naturalWidth === width && img.naturalHeight === height) return stripDataUrl(src)
   const [c, ctx] = canvasOf(width, height)
+  const png = pngSizeOf(src)
+  if (img.naturalWidth === width && img.naturalHeight === height && png?.width === width && png.height === height) {
+    if (!opts?.opaque) return stripDataUrl(src)
+    // 투명한 곳이 없으면 원본 그대로 (NAI 그림은 알파 최하위 비트에 정보를 숨겨 254·255가 섞여 있다)
+    ctx.drawImage(img, 0, 0)
+    if (!hasTransparentPixel(ctx.getImageData(0, 0, width, height).data)) return stripDataUrl(src)
+    ctx.globalCompositeOperation = 'destination-over'
+    ctx.fillStyle = '#ffffff'
+    ctx.fillRect(0, 0, width, height)
+    return stripDataUrl(c.toDataURL('image/png'))
+  }
+  if (opts?.opaque) {
+    ctx.fillStyle = '#ffffff'
+    ctx.fillRect(0, 0, width, height)
+  }
   ctx.imageSmoothingQuality = 'high'
   ctx.drawImage(img, 0, 0, width, height)
   return stripDataUrl(c.toDataURL('image/png'))

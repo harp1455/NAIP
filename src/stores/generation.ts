@@ -9,6 +9,7 @@ import {
   isV5Model,
   modelCapabilities,
   promptTokenLimit,
+  sendsTransparentBackground,
   sentModelFor
 } from '../nai/models'
 import { clampReferenceStrength, referenceCaption, referencesForModel } from '../nai/reference'
@@ -920,7 +921,9 @@ export const useGeneration = create<GenerationState>()((set, get) => {
       let i2iBase: Omit<NonNullable<BuildOptions['i2i']>, 'extraNoiseSeed'> | null = null
       let model = base.model
       if (source.image) {
-        const imageBase64 = await resizeToPngBase64(source.image, base.width, base.height)
+        // 배경 투명으로 보내지 않으면 소스의 투명한 곳은 흰색 위에 합쳐 보낸다 (그대로 두면 검게 들어갈 수 있다)
+        const keepAlpha = !!base.transparentBackground && sendsTransparentBackground(base.model, !!source.mask)
+        const imageBase64 = await resizeToPngBase64(source.image, base.width, base.height, { opaque: !keepAlpha })
         const maskBase64 = source.mask
           ? await normalizeInpaintMask(source.mask, base.width, base.height)
           : null

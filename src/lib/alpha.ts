@@ -22,6 +22,12 @@ export function hasAlphaBackground(meta: { model: string; snap?: { params: Recor
   return meta.model === 'director:bg-removal' || generatedTransparent(meta)
 }
 
+/** 눈에 띄게 투명한 픽셀(알파 250 미만)이 있는지 — NAI 그림은 알파 최하위 비트에 정보를 숨겨 254·255가 섞여 있다 */
+export function hasTransparentPixel(d: Uint8ClampedArray): boolean {
+  for (let i = 3; i < d.length; i += 4) if (d[i] < 250) return true
+  return false
+}
+
 /**
  * RGBA 픽셀(가로 width)의 투명한 곳을 체크무늬 위에 합쳐 불투명하게 만든다 (JPEG 썸네일용).
  * 눈에 띄게 투명한 픽셀(알파 250 미만)이 하나도 없으면 손대지 않고 false — 보통 그림의 썸네일은 예전과 같다.
