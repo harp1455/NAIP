@@ -109,6 +109,16 @@ describe('R2 export pane', () => {
     expect(renderToString(<R2ExportPane project={ascii} header={null} />)).not.toContain('r2-url-warning')
   })
 
+  it('says under skip that only files this project uploaded get the new picture', () => {
+    useR2.setState({ profiles: [profile], defaultId: 'r1' })
+    const p = sortProject()
+    useProjects.setState({ projects: [p], presets: [] })
+    const html = renderToString(<R2ExportPane project={p} header={null} />)
+    // 다른 프로젝트가 올린 같은 주소는 건너뛰기에서 그대로 둔다 (미리보기의 "다른 프로젝트"와 맞게)
+    expect(html).toContain('이 프로젝트가 올린 파일은 새 그림으로 바꾸고, 다른 프로젝트나 다른 곳에서 올렸거나')
+    expect(html).not.toContain('이 앱이 올린 파일은 새 그림으로')
+  })
+
   it('asks about Korean addresses only before the first upload with them', () => {
     const odd = [{ key: 'cast/재혁/01.webp' }, { key: 'cast/GM/01.webp' }]
     expect(firstUnsafeUpload(odd, null)).toBe(true)

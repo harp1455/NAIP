@@ -500,7 +500,7 @@ export function R2ExportPane(props: { project: Project; header: ReactNode; onPre
                   />
                   <p className="text-[11px] text-dim">
                     {policy === 'skip'
-                      ? '이 앱이 올린 파일은 새 그림으로 바꾸고, 다른 곳에서 올렸거나 밖에서 바뀐 파일은 그대로 둡니다.'
+                      ? '이 프로젝트가 올린 파일은 새 그림으로 바꾸고, 다른 프로젝트나 다른 곳에서 올렸거나 밖에서 바뀐 파일은 그대로 둡니다.'
                       : '같은 주소에 있는 파일을 누가 올렸든 새 그림으로 바꿉니다.'}
                   </p>
                   {!sortMode && (
