@@ -100,6 +100,7 @@ import { cleanRecent, pushRecent, recentKey, RECENT_LIMIT, useRecentPrompts } fr
 import { collectStoreData } from '../src/backup/stores'
 import { Stepper } from '../src/components/ui'
 import { fragmentSourceFrom, useFragments } from '../src/stores/fragments'
+import { useFragmentSeq } from '../src/stores/fragmentSeq'
 import { freeSpace } from '../src/storage'
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms))
@@ -130,6 +131,7 @@ beforeEach(async () => {
   useRecentPrompts.setState({ additional: [] })
   useGeneration.setState({ error: null })
   useFragments.setState({ folders: [], fragments: [] })
+  useFragmentSeq.setState({ next: {}, epoch: 0 })
   await useHistory.getState().init()
 })
 

@@ -438,8 +438,10 @@ export const useHistory = create<HistoryState>()((set, get) => ({
     fresh.set(meta.id, meta.project?.projectId ?? null)
     let stored = false
     try {
-      await (await getStorage()).history.add(meta, blob)
+      const thumbUrl = await (await getStorage()).history.add(meta, blob)
       stored = true
+      // 휴대폰은 방금 쓴 썸네일 파일 주소로 — 목록이 data: 썸네일 글을 들고 있지 않게 (다시 읽은 목록과 같은 모양)
+      if (thumbUrl) meta = { ...meta, thumb: thumbUrl }
       const f = get().filter
       const matches =
         !f ||
@@ -466,6 +468,7 @@ export const useHistory = create<HistoryState>()((set, get) => ({
       // 보관 한도를 넘으면 즐겨찾기를 뺀 오래된 것부터 정리.
       // ── Phase 5: 프로젝트 그림(탈락 제외)·내보낸 그림은 자동으로 지우지 않는다 — 사용자가 직접 지울 때만
       const limit = useSettings.getState().historyLimit
+      // 정리가 실패해도 그림은 이미 저장됐다 — add를 실패로 끝내면 생성이 받은(과금한) 그림을 못 넣은 것으로 보고 멈춘다
       if (limit > 0) {
         // 즐겨찾기 고치기와 차례로 한다 — 여러 장 빼기가 쓰는 도중에 정리가 "남길 그림"을 먼저 읽고 방금 뺀 행을 그 뒤에 고르면
         // 되돌릴 틈 안의 그림을 지운다 (휴대폰은 DB 호출이 한 스레드에서 하나씩 돌아 그 틈이 넓다).
@@ -484,7 +487,7 @@ export const useHistory = create<HistoryState>()((set, get) => ({
           if (ids.length) await get().remove(ids)
           // 한꺼번에 여러 장을 지웠으면 알린다 (한도를 낮춘 뒤 첫 생성 등) — 한 장씩 밀려나는 것은 조용히
           if (ids.length > 1) toast(`보관 한도(${limit.toLocaleString('ko-KR')}장)를 넘어 오래된 이미지 ${ids.length.toLocaleString('ko-KR')}장을 앱에서 지웠습니다`)
-        })
+        }).catch((e: unknown) => console.warn('보관 한도 정리 실패', e))
       }
     } finally {
       // 프로젝트 그림은 조합에 들어갈 때까지 남겨 둔다 (freshKeep이 거둔다)
@@ -577,14 +580,18 @@ export async function toggleFavNoted(id: number, say: (text: string, error?: boo
   }
 }
 
-/** 방금 받은 원본의 object URL (최근 40장) — 파일을 다시 읽지 않고 바로 띄운다 */
+/**
+ * 방금 받은 원본의 object URL (최근 PRIMED_MAX장) — 파일을 다시 읽지 않고 바로 띄운다. URL이 살아 있는 동안 원본(장당 1~2MB)이
+ * 메모리에 남으므로 지금 장과 그 앞 장 정도만 둔다 (휴대폰은 그 밖의 원본을 파일 주소로 바로 띄운다)
+ */
 const primed = new Map<number, string>()
+export const PRIMED_MAX = 3
 
 /** 방금 받은 원본을 캐시에 미리 넣어, 결과 화면이 썸네일로 깜빡이지 않고 바로 보이게 한다 */
 export function primeImageUrl(id: number, blob: Blob): void {
   if (primed.has(id)) return
   primed.set(id, URL.createObjectURL(blob))
-  while (primed.size > 40) {
+  while (primed.size > PRIMED_MAX) {
     const [oldId, oldUrl] = primed.entries().next().value as [number, string]
     URL.revokeObjectURL(oldUrl)
     primed.delete(oldId)

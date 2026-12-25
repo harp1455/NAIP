@@ -382,6 +382,23 @@ export function Select<T extends string | number>(props: {
   )
 }
 
+/**
+ * 숫자 칸에 치는 동안 바로 반영할 값 (null = 아직 반영하지 않는다). 치는 동안은 칸을 비울 수 있다 — 지우자마자 최솟값으로
+ * 돌아가 뒤에 친 숫자가 붙던 때는 장수 "1"을 지우고 "20"을 치면 120장이 됐다. 최솟값보다 작으면 칸을 떠날 때 맞춘다
+ */
+export function stepperTyped(text: string, min: number, max: number): number | null {
+  const digits = text.replace(/\D/g, '')
+  if (!digits) return null
+  const v = Number(digits)
+  return v < min ? null : clamp(v, min, max)
+}
+
+/** 칸을 떠날 때(또는 Enter) 반영할 값 — 비웠으면 지금 값 그대로, 범위 밖이면 맞춘다 */
+export function stepperCommit(text: string, current: number, min: number, max: number): number {
+  const digits = text.replace(/\D/g, '')
+  return digits ? clamp(Number(digits), min, max) : current
+}
+
 export function Stepper(props: {
   label: string
   value: number
@@ -391,9 +408,19 @@ export function Stepper(props: {
   /** 바꿀 수 없는 값(모델이 고정하는 등) — 흐리게 보이고 누르거나 입력해도 바뀌지 않는다 */
   disabled?: boolean
 }): ReactNode {
+  /** 치는 중인 글 (null = 치고 있지 않다 — 값을 그대로 보인다) */
+  const [draft, setDraft] = useState<string | null>(null)
   const set = (v: number): void => {
     if (props.disabled) return
+    setDraft(null)
     props.onChange(clamp(Math.round(v) || props.min, props.min, props.max))
+  }
+  const commit = (): void => {
+    if (draft === null) return
+    setDraft(null)
+    if (props.disabled) return
+    const v = stepperCommit(draft, props.value, props.min, props.max)
+    if (v !== props.value) props.onChange(v)
   }
   const step = 'flex h-full w-10 items-center justify-center text-dim active:text-fg disabled:opacity-40 disabled:active:text-dim'
   return (
@@ -412,8 +439,18 @@ export function Stepper(props: {
         inputMode="numeric"
         disabled={props.disabled}
         className="h-full w-10 bg-transparent text-center font-mono text-sm tabular-nums outline-none disabled:text-dim"
-        value={props.value}
-        onChange={(e) => set(Number(e.target.value.replace(/\D/g, '')))}
+        value={draft ?? props.value}
+        onChange={(e) => {
+          if (props.disabled) return
+          const text = e.target.value.replace(/\D/g, '')
+          setDraft(text)
+          const v = stepperTyped(text, props.min, props.max)
+          if (v !== null && v !== props.value) props.onChange(v)
+        }}
+        onBlur={commit}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') e.currentTarget.blur()
+        }}
       />
       <button
         type="button"

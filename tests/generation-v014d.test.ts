@@ -96,6 +96,7 @@ import { useHistory } from '../src/stores/history'
 import { useSettings } from '../src/stores/settings'
 import { useCharacters } from '../src/stores/characters'
 import { useFragments } from '../src/stores/fragments'
+import { useFragmentSeq } from '../src/stores/fragmentSeq'
 import { useScenes } from '../src/stores/scenes'
 import { useSource } from '../src/stores/source'
 import { useRefs } from '../src/stores/refs'
@@ -145,6 +146,7 @@ beforeEach(async () => {
   useCharacters.setState({ folders: [], characters: CHARS, slots: [], options: { ...DEFAULT_CAST_OPTIONS }, cursors: {} })
   useScenes.setState({ scenes: [], folders: [] })
   useFragments.setState({ folders: [], fragments: [{ id: 1, name: 'hair', folderId: null, content: 'red\nblue\ngreen\nblack\nwhite' }] })
+  useFragmentSeq.setState({ next: {}, epoch: 0 })
   useRefs.setState({ vibes: [], charRefs: [] })
   useSource.setState({ image: null, mask: null, strength: 0.7, noise: 0, originId: null })
   useRetry.getState().reset()
@@ -206,8 +208,9 @@ describe('send preview equals what is sent (C6)', () => {
     await useGeneration.getState().start()
     await idle()
     expect(sent[0].prompt).toBe(pv.payload.input)
-    // 미리보기가 다음 생성의 차례를 쓰지 않았다
-    expect(previewNextSend(() => 0)).toMatchObject({ payload: { input: '1girl, red hair, blue eyes' } })
+    // 미리보기는 차례를 쓰지 않았고, 생성한 배치가 넘긴 줄(다음 배치가 쓸 줄)을 보여 준다
+    expect(previewNextSend(() => 0)).toMatchObject({ payload: { input: '1girl, green hair, black eyes' } })
+    expect(previewNextSend(() => 0)).toMatchObject({ payload: { input: '1girl, green hair, black eyes' } })
   })
 
   it('one sequential fragment in two character prompts', async () => {
