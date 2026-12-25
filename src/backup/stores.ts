@@ -9,6 +9,8 @@
  * - 들어오는 데이터는 normalizeBackupData 를 거친다: 캐릭터는 Phase 2 의 migrateCharacters 로
  *   (예전 prompt 한 칸·cast 목록 → 3분할·고정 슬롯), 설정에서는 실행 중에만 쓰는 값을 뺀다.
  * - 스토어에 넣을 때 그 스토어의 함수(동작) 이름과 겹치는 키는 버린다 (조작된 백업이 앱을 깨지 않게).
+ *   지금 스토어에 없는 키와 지금 값과 형식이 다른 값(글자여야 할 칸의 숫자 등)도 넣지 않는다 (typedPatch — 그 칸은 지금 값 그대로).
+ *   앱을 열 때(persist merge) 하는 정리도 같이 한다 (프롬프트 params 빈칸, 저장 이름 번호, 바이브 인코딩 칸 등).
  * - 목록(배열)·맵이어야 할 값이 그 모양이 아니거나 섹션의 주 목록이 없으면 섹션째 넣지 않고 알린다
  *   (sectionShapeProblem — 열 때 withoutInvalidSections 로 빼고, applyRestorePlan 도 한 번 더 본다).
  * - 목록 안의 쓸 수 없는 항목(객체여야 할 자리의 null·숫자·문자열 등)은 섹션째 버리지 않고 그 항목만 뺀다
@@ -24,12 +26,13 @@ import type { Project } from '../project/types'
 import { CURSOR_DEVICE_KEYS, migrateCharacters, replaceCharacters, useCharacters } from '../stores/characters'
 import { useFragments } from '../stores/fragments'
 import { masksLoadFailed, useMasks } from '../stores/masks'
-import { PRESET_SWITCH_MODES, usePrompt, withParamDefaults } from '../stores/prompt'
-import { refsLoadFailed, useRefs } from '../stores/refs'
+import { PRESET_SWITCH_MODES, usePrompt, withParamDefaults, type PromptPreset } from '../stores/prompt'
+import { refsLoadFailed, useRefs, type CharRef, type Vibe } from '../stores/refs'
 import { useScenes } from '../stores/scenes'
 import { repairResolutionPrefs, useSettings } from '../stores/settings'
 import { normalizeHiddenResolutions, normalizeUserResolutions } from '../nai/resolutionList'
 import { useTagUsage } from '../stores/tagUsage'
+import { cleanNameCounters } from '../lib/saveNames'
 import { stripCredentials } from './credentials'
 import { splitSettings, UNSAVED_SETTINGS } from './format'
 import { RESTORE_SCHEMA, type RestorePlan } from './plan'
@@ -62,32 +65,68 @@ function safePatch(state: object, patch: Obj): Obj {
 }
 
 /**
+ * 스토어에 넣을 칸 — 지금 스토어에 있는 키만, 지금 값과 같은 형식(글자·숫자·참거짓·목록·객체)인 값만 (앱을 열 때처럼 모르는 키를
+ * 들이지 않는다). 손으로 고친 백업의 형식이 틀린 값은 넣지 않는다 — 그 칸은 지금 값 그대로. 지금 값이 null이면 형식을 몰라 그대로 넣고,
+ * null을 넣어도 되는 칸(지금 값이 null이 아닐 때)은 스토어마다 따로 본다. 동작(함수) 이름과 겹치는 키도 버린다 (safePatch).
+ * 형식을 이렇게 확인한 값만 스토어 상태의 일부로 돌려준다
+ */
+function typedPatch<S extends object>(state: S, patch: Obj, check: (k: string, v: unknown, cur: unknown) => boolean = sameType): Partial<S> {
+  const now = state as Obj
+  const out: Obj = {}
+  for (const [k, v] of Object.entries(patch)) {
+    if (!(k in now) || typeof now[k] === 'function') continue
+    if (check(k, v, now[k])) out[k] = v
+  }
+  return out as Partial<S>
+}
+
+function sameType(_k: string, v: unknown, cur: unknown): boolean {
+  if (cur === null || cur === undefined) return true
+  return v !== null && typeof v === typeof cur && Array.isArray(v) === Array.isArray(cur)
+}
+
+/**
  * 프롬프트 섹션을 스토어에 넣을 모양으로 — 앱을 열 때(persist merge)처럼 params 빈칸을 기본값으로 채우고,
  * 지금 스토어에 없는 키와 형식이 틀린 값(손으로 고친 백업의 숫자 seed 등)은 넣지 않는다 (그 칸은 지금 값 그대로).
  * 숫자 seed는 글자로 바꿔 넣는다 (생성이 seed.trim()을 부른다)
  */
-function promptPatch(r: Obj): Obj {
-  const state = usePrompt.getState() as unknown as Obj
-  const out: Obj = {}
-  for (const [k, v] of Object.entries(r)) {
-    if (!(k in state)) continue
-    const cur = state[k]
-    if (k === 'params') {
-      if (isObj(v)) out.params = withParamDefaults(v)
-    } else if (k === 'seed') {
-      if (typeof v === 'string') out.seed = v
-      else if (typeof v === 'number' && Number.isSafeInteger(v) && v >= 0) out.seed = String(v)
-    } else if (k === 'count') {
-      if (typeof v === 'number' && Number.isInteger(v) && v >= 1) out.count = v
-    } else if (k === 'activePresetId') {
-      if (v === null || (typeof v === 'number' && Number.isFinite(v))) out.activePresetId = v
-    } else if (k === 'presetSwitch') {
-      if (PRESET_SWITCH_MODES.some((m) => m.value === v)) out.presetSwitch = v
-    } else if (cur === null || cur === undefined || (typeof v === typeof cur && Array.isArray(v) === Array.isArray(cur))) {
-      out[k] = v
-    }
-  }
+function promptPatch(r: Obj): Partial<ReturnType<typeof usePrompt.getState>> {
+  const out = typedPatch(usePrompt.getState(), r, (k, v, cur) => {
+    if (k === 'params') return isObj(v)
+    if (k === 'seed') return typeof v === 'string' || (typeof v === 'number' && Number.isSafeInteger(v) && v >= 0)
+    if (k === 'count') return typeof v === 'number' && Number.isInteger(v) && v >= 1
+    if (k === 'activePresetId') return v === null || (typeof v === 'number' && Number.isFinite(v))
+    if (k === 'presetSwitch') return PRESET_SWITCH_MODES.some((m) => m.value === v)
+    return sameType(k, v, cur)
+  })
+  if (out.params) out.params = withParamDefaults(out.params)
+  if (out.seed !== undefined) out.seed = String(out.seed)
   return out
+}
+
+/**
+ * 설정·저장 폴더 섹션 — 토큰·비밀값, 실행 중 상태(구독 정보 등), 업데이트 받을 저장소는 넣지 않는다 (남이 만든 백업이 다른 APK를
+ * 설치하게 권하지 못하게). 앱을 열 때처럼 저장 이름 번호(nameCounters)를 정리하고, 지난 저장 이름(saveBase)은 글이 아니면 없음으로
+ */
+function settingsPatch(r: Obj): Partial<ReturnType<typeof useSettings.getState>> {
+  const value = withCleanResolutions(withoutTransient(stripCredentials(r).value))
+  const out = typedPatch(useSettings.getState(), value, (k, v, cur) => k === 'saveBase' || sameType(k, v, cur))
+  if ('nameCounters' in out) out.nameCounters = cleanNameCounters(out.nameCounters)
+  if ('saveBase' in out && typeof out.saveBase !== 'string') out.saveBase = null
+  return out
+}
+
+/** 바이브·레퍼런스 목록 — 불러올 때(refs.ts refsCodec)처럼 그림·인코딩 칸이 늘 있게 (없으면 생성이 인코딩을 읽다 멈춘다) */
+function vibesOf(list: unknown): Vibe[] {
+  return (Array.isArray(list) ? list.filter(isObj) : []).map((v) => ({
+    ...(v as unknown as Vibe),
+    image: typeof v.image === 'string' ? v.image : '',
+    encodings: isObj(v.encodings) ? (v.encodings as Vibe['encodings']) : {}
+  }))
+}
+
+function charRefsOf(list: unknown): CharRef[] {
+  return (Array.isArray(list) ? list.filter(isObj) : []).map((c) => ({ ...(c as unknown as CharRef), image: typeof c.image === 'string' ? c.image : '' }))
 }
 
 export interface HydrationStatus {
@@ -362,7 +401,7 @@ function applyProjects(r: Obj): void {
   const activeId = typeof r.activeId === 'string' && projects.some((p) => p.id === r.activeId) ? r.activeId : null
   // 프로토콜 프리셋도 모양이 맞는 것만 (예전 백업에는 없어 지금 것을 그대로 둔다)
   const extra = 'protocolPresets' in r ? { protocolPresets: normalizeProtocolPresets(r.protocolPresets) } : {}
-  useProjects.setState(safePatch(state, { ...r, projects, activeId, ...extra }) as never)
+  useProjects.setState(typedPatch(state, { ...r, projects, activeId, ...extra }, (k, v, cur) => k === 'activeId' || sameType(k, v, cur)))
 }
 
 export interface ApplyRestoreResult {
@@ -379,7 +418,7 @@ export interface ApplyRestoreResult {
 
 type AnyStore = {
   getState: () => object
-  setState: (state: never, replace: true) => void
+  setState: (state: object, replace: true) => void
   persist?: { getOptions: () => { name?: string; version?: number; partialize?: (s: object) => unknown } }
 }
 
@@ -450,17 +489,17 @@ function putSection(id: DataSectionId, r: Obj): boolean {
   switch (id) {
     case 'settings':
     case 'saveFolders':
-      // 토큰·비밀값은 백업에서 오지 않는다 (읽을 때 이미 지웠지만 한 번 더). 실행 중 상태(구독 정보 등)와
-      // 업데이트 받을 저장소도 넣지 않는다 (남이 만든 백업이 다른 APK를 설치하게 권하지 못하게)
-      useSettings.setState(safePatch(useSettings.getState(), withCleanResolutions(withoutTransient(stripCredentials(r).value))) as never)
+      // 토큰·비밀값은 백업에서 오지 않는다 (읽을 때 이미 지웠지만 한 번 더 — settingsPatch)
+      useSettings.setState(settingsPatch(r))
       // 해상도 목록이 비지 않게 (백업의 숨김과 지금 목록이 섞여도)
       repairResolutionPrefs()
       return true
     case 'prompt':
-      usePrompt.setState(safePatch(usePrompt.getState(), promptPatch(r)) as never)
+      usePrompt.setState(promptPatch(r))
       return true
     case 'presets':
-      usePrompt.setState({ presets: r.presets as never })
+      // 목록이고 항목이 객체인 것은 모양 확인(sectionShapeProblem·junkFree)이 봤다 — 앱을 열 때도 프리셋은 그대로 읽는다
+      usePrompt.setState({ presets: r.presets as PromptPreset[] })
       return true
     case 'characters':
       // 계획의 결과도 한 번 더 지금 형식으로 (모르는 키·깨진 항목이 스토어에 들어가지 않게)
@@ -468,22 +507,22 @@ function putSection(id: DataSectionId, r: Obj): boolean {
       replaceCharacters(safePatch(useCharacters.getState(), normalizeCharactersSection(r)))
       return true
     case 'scenes':
-      useScenes.setState(safePatch(useScenes.getState(), r) as never)
+      useScenes.setState(typedPatch(useScenes.getState(), r))
       return true
     case 'fragments':
-      useFragments.setState(safePatch(useFragments.getState(), r) as never)
+      useFragments.setState(typedPatch(useFragments.getState(), r))
       return true
     case 'vibes':
-      useRefs.setState({ vibes: r.vibes as never })
+      useRefs.setState({ vibes: vibesOf(r.vibes) })
       return true
     case 'charRefs':
-      useRefs.setState({ charRefs: r.charRefs as never })
+      useRefs.setState({ charRefs: charRefsOf(r.charRefs) })
       return true
     case 'tagUsage':
-      useTagUsage.setState(safePatch(useTagUsage.getState(), r) as never)
+      useTagUsage.setState(typedPatch(useTagUsage.getState(), r))
       return true
     case 'masks':
-      useMasks.setState(safePatch(useMasks.getState(), r) as never)
+      useMasks.setState(typedPatch(useMasks.getState(), r))
       return true
     case 'projects':
       applyProjects(r)
@@ -524,7 +563,7 @@ export function applyRestorePlan(plan: RestorePlan): ApplyRestoreResult {
       // 기기에 저장된 것(넣기 전)과 화면이 같게 되돌린다 — 되돌리는 저장이 또 실패해도 메모리는 되돌린다
       for (const b of before) {
         try {
-          b.store.setState(b.state as never, true)
+          b.store.setState(b.state, true)
         } catch {
           /* 저장된 값은 넣기 전 그대로다 */
         }
