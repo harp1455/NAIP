@@ -1410,7 +1410,8 @@ export const useGeneration = create<GenerationState>()((set, get) => {
               {
                 id,
                 ts: Date.now(),
-                thumb: await makeThumb(image),
+                // 썸네일을 못 만들어도(그림을 읽지 못했다·메모리) 받은 그림은 넣는다 — 빈 썸네일은 목록이 원본으로 다시 만든다
+                thumb: await makeThumb(image).catch(() => ''),
                 width: request.width,
                 height: request.height,
                 seed,

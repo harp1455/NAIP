@@ -34,7 +34,7 @@ vi.mock('../src/nai/client', async () => {
   }
 })
 vi.mock('../src/lib/image', () => ({
-  makeThumb: async () => 'data:image/jpeg;base64,AAAA',
+  makeThumb: vi.fn(async () => 'data:image/jpeg;base64,AAAA'),
   normalizeInpaintMask: async () => null,
   processCharRefImage: async () => '',
   processCharRefImageV5: async () => '',
@@ -58,6 +58,7 @@ import { useRefs } from '../src/stores/refs'
 import { useRetry } from '../src/stores/retry'
 import { useTokenWarn } from '../src/stores/tokenWarn'
 import { saveUnsaved, useUnsaved } from '../src/stores/unsaved'
+import { makeThumb } from '../src/lib/image'
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms))
 const idle = async (): Promise<void> => {
@@ -182,6 +183,18 @@ describe('an image that came back but could not be saved is kept', () => {
     initial.items = kept
     expect(html).toContain('저장하지 못한 그림 <!-- -->1<!-- -->장')
     expect(html).toContain('다시 저장')
+  })
+
+  it('a thumbnail that cannot be made does not lose the paid image', async () => {
+    vi.mocked(makeThumb).mockRejectedValueOnce(new Error('decode failed'))
+    await press(2)
+    // 고치기 전: 저장 전에 썸네일에서 멈춰 받은 그림이 기록에도 "다시 저장"에도 남지 않고 영어 오류가 떴다
+    expect(calls).toHaveLength(2)
+    expect(useGeneration.getState()).toMatchObject({ done: 2, error: null })
+    expect(useHistory.getState().total).toBe(2)
+    expect(useUnsaved.getState().items).toHaveLength(0)
+    // 빈 썸네일은 목록이 원본으로 다시 만든다 (repairThumb)
+    expect(useHistory.getState().recent.find((m) => m.seed === calls[0].seed)?.thumb).toBe('')
   })
 
   it('a save that still fails keeps the image', async () => {
