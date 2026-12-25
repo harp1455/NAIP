@@ -14,12 +14,19 @@ const ROOT = fileURLToPath(new URL('..', import.meta.url))
 const read = (p: string): string => readFileSync(join(ROOT, p), 'utf8')
 const wf = read('.github/workflows/build-apk.yml')
 const [head, rest] = wf.split(/\njobs:\n/)
-const [build, release] = rest.split(/\n {2}release:\n/)
+/** 작업 이름 → 그 작업의 글 (두 칸 들여 쓴 "이름:" 줄로 나눈다) */
+const jobs: Record<string, string> = {}
+for (const part of `\n${rest}`.split(/\n(?= {2}[\w-]+:\n)/).slice(1)) {
+  const name = /^ {2}([\w-]+):/.exec(part)![1]
+  jobs[name] = part.replace(/^ {2}[\w-]+:\n/, '')
+}
+const { build, release, browser } = jobs
 
 describe('CI 권한', () => {
   it('워크플로 전체는 읽기만, 쓰기는 release 작업에만', () => {
     expect(head).toMatch(/\npermissions:\n {2}contents: read\n/)
     expect(build).not.toMatch(/contents: write/)
+    expect(browser).not.toMatch(/contents: write/)
     expect(release).toMatch(/\n {4}permissions:\n {6}contents: write\n/)
     expect(wf.match(/contents: write/g)).toHaveLength(1)
   })
@@ -30,6 +37,13 @@ describe('CI 권한', () => {
     expect(build).toContain('npm run lint')
     expect(build).not.toMatch(/github\.token|GITHUB_TOKEN|secrets\./)
     expect(build).not.toMatch(/gh release/)
+  })
+
+  it('화면 스모크는 build와 나란히, 토큰 없이 돌고 릴리스를 막지 않는다', () => {
+    expect(browser).toMatch(/persist-credentials: false/)
+    expect(browser).toContain('npm run test:browser')
+    expect(browser).not.toMatch(/github\.token|GITHUB_TOKEN|secrets\./)
+    expect(release).not.toMatch(/needs:.*browser/)
   })
 
   it('release 작업은 build 뒤에, 의존성을 설치하지 않고 받은 APK만 올린다', () => {

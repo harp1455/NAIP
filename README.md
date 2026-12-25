@@ -92,6 +92,7 @@ npm install
 npm run dev        # 브라우저에서 UI 개발 (NAI API는 CORS를 허용하므로 그대로 호출됨)
 npm test           # 단위 테스트
 npm run lint       # 훅 규칙·버려지는 Promise 검사 (eslint.config.js, CI에서도 돌림)
+npm run test:browser  # 실제 빌드를 Chromium 휴대폰 화면으로 여는 스모크 + 변환 점검 (처음 한 번 npx playwright install chromium)
 npm run apk        # 웹 빌드 → cap sync → android/app/build/outputs/apk/debug/app-debug.apk
 ```
 

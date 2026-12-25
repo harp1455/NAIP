@@ -11,6 +11,7 @@
     "build": "tsc --noEmit && vite build",
     "test": "vitest run",
     "lint": "eslint src",
+    "test:browser": "node tests/smoke.browser.cjs && node tests/convert.browser.cjs --preview",
     "sync": "npm run build && cap sync android",
     "apk": "npm run sync && cd android && ./gradlew assembleDebug"
   },
@@ -41,6 +42,7 @@
     "eslint": "^10.17.0",
     "eslint-plugin-react-hooks": "^7.1.1",
     "fake-indexeddb": "^6.2.7",
+    "playwright": "1.63.0",
     "tailwindcss": "^4.3.5",
     "typescript": "5.9",
     "typescript-eslint": "^8.77.0",
