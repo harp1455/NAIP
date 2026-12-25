@@ -557,6 +557,7 @@ function PresetEditSheet(props: { preset: PlatformPreset | null; onSaved: (id: s
   const [quality, setQuality] = useState(String(Math.round((init.quality ?? 0.9) * 100)))
   const [minQuality, setMinQuality] = useState(String(Math.round((init.minQuality ?? 0.6) * 100)))
   const [background, setBackground] = useState(init.background ?? '#ffffff')
+  const [downscale, setDownscale] = useState(!!init.allowDownscale)
   const [note, setNote] = useState(init.note ?? '')
   const num = (t: string): number | undefined => (t.trim() === '' ? undefined : Number(t))
   const draft: Omit<PlatformPreset, 'id'> = {
@@ -568,6 +569,7 @@ function PresetEditSheet(props: { preset: PlatformPreset | null; onSaved: (id: s
     ...(format !== 'png' && num(quality) !== undefined ? { quality: num(quality)! / 100 } : {}),
     ...(format !== 'png' && num(minQuality) !== undefined ? { minQuality: num(minQuality)! / 100 } : {}),
     ...(format === 'jpeg' ? { background } : {}),
+    ...(num(maxKb) !== undefined && downscale ? { allowDownscale: true } : {}),
     ...(note.trim() ? { note: note.trim() } : {})
   }
   const errors = validatePreset(draft)
@@ -635,6 +637,13 @@ function PresetEditSheet(props: { preset: PlatformPreset | null; onSaved: (id: s
         <Field label="메모 (어디에 쓰는지, 확인한 안내 등)">
           <TextInput label="프리셋 메모" value={note} onChange={setNote} />
         </Field>
+        {maxKb && (
+          <div className="rounded-lg border border-line bg-field px-3">
+            <Row label="용량을 못 맞추면 해상도 줄이기" hint="품질로 못 맞추면(PNG는 늘) 가로세로를 절반까지 줄여서 맞춥니다">
+              <Toggle label="용량을 못 맞추면 해상도 줄이기" checked={downscale} onChange={setDownscale} />
+            </Row>
+          </div>
+        )}
         {maxKb && <p className="text-[11px] text-dim">최대 용량은 최선 노력입니다 — 정해진 횟수만 다시 인코딩하고, 못 맞추면 가장 작은 결과와 경고를 냅니다.</p>}
         {errors.map((e) => (
           <p key={e} className="text-xs text-danger">

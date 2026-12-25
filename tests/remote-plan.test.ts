@@ -98,6 +98,15 @@ function generated(): Project {
   return p
 }
 
+describe('source signature', () => {
+  it('does not change for presets saved before the downscale switch (no mass re-upload), and changes when it is on', () => {
+    const e = { imageId: 1, convert: { ...webp, maxBytes: 500 * 1024 }, strip: false }
+    expect(sourceSig(e)).toBe('1|webp,1024,,512000,0.9,,')
+    expect(sourceSig({ ...e, convert: { ...e.convert, allowDownscale: false } })).toBe(sourceSig(e))
+    expect(sourceSig({ ...e, convert: { ...e.convert, allowDownscale: true } })).toBe('1|webp,1024,,512000,0.9,,,down')
+  })
+})
+
 describe('generate mode remote plan', () => {
   it('keys are {project}/{character}/{code} by default — one adoption change does not shift the other picture to another address', () => {
     let p = generated()

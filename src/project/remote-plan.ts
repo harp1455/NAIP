@@ -227,8 +227,10 @@ export function generateRemoteEntries(p: Project, presets: readonly PlatformPres
 /** 원본 서명 — 같은 그림을 같은 설정으로 바꾸면 같은 결과로 본다 (형식·크기·품질·메타데이터 지우기) */
 export function sourceSig(e: Pick<UploadEntry, 'imageId' | 'convert' | 'strip'>): string {
   const c = e.convert
+  // 해상도 줄이기는 켰을 때만 덧붙인다 — 예전에 올린 기록의 서명이 바뀌어 모두 "로컬 변경"으로 다시 올라가지 않게
   const conv = c
-    ? [c.format, c.maxWidth ?? '', c.maxHeight ?? '', c.maxBytes ?? '', c.quality ?? '', c.minQuality ?? '', c.background ?? ''].join(',')
+    ? [c.format, c.maxWidth ?? '', c.maxHeight ?? '', c.maxBytes ?? '', c.quality ?? '', c.minQuality ?? '', c.background ?? ''].join(',') +
+      (c.maxBytes && c.allowDownscale ? ',down' : '')
     : e.strip
       ? 'strip'
       : 'raw'
