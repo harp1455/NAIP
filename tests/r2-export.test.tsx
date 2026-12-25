@@ -3,6 +3,8 @@
  * 내보내기 "저장할 곳 R2" — 정리 방식 프로젝트의 주소 미리보기(코드·폴더 이름), 원격과 비교, 올리기 줄 문구.
  */
 import 'fake-indexeddb/auto'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 vi.hoisted(() => {
@@ -34,7 +36,7 @@ vi.mock('zustand', async () => {
 import { renderToString } from 'react-dom/server'
 import { exportTargets, useExportRun } from '../src/components/project/ExportView'
 import { busyWork, confirmStopWork } from '../src/components/remote/stopWork'
-import { firstUnsafeUpload, planForProject, projectPrefix, projectProfile, R2ExportPane } from '../src/components/remote/R2Target'
+import { firstUnsafeUpload, overwriteQuestion, planForProject, projectPrefix, projectProfile, R2ExportPane } from '../src/components/remote/R2Target'
 import { ProtocolSheet } from '../src/components/remote/ProtocolSheet'
 import { describeJob, UploadBar } from '../src/components/remote/UploadBar'
 import { createProject } from '../src/project/model'
@@ -42,7 +44,7 @@ import { sourceSig, type RemoteStatus, type UploadEntry } from '../src/project/r
 import { addPicks, assignPickCodes, patchPick, renumberPickCodes } from '../src/project/sort'
 import { useProjects } from '../src/project/store'
 import type { Project } from '../src/project/types'
-import { compareWithRemote, entriesToSend } from '../src/remote/compare'
+import { compareWithRemote, entriesToSend, statusCounts } from '../src/remote/compare'
 import { DEFAULT_PROTOCOL } from '../src/project/protocol'
 import type { RemoteRecord } from '../src/storage/remote-repo'
 import { BLANK_PROFILE, useR2, type R2Profile } from '../src/remote/profiles'
@@ -148,6 +150,43 @@ describe('R2 export pane', () => {
     expect(projectPrefix({}, profile)).toBe('cast/')
     expect(projectPrefix({ remote: { profileId: null, policy: 'skip', prefix: '/chars' } }, profile)).toBe('chars/')
     expect(projectPrefix({ remote: { profileId: null, policy: 'skip', prefix: '' } }, profile)).toBe('')
+  })
+})
+
+describe('before overwriting', () => {
+  const counts = (pairs: [string, RemoteStatus][]): ReturnType<typeof statusCounts> =>
+    statusCounts(
+      pairs.map(([k]) => entry(k)),
+      new Map(pairs)
+    )
+
+  it('counts files changed elsewhere along with conflicts and other projects', () => {
+    const q = overwriteQuestion(counts([['a', 'remote-changed'], ['b', 'conflict'], ['c', 'other-project'], ['d', 'new']]), { listed: true })
+    expect(q).toContain('다른 파일 3개를 덮어씁니다')
+    expect(q).toContain('다른 곳에서 바뀐 파일 1개')
+    expect(q).toContain('기록 없는 파일·충돌 1개')
+    expect(q).toContain('다른 프로젝트가 쓰는 주소 1개')
+    // 밖에서 바뀐 파일만 있어도 묻는다
+    expect(overwriteQuestion(counts([['a', 'remote-changed']]), { listed: true })).toContain('다른 파일 1개')
+    // 이 앱이 올린 그대로인 자리만 바꾸면 묻지 않는다
+    expect(overwriteQuestion(counts([['a', 'new'], ['b', 'local-changed'], ['c', 'remote-deleted']]), { listed: true })).toBeNull()
+  })
+
+  it('asks when it cannot know, before the comparison or without the remote listing', () => {
+    expect(overwriteQuestion(counts([]), null)).toMatch(/^원격과 비교하기 전이라 덮어쓸 파일 수를 모릅니다/)
+    const q = overwriteQuestion(counts([['a', 'new'], ['b', 'remote-changed']]), { listed: false })
+    expect(q).toMatch(/^원격 목록을 다 읽지 못해/)
+    expect(q).toContain('지금 아는 것만 (다른 곳에서 바뀐 파일 1개)')
+  })
+})
+
+describe('preview rows', () => {
+  it('show the last upload failure and its reason, like the status chips', () => {
+    const src = readFileSync(join(__dirname, '../src/components/remote/R2Target.tsx'), 'utf8')
+    const row = src.slice(src.indexOf('<EntryRow'), src.indexOf('/>', src.indexOf('<EntryRow')))
+    // 칩·거르기와 같은 상태(지난 실패를 덮은 것)를 줄에도 넘긴다 — 비교 결과만 넘기면 "업로드 실패"와 이유가 안 보인다
+    expect(row).toContain('status={status?.get(e.key)}')
+    expect(row).toContain('error={failed.get(e.key)}')
   })
 })
 

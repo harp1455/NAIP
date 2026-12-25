@@ -80,6 +80,25 @@ export function firstUnsafeUpload(entries: readonly Pick<UploadEntry, 'key'>[], 
   return odd.length > 0 && !odd.some((e) => uploaded?.has(e.key))
 }
 
+/**
+ * "덮어쓰기"로 올리기 전에 물을 말 — 이 앱이 올린 그대로가 아닌 원격 파일(원격 변경·충돌·다른 프로젝트)을 센다.
+ * 비교 전이거나 원격 목록을 다 읽지 못했으면 덮을 개수를 모르니 그렇다고 묻는다. 물을 것이 없으면 null
+ */
+export function overwriteQuestion(counts: Readonly<Record<RemoteStatus, number>>, cmp: Pick<CompareResult, 'listed'> | null): string | null {
+  const parts = [
+    counts['remote-changed'] ? `다른 곳에서 바뀐 파일 ${counts['remote-changed']}개` : '',
+    counts.conflict ? `기록 없는 파일·충돌 ${counts.conflict}개` : '',
+    counts['other-project'] ? `다른 프로젝트가 쓰는 주소 ${counts['other-project']}개` : ''
+  ].filter(Boolean)
+  const known = parts.length ? ` (${parts.join(' · ')})` : ''
+  const total = counts['remote-changed'] + counts.conflict + counts['other-project']
+  if (!cmp || !cmp.listed) {
+    const why = cmp ? '원격 목록을 다 읽지 못해' : '원격과 비교하기 전이라'
+    return `${why} 덮어쓸 파일 수를 모릅니다${known ? ` — 지금 아는 것만${known}` : ''}. 같은 주소에 있는 파일은 누가 올렸든 바뀌고 되돌릴 수 없습니다. 계속할까요?`
+  }
+  return total ? `원격에 있는 다른 파일 ${total}개를 덮어씁니다${known}. 되돌릴 수 없습니다. 계속할까요?` : null
+}
+
 function setRemote(p: Project, profile: R2Profile | null, patch: Partial<ProjectRemoteSettings>): void {
   const cur: ProjectRemoteSettings = { profileId: p.remote?.profileId ?? profile?.id ?? null, policy: p.remote?.policy ?? 'skip', ...(p.remote?.prefix !== undefined ? { prefix: p.remote.prefix } : {}) }
   useProjects.getState().patch(p.id, { remote: { ...cur, ...patch } })
@@ -312,11 +331,11 @@ export function R2ExportPane(props: { project: Project; header: ReactNode }): Re
       toast('모두 원격과 같습니다 — 올릴 것이 없습니다')
       return
     }
-    const foreign = counts.conflict + counts['other-project']
-    const others = counts['other-project'] ? ` (다른 프로젝트가 쓰는 주소 ${counts['other-project']}개)` : ''
     // 한글·공백 주소는 처음 올릴 때 한 번 묻는다 (경고는 아래 미리보기 안에 있어 놓치기 쉽다)
     if (plan.warnings.length && firstUnsafeUpload(plan.entries, uploaded) && !window.confirm(`${plan.warnings[0]}\n그대로 올릴까요?`)) return
-    if (policy === 'overwrite' && foreign && !window.confirm(`원격에 있는 다른 파일 ${foreign}개를 덮어씁니다${others}. 되돌릴 수 없습니다. 계속할까요?`)) return
+    // 지난번 실패로 덮은 칸도 원격 상태대로 센다
+    const overwrite = policy === 'overwrite' ? overwriteQuestion(statusCounts(todo, cmp?.status ?? null), cmp) : null
+    if (overwrite && !window.confirm(overwrite)) return
     if (plan.newCodes.length) useProjects.getState().setCodes(p.id, plan.newCodes)
     useUploads
       .getState()
@@ -541,7 +560,7 @@ export function R2ExportPane(props: { project: Project; header: ReactNode }): Re
                         <EntryRow
                           key={e.key}
                           entry={e}
-                          status={cmp?.status.get(e.key)}
+                          status={status?.get(e.key)}
                           publicBase={profile?.publicBase ?? ''}
                           pick={sortMode ? picks.get(e.imageId) : undefined}
                           projectId={p.id}
