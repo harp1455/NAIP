@@ -1,7 +1,7 @@
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { ArrowDownToLine, Clapperboard, Coins, History, Image as ImageIcon, PenLine, Settings, X } from 'lucide-react'
 import { App as CapApp } from '@capacitor/app'
-import { closeTop } from './lib/back'
+import { handleBack } from './lib/back'
 import { noteFirstUse } from './lib/lastBackup'
 import { isNative, onStopRequested } from './lib/native'
 import { watchTyping } from './lib/typing'
@@ -132,6 +132,8 @@ function UpdateBanner(): ReactNode {
 export default function App(): ReactNode {
   const wide = useWide()
   const [tab, setTab] = useState<Tab>('prompt')
+  const tabRef = useRef(tab)
+  tabRef.current = tab
   const [sheet, setSheet] = useState<SheetName | null>(null)
   const viewing = useHistory((s) => s.viewing)
   const running = useGeneration((s) => s.running)
@@ -179,10 +181,9 @@ export default function App(): ReactNode {
 
   useEffect(() => {
     if (!isNative) return
+    // 열린 창 → 프롬프트 탭 → 앱을 뒤로 보냄 (닫지 않는다 — 올리기·내보내기와 메모리 상태가 이어지게)
     const sub = CapApp.addListener('backButton', () => {
-      if (closeTop()) return
-      if (useGeneration.getState().running) void CapApp.minimizeApp()
-      else void CapApp.exitApp()
+      void handleBack(tabRef.current === 'prompt', () => setTab('prompt'), () => void CapApp.minimizeApp())
     })
     return () => void sub.then((h) => h.remove())
   }, [])
