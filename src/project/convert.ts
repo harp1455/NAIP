@@ -441,7 +441,7 @@ async function convertBitmap(bitmap: ImageBitmap, opts: ConvertOptions): Promise
       : `품질 하한 ${Math.round(minQ * 100)}%까지 낮춰도 넘습니다`
     warnings.push(
       `목표 크기 ${formatBytes(target)}에 맞추지 못했습니다 (${why}) — 가장 작은 결과 ${formatBytes(best.size)}를 씁니다` +
-        (opts.allowDownscale ? '' : '. 크기 줄이기를 허용하면 더 작게 만들 수 있습니다')
+        (opts.allowDownscale ? '' : '. 프리셋 편집에서 "용량을 못 맞추면 해상도 줄이기"를 켜면 더 작게 만들 수 있습니다')
     )
   }
   const g = rendered.geometry

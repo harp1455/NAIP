@@ -1,3 +1,4 @@
+import { sniffImage } from '../backup/bytes'
 import type { HistoryMeta } from '../lib/db'
 import { chunk, marks } from './driver'
 import { insertStatements, originalPath, thumbPathFor, type ImageRow } from './history-repo'
@@ -180,7 +181,7 @@ export async function recoverOrphans(
       waiting++
       continue
     }
-    const mime = m[2] === 'webp' ? 'image/webp' : 'image/png'
+    const named = m[2] === 'webp' ? 'image/webp' : 'image/png'
     const row = (await rowsFor(s, [id])).get(id)
     if (row) {
       const [size] = row.file === null && originalPath(id, row.mime) === o.path ? await s.files.sizes([o.path]) : [-1]
@@ -190,9 +191,13 @@ export async function recoverOrphans(
       } else present++
       continue
     }
-    const blob = await s.files.read(o.path, mime)
-    if (!blob) continue
+    const read = await s.files.read(o.path, named)
+    if (!read) continue
     try {
+      // 분류로 가져온 JPEG은 images/<id>.png 에 있다 — 내용대로 JPEG으로 되살린다 (경로 규칙에 맞는 형식만)
+      const sniffed = sniffImage(new Uint8Array(await read.slice(0, 16).arrayBuffer()))?.mime
+      const mime = sniffed && originalPath(id, sniffed) === o.path ? sniffed : named
+      const blob = mime === read.type ? read : read.slice(0, read.size, mime)
       const d = await describe(blob)
       const meta: HistoryMeta = {
         id,

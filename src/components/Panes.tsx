@@ -1,5 +1,5 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { Check, CheckSquare, Copy, Download, FolderPlus, Search, Share2, Star, Trash2, X } from 'lucide-react'
+import { Check, CheckSquare, Copy, Download, FolderKanban, FolderPlus, Search, Share2, Star, Trash2, X } from 'lucide-react'
 import * as db from '../lib/db'
 import type { HistoryMeta } from '../lib/db'
 import { checkerStyle, hasAlphaBackground } from '../lib/alpha'
@@ -7,6 +7,7 @@ import { useLongPress } from '../lib/longpress'
 import { haptic } from '../lib/native'
 import { quickSaveOrOpen, useQuickSaveReady } from '../lib/save'
 import { copyImage, shareHistoryImages } from '../lib/share'
+import { SCROLL_FADE, useScrollFade } from '../lib/scrollFade'
 import { cx } from '../lib/util'
 import { useScrollReset, useVirtualGrid } from '../lib/virtual'
 import { useGeneration } from '../stores/generation'
@@ -17,6 +18,9 @@ import { useSettings } from '../stores/settings'
 import { toast } from '../stores/toast'
 import { Button, Empty, IconButton } from './ui'
 import { AddToProjectSheet } from './project/AddToProjectSheet'
+import { useDeleteImages } from './DeleteImagesDialog'
+import { projectImageIdSet } from '../project/imageUse'
+import { useProjects } from '../project/store'
 
 /** 한 번에 공유하는 장수 한도 — 공유 창으로 너무 많이 넘기면 받는 앱이 멈춘다 */
 const SHARE_MAX = 100
@@ -24,14 +28,26 @@ const SHARE_MAX = 100
 const OVERLAY_BUTTON =
   'no-callout flex h-10 w-10 items-center justify-center rounded-full bg-black/60 text-white active:bg-black/80 disabled:opacity-50'
 
+/** 결과 화면이 고른 지난 그림을 붙잡고 있다 (PreviewPane) — 그동안 나온 새 그림은 보지 않았다 (useMarkSeenWhile에 넘긴다) */
+export function usePickHeld(): boolean {
+  const pinned = useGeneration((g) => g.pinned)
+  const latestId = useGeneration((g) => g.latestId)
+  return useHistory((h) => pinned && h.recent.some((m) => m.id === latestId))
+}
+
 /**
  * 결과 탭: 가장 최근 결과를 크게 + 최근 결과 스트립.
  * 히스토리 탭의 필터(씬·즐겨찾기·검색·미저장)와 상관없이 최근 목록을 쓴다 — 방금 만든 그림이 늘 보이게
  */
 export function PreviewPane(): ReactNode {
   const { recent, total, view, recentHasMore, loadMoreRecent } = useHistory()
-  const { latestId, setLatest, running, phase, preview } = useGeneration()
-  const meta = recent.find((m) => m.id === latestId) ?? recent[0]
+  const { latestId, setLatest, running, phase, preview, pinned, newSincePin } = useGeneration()
+  const picked = recent.find((m) => m.id === latestId)
+  const meta = picked ?? recent[0]
+  /** 지난 그림을 골라 보는 중 — 새 그림이 나와도 넘기지 않고, 생성 중 미리보기로 가리지 않는다 */
+  const holding = pinned && !!picked
+  /** 생성 중 미리보기를 닫고 완성 그림을 본다 (미리보기 표시를 누르면 다시) */
+  const [streamHidden, setStreamHidden] = useState(false)
   const index = meta ? recent.findIndex((m) => m.id === meta.id) : -1
   /** undefined = 읽는 중, null = 원본 파일이 없다 */
   const [url, setUrl] = useState<string | null | undefined>(undefined)
@@ -45,7 +61,7 @@ export function PreviewPane(): ReactNode {
     () => meta && void copyImage(meta, { haptic: true }),
     (dir) => {
       const next = recent[index + dir]
-      if (next) setLatest(next.id)
+      if (next) setLatest(next.id, index + dir > 0)
     }
   )
   // 꾹 누르면 저장 설정(저장 시트)을 연다
@@ -67,8 +83,10 @@ export function PreviewPane(): ReactNode {
     if (index >= 0 && index >= recent.length - 3 && recentHasMore) void loadMoreRecent()
   }, [index, recent.length, recentHasMore, loadMoreRecent])
 
-  // 생성 중 스트리밍 미리보기가 있으면 그것을 크게 보여 준다 (완성되면 결과로 바뀐다)
-  const streamFrame = running && preview ? preview : null
+  // 생성 중 스트리밍 미리보기가 있으면 그것을 크게 보여 준다 (완성되면 결과로 바뀐다) — 지난 그림을 골라 보는 중이거나
+  // 미리보기를 닫았으면 고른 그림을 그대로 두고, 위의 작은 표시로만 진행을 보인다
+  const streaming = running && preview ? preview : null
+  const streamFrame = streaming && !(meta && (holding || streamHidden)) ? streaming : null
 
   if (!meta && !streamFrame) {
     return (
@@ -105,6 +123,15 @@ export function PreviewPane(): ReactNode {
             <span className="absolute left-2 top-2 rounded-full bg-black/70 px-2.5 py-1 text-[11px] text-accent">
               미리보기 · {streamFrame.step}/{streamFrame.total}단계
             </span>
+            {meta && (
+              <button
+                type="button"
+                onClick={() => setStreamHidden(true)}
+                className="absolute right-2 top-2 h-10 rounded-full bg-black/60 px-3 text-xs text-white active:bg-black/80"
+              >
+                완성 그림 보기
+              </button>
+            )}
           </div>
         )}
         {meta && (
@@ -126,11 +153,20 @@ export function PreviewPane(): ReactNode {
         </button>
         )}
         {meta && !streamFrame && (total > 1 || missing) && (
-          <div className="pointer-events-none absolute inset-x-2 bottom-2 flex items-end gap-1.5">
+          <div className="pointer-events-none absolute bottom-2 left-2 right-14 flex items-end gap-1.5">
             {total > 1 && (
               <span className="shrink-0 rounded-full bg-black/60 px-2 py-0.5 font-mono text-[11px] text-white">
                 {index + 1}/{Math.max(total, recent.length)}
               </span>
+            )}
+            {holding && newSincePin > 0 && recent[0] && (
+              <button
+                type="button"
+                onClick={() => setLatest(recent[0].id)}
+                className="pointer-events-auto h-8 shrink-0 rounded-full bg-accent px-3 text-xs font-semibold text-accent-fg active:brightness-90"
+              >
+                새 그림 {newSincePin}장 · 최신 보기
+              </button>
             )}
             {missing && (
               <span className="ml-auto min-w-0 truncate rounded-full bg-black/70 px-2.5 py-0.5 text-[11px] text-dim">
@@ -140,12 +176,27 @@ export function PreviewPane(): ReactNode {
           </div>
         )}
         {running && phase === 'generating' && !streamFrame && (
-          <span className="pointer-events-none absolute left-2 top-2 rounded-full bg-black/70 px-2.5 py-1 text-[11px] text-accent">
-            다음 장 생성 중…
-          </span>
+          streaming ? (
+            // 닫아 둔 미리보기 — 누르면 다시 크게 (지난 그림을 보던 중이면 가장 새 그림으로 돌아간다)
+            <button
+              type="button"
+              onClick={() => {
+                setStreamHidden(false)
+                if (holding && recent[0]) setLatest(recent[0].id)
+              }}
+              className="absolute left-2 top-2 h-8 rounded-full bg-black/70 px-2.5 text-[11px] text-accent active:bg-black/80"
+            >
+              미리보기 · {streaming.step}/{streaming.total}단계
+            </button>
+          ) : (
+            <span className="pointer-events-none absolute left-2 top-2 rounded-full bg-black/70 px-2.5 py-1 text-[11px] text-accent">
+              다음 장 생성 중…
+            </span>
+          )
         )}
+        {/* 단추는 오른쪽 아래 끝에 세로로 — 위에 가로로 두면 세로 그림의 머리·머리장식을 가렸다 (★·저장이 손에 가까운 아래) */}
         {meta && !streamFrame && (
-        <div className="absolute right-2 top-2 flex gap-1.5">
+        <div className="absolute bottom-2 right-2 flex flex-col-reverse gap-1.5" data-testid="result-actions">
           <button
             type="button"
             aria-label={meta.fav ? '즐겨찾기에서 빼기' : '즐겨찾기에 넣기'}
@@ -204,7 +255,7 @@ export function PreviewPane(): ReactNode {
       <ul className="scroll-thin flex shrink-0 gap-1.5 overflow-x-auto border-t border-line p-2">
         {recent.slice(0, 30).map((m) => (
           <li key={m.id} className="shrink-0">
-            <StripThumb meta={m} active={m.id === meta?.id} onPick={() => setLatest(m.id)} />
+            <StripThumb meta={m} active={m.id === meta?.id} onPick={() => setLatest(m.id, m.id !== recent[0]?.id)} />
           </li>
         ))}
       </ul>
@@ -244,6 +295,8 @@ const HistoryThumb = memo(function HistoryThumb(props: {
   meta: HistoryMeta
   selecting: boolean
   selected: boolean
+  /** 프로젝트에 든 그림 — 지우면 프로젝트에서도 빠진다 */
+  inProject: boolean
   onPress: (id: number) => void
   onHold: (meta: HistoryMeta) => void
 }): ReactNode {
@@ -279,6 +332,11 @@ const HistoryThumb = memo(function HistoryThumb(props: {
       ) : (
         <span className="block h-full w-full bg-raised" />
       )}
+      {props.inProject && (
+        <span title="프로젝트에 든 그림" className="absolute left-1 top-1 flex h-5 w-5 items-center justify-center rounded-full bg-black/70 text-accent">
+          <FolderKanban size={11} />
+        </span>
+      )}
       {m.kind !== 't2i' && (
         <span className="absolute bottom-1 left-1 rounded bg-black/70 px-1 text-[10px]">
           {{ i2i: 'i2i', inpaint: '인페', director: '도구', upscale: '2x', t2i: '' }[m.kind]}
@@ -309,8 +367,10 @@ function oldestFirst(ids: Iterable<number>): number[] {
 }
 
 export function HistoryPane(): ReactNode {
-  const { items, total, hasMore, loadMore, view, remove, filter, setFilter, matchCount, matchingIds, favoriteIds, setFav } =
-    useHistory()
+  const { items, total, hasMore, loadMore, view, filter, setFilter, matchCount, matchingIds, favoriteIds, setFav } = useHistory()
+  const del = useDeleteImages()
+  const projects = useProjects((s) => s.projects)
+  const inProjects = useMemo(() => projectImageIdSet(projects), [projects])
   const searching = !!filter && 'search' in filter
   const [query, setQuery] = useState(searching ? (filter as { search: string }).search : '')
   const [searchOpen, setSearchOpen] = useState(searching)
@@ -347,6 +407,7 @@ export function HistoryPane(): ReactNode {
     return () => clearTimeout(t)
   }, [notice])
   // 보이는 줄만 그린다 (수만 장이어도 칸 수십 개). 끝 근처까지 내려오면 다음 페이지를 읽는다
+  const chipsFade = useScrollFade()
   const grid = useVirtualGrid(items.length, { min: 104, gap: 6 })
   useScrollReset(grid.ref, filter)
   useEffect(() => {
@@ -492,10 +553,14 @@ export function HistoryPane(): ReactNode {
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <div className="flex h-12 shrink-0 items-center gap-1 border-b border-line pl-3 pr-1">
+      {/* 선택 중에는 단추 7개가 붙어 서서 장수 칸을 넓힌다 — 360px에서 "3장 선택"이 "3장..."으로 잘렸다 */}
+      <div className={cx('flex h-12 shrink-0 items-center border-b border-line pr-1', selected ? 'pl-2' : 'gap-1 pl-3')}>
         {selected ? (
           <>
-            <span className="min-w-0 flex-1 truncate text-sm">{selected.size}장 선택</span>
+            <span className="min-w-0 flex-1 truncate text-sm" data-testid="selected-count">
+              <span className="font-mono font-semibold tabular-nums">{selected.size.toLocaleString('ko-KR')}</span>장
+              <span className="max-[379px]:hidden"> 선택</span>
+            </span>
             <IconButton label="모두 선택" disabled={busy} onClick={() => void selectAll()}>
               <CheckSquare size={18} />
             </IconButton>
@@ -519,10 +584,14 @@ export function HistoryPane(): ReactNode {
             <IconButton
               label="선택한 이미지 삭제"
               disabled={!selected.size || busy}
-              onClick={() => {
-                if (!window.confirm(`선택한 ${selected.size}장을 히스토리에서 삭제할까요?`)) return
-                void remove([...selected]).then(() => setSelected(null))
-              }}
+              onClick={() =>
+                // 프로젝트에 든 그림이 있으면 무엇이 함께 사라지는지 알리고, 남기고 지우기를 기본으로 묻는다
+                del.ask([...selected], {
+                  question: `선택한 ${selected.size}장을 히스토리에서 삭제할까요?`,
+                  subject: `선택한 ${selected.size}장`,
+                  onDone: () => setSelected(null)
+                })
+              }
             >
               <Trash2 size={18} className="text-danger" />
             </IconButton>
@@ -538,7 +607,7 @@ export function HistoryPane(): ReactNode {
                 {matchCount !== null ? `${matchCount}/${total}` : total}
               </span>
             </span>
-            <div className="scroll-thin flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto px-2">
+            <div ref={chipsFade} className={cx('scroll-thin flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto px-2', SCROLL_FADE)}>
               <button
                 type="button"
                 aria-pressed={!!filter && 'fav' in filter}
@@ -665,6 +734,7 @@ export function HistoryPane(): ReactNode {
                     meta={m}
                     selecting={!!selected}
                     selected={selected?.has(m.id) ?? false}
+                    inProject={inProjects.has(m.id)}
                     onPress={onPress}
                     onHold={onHold}
                   />
@@ -683,6 +753,7 @@ export function HistoryPane(): ReactNode {
           onDone={() => setSelected(null)}
         />
       )}
+      {del.dialog}
     </div>
   )
 }

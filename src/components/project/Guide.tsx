@@ -59,7 +59,9 @@ function textOf(a: NextAction): { title: string; hint: string } {
     case 'redo':
       return { title: `재생성 필요 조합 ${a.combos}개`, hint: '"재생성 필요"로 표시한 조합을 다시 만듭니다 (표시는 선별 화면에서 끕니다)' }
     case 'export':
-      return { title: `내보낼 채택 그림 ${a.images}장`, hint: '정해 둔 이름·폴더로 갤러리나 ZIP에 저장합니다' }
+      return a.device
+        ? { title: `갤러리에 저장할 채택 그림 ${a.images}장`, hint: '정해 둔 이름·폴더로 갤러리에 저장합니다 (ZIP으로만 받은 그림도 셉니다)' }
+        : { title: `내보낼 채택 그림 ${a.images}장`, hint: '정해 둔 이름·폴더로 갤러리나 ZIP에 저장합니다' }
     case 'done':
       return { title: '모두 끝났습니다', hint: '모든 조합을 채택하고 내보냈습니다. 바꿀 조합은 눌러서 다시 고를 수 있습니다' }
   }
@@ -78,7 +80,7 @@ function actionLabel(a: NextAction): string | null {
     case 'missing':
       return `부족한 것만 생성 (${a.combos})`
     case 'redo':
-      return `실패한 것만 생성 (${a.combos})`
+      return `재생성 필요만 생성 (${a.combos})`
     case 'export':
       return `내보내기 (${a.images}장)`
     default:

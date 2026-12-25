@@ -2,12 +2,13 @@ import { useRef, useState, type ReactNode } from 'react'
 import { ChevronDown, ChevronUp } from 'lucide-react'
 import { create } from 'zustand'
 import { useBackClose } from '../lib/back'
+import { tapGate } from '../lib/clickGuard'
 import { DRAWER_DRAG_SLOP_PX } from '../lib/drawer'
 import { cx } from '../lib/util'
 import { useGeneration } from '../stores/generation'
 import { useHistory } from '../stores/history'
 import { useMarkSeenWhile, useUnseenCount } from '../stores/resultSeen'
-import { PreviewPane } from './Panes'
+import { PreviewPane, usePickHeld } from './Panes'
 
 /** 이만큼 넘게 끌고 놓으면 열고(끌어내림) 닫는다(밀어 올림). 그보다 적으면 제자리로 */
 export const RESULT_PULL_PX = 120
@@ -18,7 +19,10 @@ export const useResultPull = create<{ open: boolean; setOpen: (open: boolean) =>
   setOpen: (open) => set({ open })
 }))
 
-/** 손을 뗐을 때 열려 있을지 — 누르기(끌지 않음)는 바꾸고, 끌었으면 RESULT_PULL_PX를 넘었을 때만 바꾼다 */
+/**
+ * 손을 뗐을 때 열려 있을지 — 누르기(끌지 않음)는 바꾸고, 끌었으면 RESULT_PULL_PX를 넘었을 때만 바꾼다.
+ * 누르기는 손을 뗄 때가 아니라 뒤따르는 click에서 바꾼다 (tapGate — 결과 화면의 단추가 그 click을 받지 않게)
+ */
 export function settlePull(wasOpen: boolean, moved: boolean, dy: number): boolean {
   if (!moved) return !wasOpen
   return wasOpen ? dy >= -RESULT_PULL_PX : dy > RESULT_PULL_PX
@@ -50,8 +54,11 @@ export function ResultPull(props: { enabled: boolean; children: ReactNode }): Re
   /** 끄는 동안 덮개가 내려온 길이(px) — 끄지 않을 때 null */
   const [drag, setDrag] = useState<number | null>(null)
   const pointer = useRef<{ id: number; y: number; moved: boolean } | null>(null)
+  const [gate] = useState(tapGate)
   const shown = props.enabled && open
-  useMarkSeenWhile(shown)
+  // 고른 지난 그림을 보고 있는 동안 나온 새 그림은 본 것으로 치지 않는다 (줄의 "새 결과 N장"이 그대로)
+  const held = usePickHeld()
+  useMarkSeenWhile(shown && !held)
 
   if (!props.enabled) return <>{props.children}</>
   const text = pullStripText(g, unseen)
@@ -60,6 +67,7 @@ export function ResultPull(props: { enabled: boolean; children: ReactNode }): Re
   const down = (e: React.PointerEvent<HTMLElement>): void => {
     if (e.button !== 0) return
     pointer.current = { id: e.pointerId, y: e.clientY, moved: false }
+    gate.down()
     e.currentTarget.setPointerCapture?.(e.pointerId)
   }
   const move = (e: React.PointerEvent<HTMLElement>): void => {
@@ -76,13 +84,19 @@ export function ResultPull(props: { enabled: boolean; children: ReactNode }): Re
     if (!p || p.id !== e.pointerId) return
     pointer.current = null
     setDrag(null)
-    setOpen(settlePull(open, p.moved, e.clientY - p.y))
+    gate.up(p.moved)
+    // 누르기는 click에서 바꾼다 — 여기서 열면 뒤따르는 click이 새로 그려진 결과의 단추(바로 저장 등)로 간다
+    if (p.moved) setOpen(settlePull(open, true, e.clientY - p.y))
   }
   const cancel = (): void => {
     pointer.current = null
+    gate.cancel()
     setDrag(null)
   }
-  const handlers = { onPointerDown: down, onPointerMove: move, onPointerUp: up, onPointerCancel: cancel }
+  const click = (): void => {
+    if (gate.click()) setOpen(settlePull(open, false, 0))
+  }
+  const handlers = { onPointerDown: down, onPointerMove: move, onPointerUp: up, onPointerCancel: cancel, onClick: click }
   const progress = g.running && g.total > 0 ? Math.round(((g.done + g.failed) / g.total) * 100) : 0
 
   return (

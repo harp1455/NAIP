@@ -9,12 +9,13 @@ import { CheckSquare, ChevronRight, Copy, File, Folder, FolderPlus, ImageOff, Mo
 import { formatBytes } from '../../project/convert'
 import { useProjects } from '../../project/store'
 import { checkPublicUrl, type UrlCheck } from '../../remote/check'
-import { baseName, isImageKey, joinKey, mimeOfKey, normalizeKey, parentPrefix, publicUrl } from '../../remote/keys'
+import { baseName, dotSegmentKey, isImageKey, joinKey, mimeOfKey, normalizeKey, parentPrefix, publicUrl } from '../../remote/keys'
 import { copyObject, deleteObjects, folderKeys, makeFolder, moveFolder, moveObject, moveObjects, OpError, type BatchResult, type OpsDeps } from '../../remote/ops'
 import { profileLabel, s3For, useR2, type R2Profile } from '../../remote/profiles'
 import { describeS3Error, S3Error, type RemoteObject } from '../../remote/s3'
 import { sha256Hex } from '../../remote/sigv4'
 import { defaultTransport } from '../../remote/transport'
+import { countingTransport } from '../../remote/usage'
 import { getStorage } from '../../storage'
 import type { RemoteRecord } from '../../storage/remote-repo'
 import { copyTextWithToast } from '../../lib/share'
@@ -64,7 +65,7 @@ function errorText(e: unknown): string {
 function RemoteThumb(props: { obj: RemoteObject; record?: RemoteRecord; meta?: Parameters<typeof Thumb>[0]['meta']; publicBase: string; className?: string }): ReactNode {
   const [broken, setBroken] = useState(false)
   if (props.record?.imageId != null && props.meta) return <Thumb meta={props.meta} className={props.className} />
-  if (isImageKey(props.obj.key) && props.publicBase && !broken) {
+  if (isImageKey(props.obj.key) && props.publicBase && !broken && !dotSegmentKey(props.obj.key)) {
     return (
       <img
         src={publicUrl(props.publicBase, props.obj.key)}
@@ -93,7 +94,9 @@ function DetailSheet(props: {
   onClose: () => void
 }): ReactNode {
   const { obj, profile } = props
-  const url = profile.publicBase ? publicUrl(profile.publicBase, obj.key) : ''
+  // . 이나 .. 조각이 든 이름은 주소가 다른 파일로 풀린다 — 주소도 작업도 내주지 않는다
+  const odd = dotSegmentKey(obj.key)
+  const url = profile.publicBase && !odd ? publicUrl(profile.publicBase, obj.key) : ''
   const [check, setCheck] = useState<UrlCheck | null>(null)
   const [busy, setBusy] = useState(false)
   const project = useProjects((s) => (props.record?.projectId ? s.projects.find((x) => x.id === props.record!.projectId) : undefined))
@@ -138,7 +141,8 @@ function DetailSheet(props: {
     if (!url) return
     setBusy(true)
     try {
-      setCheck(await checkPublicUrl(url, { size: obj.size }, defaultTransport()))
+      // 공개 주소 받기도 Class B로 센다 (올린 뒤 확인·연결 테스트와 같게)
+      setCheck(await checkPublicUrl(url, { size: obj.size }, countingTransport(profile.id, defaultTransport(), () => 'B')))
     } finally {
       setBusy(false)
     }
@@ -177,17 +181,22 @@ function DetailSheet(props: {
           {check && <p className={cx('mt-1.5 text-xs', check.ok ? 'text-ok' : 'text-danger')}>{check.message}</p>}
         </div>
       )}
+      {odd && (
+        <p role="alert" className="mt-3 rounded-md bg-danger/15 px-2.5 py-1.5 text-xs text-danger">
+          이름에 . 이나 .. 폴더가 있어 주소가 다른 파일을 가리킵니다. 이 앱에서는 옮기거나 지울 수 없으니 다른 도구로 정리해 주세요.
+        </p>
+      )}
       <div className="mt-3 grid grid-cols-2 gap-2">
-        <Button disabled={busy} onClick={rename}>
+        <Button disabled={busy || odd} onClick={rename}>
           이름 바꾸기
         </Button>
-        <Button disabled={busy} onClick={move}>
+        <Button disabled={busy || odd} onClick={move}>
           옮기기
         </Button>
-        <Button disabled={busy} onClick={copy}>
+        <Button disabled={busy || odd} onClick={copy}>
           복사
         </Button>
-        <Button variant="danger" disabled={busy} onClick={remove}>
+        <Button variant="danger" disabled={busy || odd} onClick={remove}>
           지우기
         </Button>
       </div>
@@ -349,7 +358,15 @@ export default function R2Browser(props: { profileId: string; onClose: () => voi
   const uploadFiles = async (files: readonly File[]): Promise<void> => {
     if (!profile || !files.length) return
     setBusy({ label: '올리기', done: 0, total: files.length })
-    const d = await ops()
+    let d: OpsDeps
+    try {
+      d = await ops()
+    } catch (e) {
+      // 키를 못 읽는 등 연결 오류 — 진행 표시를 지워 아래 단추가 돌아오게
+      setBusy(null)
+      toast(`올리지 못했습니다: ${errorText(e)}`, true)
+      return
+    }
     const clashes: { key: string; bytes: Uint8Array; type: string; sha: string }[] = []
     let ok = 0
     const failed: string[] = []
@@ -525,20 +542,25 @@ export default function R2Browser(props: { profileId: string; onClose: () => voi
           {objects.map((o) => {
             const rec = records.get(o.key)
             const on = selected.has(o.key)
+            const odd = dotSegmentKey(o.key)
             return (
               <li key={o.key}>
                 <button
                   type="button"
                   aria-pressed={selecting ? on : undefined}
-                  onClick={() => (selecting ? toggle(o.key) : setDetail(o))}
+                  onClick={() => (selecting ? !odd && toggle(o.key) : setDetail(o))}
                   className={cx('relative block w-full overflow-hidden rounded-lg border-2 text-left', on ? 'border-accent' : 'border-transparent')}
                 >
                   <RemoteThumb obj={o} record={rec} meta={rec?.imageId != null ? metas.get(rec.imageId) : undefined} publicBase={profile.publicBase} className="aspect-square w-full" />
                   <span className="block truncate px-0.5 pt-0.5 text-[11px]">{baseName(o.key)}</span>
-                  <span className="block truncate px-0.5 text-[10px] text-dim">
-                    {formatBytes(o.size)}
-                    {rec ? ' · 이 앱' : ''}
-                  </span>
+                  {odd ? (
+                    <span className="block truncate px-0.5 text-[10px] text-danger">다룰 수 없는 이름</span>
+                  ) : (
+                    <span className="block truncate px-0.5 text-[10px] text-dim">
+                      {formatBytes(o.size)}
+                      {rec ? ' · 이 앱' : ''}
+                    </span>
+                  )}
                 </button>
               </li>
             )

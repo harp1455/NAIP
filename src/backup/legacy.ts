@@ -1,6 +1,6 @@
 /** 예전 NAIP JSON 백업(설정 탭 "내보내기", app:'naip' version:2) → BackupData (새 복원 흐름으로 열 수 있게) */
 import { stripCredentials } from './credentials'
-import { BackupError, type BackupData } from './types'
+import { BackupError, type BackupData, type BackupItem } from './types'
 
 function isObj(v: unknown): v is Record<string, unknown> {
   return !!v && typeof v === 'object' && !Array.isArray(v)
@@ -20,7 +20,8 @@ export function fromLegacyNaipJson(raw: unknown): BackupData {
   const prompt = v.prompt as Record<string, unknown>
   const { presets, ...current } = prompt
   data.prompt = current
-  if (Array.isArray(presets)) data.presets = { presets: presets as never }
+  // 항목이 객체가 아닌 것은 복원 전에 뺀다 (withoutJunkItems)
+  if (Array.isArray(presets)) data.presets = { presets: presets as BackupItem[] }
   if (isObj(v.characters)) data.characters = v.characters
   if (isObj(v.fragments)) data.fragments = v.fragments
   if (isObj(v.scenes)) data.scenes = v.scenes

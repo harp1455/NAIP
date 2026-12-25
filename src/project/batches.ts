@@ -56,7 +56,8 @@ export function libraryCaption(
 /**
  * 생성하기 전에 알릴 캐릭터 문제 — 라이브러리에서 지운 캐릭터(정체성 프롬프트 없이 축 조각만 간다),
  * 라이브러리·프로젝트 프롬프트가 모두 빈 캐릭터. 이 계획(jobs)에 들어가는 캐릭터만, 이름을 모아 한 줄씩.
- * 대기열에 넣을 때(jobsToBatches)의 알림과 같은 기준이지만, 넣은 뒤가 아니라 시작 단추를 누르기 전에 보인다
+ * 대기열에 넣을 때(jobsToBatches)의 알림과 같은 기준이지만, 넣은 뒤가 아니라 시작 단추를 누르기 전에 보인다.
+ * 라이브러리 캐릭터의 가변 칸(프롬프트 탭에서 잠깐 넣어 둔 표정·복장 등)이 모든 조합에 붙는다는 것도 참고(info)로 알린다
  */
 export function characterWarnings(
   characters: readonly { id: string; libraryId: number | null; name: string; prompt?: string }[],
@@ -66,11 +67,14 @@ export function characterWarnings(
   const used = new Set(jobs.filter((j) => j.count > 0 && j.character).map((j) => j.character!.id))
   const gone: string[] = []
   const empty: string[] = []
+  const variable: string[] = []
   for (const c of characters) {
     if (!used.has(c.id)) continue
     const lib = libraryCaption(c.libraryId, library)
     if (c.libraryId !== null && !lib) gone.push(c.name)
     else if (!joinPrompt(lib?.prompt, c.prompt)) empty.push(c.name)
+    const additional = (library.find((x) => x.id === c.libraryId)?.additional ?? '').replace(/\s+/g, ' ').trim()
+    if (additional) variable.push(`"${c.name}"(${additional.length > 30 ? `${additional.slice(0, 30)}…` : additional})`)
   }
   const out: PlanWarning[] = []
   const names = (list: string[]): string => list.map((n) => `"${n}"`).join(', ')
@@ -86,6 +90,13 @@ export function characterWarnings(
       code: 'characters',
       level: 'warn',
       message: `프롬프트가 빈 캐릭터: ${names(empty)} — 축 조각만 캐릭터 프롬프트로 보냅니다`
+    })
+  }
+  if (variable.length) {
+    out.push({
+      code: 'characters',
+      level: 'info',
+      message: `캐릭터 가변 칸도 모든 조합에 붙습니다: ${variable.join(', ')} — 축과 겹치면 캐릭터에서 비워 주세요`
     })
   }
   return out

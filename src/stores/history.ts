@@ -5,7 +5,8 @@ import { getStorage } from '../storage'
 import { filterToQuery, matchesSearch, searchTerms, searchText, thumbPathFor } from '../storage/history-repo'
 import { forgetLegacy, legacyPending } from '../storage/legacy'
 import { useSettings } from './settings'
-import { forgetAllProjectImages, projectKeptImageIds, UNDO_KEEP_MS, useProjects } from '../project/store' // ── Phase 5
+import { toast } from './toast'
+import { forgetAllProjectImages, projectKeptImageIds, UNDO_KEEP_MS, useProjects } from '../project/store'
 import type { Project } from '../project/types'
 
 /** 한 번에 읽는 장수 (최신순 커서 페이지) */
@@ -33,6 +34,14 @@ function exclusive<T>(fn: () => Promise<T>): Promise<T> {
   const run = writing.then(fn, fn)
   writing = run.catch(() => {})
   return run
+}
+
+/**
+ * 메타데이터 하나를 읽고-고쳐-쓰기를 즐겨찾기·저장 표시와 같은 차례에서 한다 (project/assign.ts 분류 표시).
+ * 이 차례 밖에서 읽고 쓰면 그 사이에 누른 즐겨찾기나 남긴 저장 표시를 옛 meta로 덮어 지운다
+ */
+export function historyWrite<T>(fn: () => Promise<T>): Promise<T> {
+  return exclusive(fn)
 }
 
 /** 뷰어가 넘겨 보는 목록 — 히스토리 탭(필터 적용)에서 열었는지, 결과 탭(최근 목록)에서 열었는지 */
@@ -118,7 +127,7 @@ interface HistoryState {
 const repaired = new Set<number>()
 
 /**
- * ── Phase 5: 넣는 중인 그림과, 프로젝트 분류 표시가 있는데 아직 그 프로젝트에 들어가지 않은 그림 (id → 프로젝트 id, 표시가
+ * 프로젝트: 넣는 중인 그림과, 프로젝트 분류 표시가 있는데 아직 그 프로젝트에 들어가지 않은 그림 (id → 프로젝트 id, 표시가
  * 없으면 null). 보관 한도 정리에서 지우지 않는다 — 생성한 프로젝트 그림은 add가 끝난 뒤에야 조합에 들어가는데
  * (projectItemLanded), 그 사이 따로 넣은 그림(디렉터 도구 결과 등)의 정리가 그것을 지우면 과금한 그림이 사라지고
  * 조합은 지운 그림을 가리킨다
@@ -209,18 +218,46 @@ export function countPruned(
  * 프로젝트를 덮어써 그 그림을 남기던 프로젝트가 사라진다). 한도가 없으면 0
  */
 export async function nextPruneCount(opts: { limit?: number; projects?: readonly Project[] } = {}): Promise<number> {
+  return (await nextPruneIds(opts)).length
+}
+
+/** nextPruneCount 가 세는 그림들의 id */
+async function nextPruneIds(opts: { limit?: number; projects?: readonly Project[] }): Promise<number[]> {
   const limit = opts.limit ?? useSettings.getState().historyLimit
-  if (!(limit > 0)) return 0
+  if (!(limit > 0)) return []
   const { history } = await getStorage()
   const now = Date.now()
   const held = heldUnfav(now)
   // add 는 넣은 뒤의 장수로 센다 (+1), 되돌릴 틈 안의 뺀 그림은 세지 않는다
   const over = (await history.count({})) + 1 - limit - held.length
-  if (over <= 0) return 0
+  if (over <= 0) return []
   const keep = projectKeptImageIds(opts.projects ? { projects: [...opts.projects] } : undefined, now)
   for (const id of freshKeep()) keep.add(id)
   for (const id of held) keep.add(id)
-  return (await history.oldestIds(over, keep)).length
+  return history.oldestIds(over, keep)
+}
+
+/**
+ * 보관 한도를 limit 로 바꾸면 다음 생성 때 지워질 장수와 그중 갤러리에 저장하지 않은 장수 — 설정에서 한도를 낮추기 전에 묻는다
+ * (예전에는 말없이 바뀌고, 다음 생성 한 장에서 수백 장이 원본째 지워졌다)
+ */
+export async function limitPruneRisk(limit: number): Promise<{ total: number; unsaved: number }> {
+  const ids = await nextPruneIds({ limit })
+  if (!ids.length) return { total: 0, unsaved: 0 }
+  const { history } = await getStorage()
+  let unsaved = 0
+  for (let i = 0; i < ids.length; i += 200) for (const m of await history.getMany(ids.slice(i, i + 200))) if (!m.saved) unsaved++
+  return { total: ids.length, unsaved }
+}
+
+/** 보관 한도를 낮추기 전에 물을 글 (지워질 그림이 없으면 null). 셀 수 없으면 risk = null */
+export function limitQuestion(limit: number, risk: { total: number; unsaved: number } | null): string | null {
+  const n = (v: number): string => v.toLocaleString('ko-KR')
+  if (risk && !risk.total) return null
+  const what = risk
+    ? `다음 생성 때 즐겨찾기와 프로젝트 그림(탈락 제외)을 뺀 오래된 이미지 ${n(risk.total)}장이 원본째 앱에서 지워집니다${risk.unsaved ? ` (그중 갤러리에 저장하지 않은 것 ${n(risk.unsaved)}장)` : ''}.`
+    : '지워질 장수를 셀 수 없습니다. 한도를 넘는 오래된 이미지는 다음 생성 때 원본째 앱에서 지워집니다.'
+  return [`히스토리 보관 한도를 ${n(limit)}장으로 낮출까요?`, what, '지운 그림은 되돌릴 수 없습니다.'].join('\n')
 }
 
 /** 여러 장 빼기 전에 물어야 하는지 — 지워질 수 있는 장이 있거나 셀 수 없을 때 (risk = null) */
@@ -401,8 +438,10 @@ export const useHistory = create<HistoryState>()((set, get) => ({
     fresh.set(meta.id, meta.project?.projectId ?? null)
     let stored = false
     try {
-      await (await getStorage()).history.add(meta, blob)
+      const thumbUrl = await (await getStorage()).history.add(meta, blob)
       stored = true
+      // 휴대폰은 방금 쓴 썸네일 파일 주소로 — 목록이 data: 썸네일 글을 들고 있지 않게 (다시 읽은 목록과 같은 모양)
+      if (thumbUrl) meta = { ...meta, thumb: thumbUrl }
       const f = get().filter
       const matches =
         !f ||
@@ -427,8 +466,9 @@ export const useHistory = create<HistoryState>()((set, get) => ({
         }
       })
       // 보관 한도를 넘으면 즐겨찾기를 뺀 오래된 것부터 정리.
-      // ── Phase 5: 프로젝트 그림(탈락 제외)·내보낸 그림은 자동으로 지우지 않는다 — 사용자가 직접 지울 때만
+      // 프로젝트 그림(탈락 제외)·내보낸 그림은 자동으로 지우지 않는다 — 사용자가 직접 지울 때만
       const limit = useSettings.getState().historyLimit
+      // 정리가 실패해도 그림은 이미 저장됐다 — add를 실패로 끝내면 생성이 받은(과금한) 그림을 못 넣은 것으로 보고 멈춘다
       if (limit > 0) {
         // 즐겨찾기 고치기와 차례로 한다 — 여러 장 빼기가 쓰는 도중에 정리가 "남길 그림"을 먼저 읽고 방금 뺀 행을 그 뒤에 고르면
         // 되돌릴 틈 안의 그림을 지운다 (휴대폰은 DB 호출이 한 스레드에서 하나씩 돌아 그 틈이 넓다).
@@ -445,7 +485,9 @@ export const useHistory = create<HistoryState>()((set, get) => ({
           keep.add(meta.id)
           const ids = await (await getStorage()).history.oldestIds(over, keep)
           if (ids.length) await get().remove(ids)
-        })
+          // 한꺼번에 여러 장을 지웠으면 알린다 (한도를 낮춘 뒤 첫 생성 등) — 한 장씩 밀려나는 것은 조용히
+          if (ids.length > 1) toast(`보관 한도(${limit.toLocaleString('ko-KR')}장)를 넘어 오래된 이미지 ${ids.length.toLocaleString('ko-KR')}장을 앱에서 지웠습니다`)
+        }).catch((e: unknown) => console.warn('보관 한도 정리 실패', e))
       }
     } finally {
       // 프로젝트 그림은 조합에 들어갈 때까지 남겨 둔다 (freshKeep이 거둔다)
@@ -456,7 +498,7 @@ export const useHistory = create<HistoryState>()((set, get) => ({
     await (await getStorage()).history.remove(ids)
     // 이전 히스토리 옮기기가 끝나기 전이면 예전 저장소에서도 지운다 — 다음 옮기기에서 되살아나지 않게
     await forgetLegacy(ids).catch((e: unknown) => console.warn('이전 히스토리에서 지우지 못했습니다', e))
-    useProjects.getState().forgetImages(ids) // ── Phase 5: 지운 그림을 프로젝트 조합에서도 뺀다
+    useProjects.getState().forgetImages(ids) // 지운 그림을 프로젝트 조합에서도 뺀다
     for (const id of ids) unfavKept.delete(id)
     const gone = new Set(ids)
     set((s) => {
@@ -476,7 +518,7 @@ export const useHistory = create<HistoryState>()((set, get) => ({
     const moved = (await legacyPending()) ? await history.ids({}) : []
     await history.clear()
     if (moved.length) await forgetLegacy(moved).catch((e: unknown) => console.warn('이전 히스토리에서 지우지 못했습니다', e))
-    forgetAllProjectImages() // ── Phase 5
+    forgetAllProjectImages()
     unfavKept.clear()
     recentGeneration++
     set({ items: [], recent: [], recentHasMore: false, total: 0, hasMore: false, viewing: null, matchCount: get().filter ? 0 : null })
@@ -538,14 +580,18 @@ export async function toggleFavNoted(id: number, say: (text: string, error?: boo
   }
 }
 
-/** 방금 받은 원본의 object URL (최근 40장) — 파일을 다시 읽지 않고 바로 띄운다 */
+/**
+ * 방금 받은 원본의 object URL (최근 PRIMED_MAX장) — 파일을 다시 읽지 않고 바로 띄운다. URL이 살아 있는 동안 원본(장당 1~2MB)이
+ * 메모리에 남으므로 지금 장과 그 앞 장 정도만 둔다 (휴대폰은 그 밖의 원본을 파일 주소로 바로 띄운다)
+ */
 const primed = new Map<number, string>()
+export const PRIMED_MAX = 3
 
 /** 방금 받은 원본을 캐시에 미리 넣어, 결과 화면이 썸네일로 깜빡이지 않고 바로 보이게 한다 */
 export function primeImageUrl(id: number, blob: Blob): void {
   if (primed.has(id)) return
   primed.set(id, URL.createObjectURL(blob))
-  while (primed.size > 40) {
+  while (primed.size > PRIMED_MAX) {
     const [oldId, oldUrl] = primed.entries().next().value as [number, string]
     URL.revokeObjectURL(oldUrl)
     primed.delete(oldId)

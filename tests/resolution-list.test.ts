@@ -317,7 +317,7 @@ describe('backup', () => {
     applyRestorePlan(planRestore(collectStoreData(), incoming, { mode: 'merge' }))
     expect(useSettings.getState().resolutions).toEqual(MINE)
 
-    // 0.14 C4: 지금 목록은 그대로 두고 백업에만 있는 크기를 뒤에 더한다 (예전에는 백업의 크기를 버렸다)
+    // 지금 목록은 그대로 두고 백업에만 있는 크기를 뒤에 더한다 (예전에는 백업의 크기를 버렸다)
     const here = [{ name: '여기', width: 1024, height: 1088 }]
     useSettings.setState({ resolutions: here })
     applyRestorePlan(planRestore(collectStoreData(), incoming, { mode: 'merge' }))

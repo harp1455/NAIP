@@ -211,54 +211,66 @@ public class NaipFilesPlugin extends Plugin {
         });
     }
 
+    /**
+     * 쓰기·마무리·취소는 io 한 줄에서 차례로 한다 — Capacitor 플러그인 스레드(모든 플러그인이 함께 씀)에서 base64를 풀고
+     * 파일에 쓰면 그동안 다른 플러그인 호출(DB 조회·알림 갱신)이 밀린다. 한 줄이라 조각 순서와 닫기 순서는 그대로다
+     */
     @PluginMethod
     public void appendChunk(PluginCall call) {
         String handle = call.getString("handle", "");
-        Writer w = writers.get(handle);
-        if (w == null) {
-            call.reject("열린 파일이 없습니다");
-            return;
-        }
-        try {
-            byte[] bytes = Base64.decode(call.getString("data", ""), Base64.DEFAULT);
-            w.out.write(bytes);
-            w.written += bytes.length;
-            JSObject r = new JSObject();
-            r.put("written", w.written);
-            call.resolve(r);
-        } catch (Exception e) {
-            // 저장 공간 부족 등 — 쓰다 만 파일을 지운다
-            writers.remove(handle);
-            abortWriter(w);
-            call.reject("파일에 쓰지 못했습니다: " + e.getMessage(), e);
-        }
+        String data = call.getString("data", "");
+        io.execute(() -> {
+            Writer w = writers.get(handle);
+            if (w == null) {
+                call.reject("열린 파일이 없습니다");
+                return;
+            }
+            try {
+                byte[] bytes = Base64.decode(data, Base64.DEFAULT);
+                w.out.write(bytes);
+                w.written += bytes.length;
+                JSObject r = new JSObject();
+                r.put("written", w.written);
+                call.resolve(r);
+            } catch (Exception e) {
+                // 저장 공간 부족 등 — 쓰다 만 파일을 지운다
+                writers.remove(handle);
+                abortWriter(w);
+                call.reject("파일에 쓰지 못했습니다: " + e.getMessage(), e);
+            }
+        });
     }
 
     @PluginMethod
     public void closeDocument(PluginCall call) {
         String handle = call.getString("handle", "");
-        Writer w = writers.remove(handle);
-        if (w == null) {
-            call.reject("열린 파일이 없습니다");
-            return;
-        }
-        try {
-            w.out.flush();
-            w.out.close();
-            JSObject r = new JSObject();
-            r.put("size", w.written);
-            call.resolve(r);
-        } catch (Exception e) {
-            deleteDocument(w.uri);
-            call.reject("파일을 마무리하지 못했습니다: " + e.getMessage(), e);
-        }
+        io.execute(() -> {
+            Writer w = writers.remove(handle);
+            if (w == null) {
+                call.reject("열린 파일이 없습니다");
+                return;
+            }
+            try {
+                w.out.flush();
+                w.out.close();
+                JSObject r = new JSObject();
+                r.put("size", w.written);
+                call.resolve(r);
+            } catch (Exception e) {
+                deleteDocument(w.uri);
+                call.reject("파일을 마무리하지 못했습니다: " + e.getMessage(), e);
+            }
+        });
     }
 
     @PluginMethod
     public void abortDocument(PluginCall call) {
-        Writer w = writers.remove(call.getString("handle", ""));
-        if (w != null) abortWriter(w);
-        call.resolve();
+        String handle = call.getString("handle", "");
+        io.execute(() -> {
+            Writer w = writers.remove(handle);
+            if (w != null) abortWriter(w);
+            call.resolve();
+        });
     }
 
     // ── 읽기 ──────────────────────────────────────────────────────────────

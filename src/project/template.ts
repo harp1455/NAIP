@@ -6,9 +6,10 @@
  * - 형식: {index:03} → 001 (숫자는 자릿수만큼 0 채움), {date:YYYY-MM-DD}, {time:HHmm},
  *   {character:upper} / {character:lower}, {character:4} → 앞 4글자. {{ }} 는 글자 그대로
  * - 빈 변수는 옆의 구분자와 함께 사라진다: "{character}_{location}_{index}" + 장소 없음 → "민지_01"
- * - 이름 정리는 lib/native.ts cleanFileName과 같은 규칙(금지 문자 → _, 앞뒤 점·공백 제거, 80자)에
- *   안드로이드·PC 복사용 규칙(제어·방향 문자 제거, NFC 정규화, CON·NUL 같은 예약 이름, UTF-8 바이트 한도)을 더했다
+ * - 이름 정리는 lib/names.ts 규칙(금지 문자 → _, 앞뒤 점·공백 제거, UTF-8 바이트 한도 — 갤러리 저장의 cleanFileName과 같다)에
+ *   안드로이드·PC 복사용 규칙(제어·방향 문자 제거, NFC 정규화, CON·NUL 같은 예약 이름, 글자 수 한도)을 더했다
  */
+import { EXPORT_NAME_BYTES, FORBIDDEN_NAME_CHARS, NAME_EDGES, utf8Prefix } from '../lib/names'
 import type { DuplicatePolicy, IndexScope, NamingSettings } from './types'
 
 export type TemplateValue = string | number | Date | null | undefined
@@ -158,45 +159,30 @@ export interface SanitizeOptions {
   maxBytes?: number
 }
 
-function utf8Length(s: string): number {
-  let n = 0
-  for (const ch of s) {
-    const c = ch.codePointAt(0)!
-    n += c < 0x80 ? 1 : c < 0x800 ? 2 : c < 0x10000 ? 3 : 4
-  }
-  return n
-}
-
 /** 글자 수·바이트 한도에 맞게 자른다 (서로게이트 쌍을 쪼개지 않음) */
 export function truncateName(s: string, maxLength: number, maxBytes: number): string {
-  let out = ''
-  let bytes = 0
-  let count = 0
-  for (const ch of s) {
-    const b = utf8Length(ch)
-    if (count + 1 > maxLength || bytes + b > maxBytes) break
-    out += ch
-    bytes += b
-    count++
-  }
-  return out
+  return utf8Prefix(s, maxBytes, maxLength)
 }
 
-const TRIM_EDGES = /^[.\s]+|[.\s]+$/g
+/** 이모지 사이가 아닌 ZWJ (remote/keys.ts와 같은 규칙) */
+const STRAY_ZWJ = /(?<![\p{Extended_Pictographic}\u{fe0f}\u{1f3fb}-\u{1f3ff}])\u200d|\u200d(?!\p{Extended_Pictographic})/gu
 
 /** 파일·폴더 이름 한 단계를 안드로이드(와 PC)에서 안전하게 */
 export function sanitizeName(name: string, opts: SanitizeOptions = {}): string {
   const maxLength = Math.max(1, opts.maxLength ?? 80)
-  const maxBytes = Math.max(4, opts.maxBytes ?? 200)
+  const maxBytes = Math.max(4, opts.maxBytes ?? EXPORT_NAME_BYTES)
   let s = name
     .normalize('NFC')
-    // 보이지 않는 폭 없는 문자·방향 제어 문자·BOM
-    .replace(/[\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g, '')
+    // 보이지 않는 폭 없는 문자·방향 제어 문자·BOM — 이모지 사이의 ZWJ(U+200D)는 남긴다 (👨‍❤️‍👨가 쪼개지지 않게)
+    .replace(/[\u200b\u200c\u200e\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g, '')
+    .replace(STRAY_ZWJ, '')
     // cleanFileName과 같은 금지 문자 (+ DEL)
-    .replace(/[\\/:*?"<>|\u0000-\u001f\u007f]/g, '_')
+    .replace(FORBIDDEN_NAME_CHARS, '_')
+    .replace(/\u007f/g, '_')
     .replace(/\s+/g, ' ')
-    .replace(TRIM_EDGES, '')
-  s = truncateName(s, maxLength, maxBytes).replace(TRIM_EDGES, '')
+    .replace(NAME_EDGES, '')
+  // 잘라서 끝에 남은 ZWJ도 걷는다
+  s = truncateName(s, maxLength, maxBytes).replace(STRAY_ZWJ, '').replace(NAME_EDGES, '')
   if (RESERVED.test(s)) s = `${s}_`
   return s
 }
@@ -213,6 +199,11 @@ export interface NamingItem {
   comboKey?: string
   /** 지난번에 내보낸 경로 — 같은 경로로 다시 내보내는 것은 충돌이 아니라 갱신 */
   previousPath?: string
+  /**
+   * previousPath는 이름만 이어 쓴다 — 그 경로에 있는 파일은 이 그림의 것이 아니다 (ZIP으로만 받은 그림을 갤러리에 저장할 때).
+   * 기기에 같은 경로의 파일이 있으면 갱신이 아니라 겹침으로 본다
+   */
+  previousNameOnly?: boolean
 }
 
 export type PathStatus = 'ok' | 'renamed' | 'update' | 'overwrite' | 'skip' | 'error'
@@ -303,7 +294,7 @@ export function previewPaths(
 ): NamingPreview {
   const sep = settings.separator
   // 구분자는 이름 정리(sanitizeName)가 끝난 뒤의 중복 접미사·빈 이름 대체에도 쓰이니 금지 문자를 미리 걷는다 ('/'면 폴더가 생긴다)
-  const safeSep = sep.replace(/[\\/:*?"<>|\u0000-\u001f\u007f]/g, '_')
+  const safeSep = sep.replace(FORBIDDEN_NAME_CHARS, '_').replace(/\u007f/g, '_')
   const separators = `${sep}_- .`
   const transform = settings.replaceSpaces ? (v: string): string => v.trim().replace(/\s+/g, sep || ' ') : undefined
   const sanitize = { maxLength: settings.maxLength }
@@ -364,7 +355,7 @@ export function previewPaths(
     let status: PathStatus = 'ok'
     let conflictWith: number | string | undefined
     const owner = taken.get(pathKey(path))
-    const own = item.previousPath !== undefined && pathKey(item.previousPath) === pathKey(path)
+    const own = !item.previousNameOnly && item.previousPath !== undefined && pathKey(item.previousPath) === pathKey(path)
     if (own && (owner === undefined || owner === 'existing')) {
       status = 'update'
     } else if (owner !== undefined) {

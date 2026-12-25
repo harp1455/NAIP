@@ -5,6 +5,7 @@
 import { useMemo, useState, type ReactNode } from 'react'
 import { AlertTriangle, ChevronLeft, ChevronRight, Copy, FolderKanban, Pencil, Plus, Square, Trash2 } from 'lucide-react'
 import { useBackClose } from '../../lib/back'
+import * as db from '../../lib/db'
 import { cx } from '../../lib/util'
 import {
   PROJECT_MODE_LABEL,
@@ -19,10 +20,16 @@ import {
   type Project,
   type ProjectMode
 } from '../../project'
+import { projectImageIdSet, projectImageUse } from '../../project/imageUse'
+import { exportsToDevice } from '../../project/save'
+import { keepImagesForUndo, projectKeptImageIds } from '../../project/store'
+import { resetRuntime } from '../../project/model'
 import { useGeneration } from '../../stores/generation'
+import { toast } from '../../stores/toast'
 import { usePrompt } from '../../stores/prompt'
 import { useSettings } from '../../stores/settings'
-import { Button, Empty, IconButton, Sheet, TextInput } from '../ui'
+import { Button, Empty, IconButton, Row, Sheet, TextInput, Toggle } from '../ui'
+import { confirmStopWork } from '../remote/stopWork'
 import { formatDate, ProgressBar, Segmented, useKept } from './common'
 import { GuideIntro } from './Guide'
 import { MatrixView } from './MatrixView'
@@ -51,13 +58,14 @@ function NameSheet(props: {
   initial: string
   hint?: string
   action: string
-  /** 새 프로젝트면 작업 방식도 고른다 */
+  /** 새 프로젝트면 작업 방식도 고른다 (생성 방식이면 프롬프트 탭의 고정 프롬프트·네거티브를 가져올지도 — 기본 켬) */
   withMode?: boolean
-  onSave: (name: string, mode: ProjectMode) => void
+  onSave: (name: string, mode: ProjectMode, withPrompt: boolean) => void
   onClose: () => void
 }): ReactNode {
   const [name, setName] = useState(props.initial)
   const [mode, setMode] = useState<ProjectMode>('generate')
+  const [withPrompt, setWithPrompt] = useState(true)
   return (
     <Sheet
       title={props.title}
@@ -68,7 +76,7 @@ function NameSheet(props: {
           className="flex-1"
           disabled={!name.trim()}
           onClick={() => {
-            props.onSave(name.trim(), mode)
+            props.onSave(name.trim(), mode, !!props.withMode && mode === 'generate' && withPrompt)
             props.onClose()
           }}
         >
@@ -79,6 +87,13 @@ function NameSheet(props: {
       <div className="flex flex-col gap-3">
         <TextInput label="프로젝트 이름" value={name} onChange={setName} placeholder="예: 봄 이벤트 표정 세트" />
         {props.withMode && <ModePicker titled value={mode} onChange={setMode} />}
+        {props.withMode && mode === 'generate' && (
+          <div className="rounded-lg border border-line bg-field px-3">
+            <Row label="프롬프트 탭의 프롬프트 가져오기" hint="고정 프롬프트 → 화풍, 네거티브 → 공통 네거티브">
+              <Toggle label="프롬프트 탭의 프롬프트 가져오기" checked={withPrompt} onChange={setWithPrompt} />
+            </Row>
+          </div>
+        )}
         {props.hint && (!props.withMode || mode === 'generate') && <p className="text-xs text-dim">{props.hint}</p>}
       </div>
     </Sheet>
@@ -132,7 +147,8 @@ function GenerateCardBody(props: { project: Project }): ReactNode {
   const p = props.project
   const { totals, guide } = useMemo(() => {
     const m = expandMatrix(p)
-    return { totals: m.tooMany ? null : matrixTotals(p, m), guide: projectGuide(p, m) }
+    const device = exportsToDevice(p)
+    return { totals: m.tooMany ? null : matrixTotals(p, m, device), guide: projectGuide(p, m, device) }
   }, [p])
   const next = guide.actions[0]
   const images = Object.values(p.items).reduce((n, i) => n + i.images.length, 0)
@@ -159,33 +175,73 @@ function GenerateCardBody(props: { project: Project }): ReactNode {
   )
 }
 
+/**
+ * 지운 프로젝트를 되살린다 (삭제 알림의 되돌리기). 그사이 히스토리에서 지워진 그림은 빼고 넣는다 —
+ * 지운 프로젝트에는 히스토리 삭제가 닿지 않으니 그대로 넣으면 없는 그림을 가리킨다
+ */
+export async function restoreDeletedProject(p: Project): Promise<void> {
+  const s = useProjects.getState()
+  if (s.projects.some((x) => x.id === p.id)) return
+  useProjects.setState({ projects: [...s.projects, p] })
+  const ids = [...projectImageIdSet([p])]
+  if (!ids.length) return
+  const have = new Set((await db.getMetas(ids)).map((m) => m.id))
+  const gone = ids.filter((id) => !have.has(id))
+  if (gone.length) useProjects.getState().forgetImages(gone)
+}
+
 function ProjectCardActions(props: { project: Project; onRename: () => void }): ReactNode {
   const p = props.project
   const s = useProjects.getState()
+  // 휴지통은 왼쪽 끝에 따로 — 바로 옆 복제를 누르려다 지우지 않게
   return (
-    <div className="flex justify-end gap-0.5 border-t border-line px-1 py-0.5">
+    <div className="flex items-center gap-0.5 border-t border-line px-1 py-0.5">
+      <IconButton
+        label={`${p.name} 삭제`}
+        onClick={() => {
+          // 대기·생성 중인 장이 있으면 함께 취소할지 묻는다 — 그대로 두면 지운 프로젝트의 그림이 계속 생성(과금)된다
+          const busy = Object.values(p.items).reduce((n, i) => n + i.queued + i.generating, 0)
+          const loss = projectImageUse(projectImageIdSet([p]), [p])[0]
+          if (!window.confirm(deleteProjectQuestion(p.name, busy, useSettings.getState().historyLimit, loss))) return
+          if (!confirmStopWork(p.id)) return
+          let cancelled = false
+          if (busy && window.confirm(`대기·생성 중인 ${busy}장도 취소할까요?\n취소하지 않으면 계속 생성(과금)되어 히스토리에만 남습니다.`)) {
+            useGeneration.getState().cancelProject(p.id)
+            cancelled = true
+          }
+          const kept = useProjects.getState().projects.find((x) => x.id === p.id) ?? p
+          // 되돌릴 틈 동안은 이 프로젝트가 남기던 그림을 보관 한도 정리에서 지우지 않는다
+          keepImagesForUndo(projectKeptImageIds({ projects: [kept] }))
+          s.remove(p.id)
+          toast(`"${p.name}" 프로젝트를 삭제했습니다`, false, {
+            label: '되돌리기',
+            // 취소한 대기·생성 장수는 되살리지 않는다 (앱을 다시 열 때처럼 0으로)
+            run: () => void restoreDeletedProject(cancelled || !busy ? resetRuntime(kept) : kept)
+          })
+        }}
+      >
+        <Trash2 size={16} className="text-danger" />
+      </IconButton>
+      <span className="flex-1" />
       <IconButton label={`${p.name} 이름 바꾸기`} onClick={props.onRename}>
         <Pencil size={16} />
       </IconButton>
       <IconButton label={`${p.name} 복제`} onClick={() => s.duplicate(p.id)}>
         <Copy size={16} />
       </IconButton>
-      <IconButton
-        label={`${p.name} 삭제`}
-        onClick={() => {
-          // 대기·생성 중인 장이 있으면 함께 취소할지 묻는다 — 그대로 두면 지운 프로젝트의 그림이 계속 생성(과금)된다
-          const busy = Object.values(p.items).reduce((n, i) => n + i.queued + i.generating, 0)
-          if (!window.confirm(deleteProjectQuestion(p.name, busy, useSettings.getState().historyLimit))) return
-          if (busy && window.confirm(`대기·생성 중인 ${busy}장도 취소할까요?\n취소하지 않으면 계속 생성(과금)되어 히스토리에만 남습니다.`)) {
-            useGeneration.getState().cancelProject(p.id)
-          }
-          s.remove(p.id)
-        }}
-      >
-        <Trash2 size={16} className="text-danger" />
-      </IconButton>
     </div>
   )
+}
+
+/**
+ * 새 프로젝트 — 프롬프트 탭의 모델·해상도·샘플링 설정으로 시작하고, withPrompt면 고정 프롬프트·네거티브도 화풍·공통 네거티브로
+ * (프롬프트 탭에서 다듬은 것을 그대로 — 빈 화풍으로 시작해 밋밋한 그림이 나오지 않게)
+ */
+export function createFromScreen(name: string, mode: ProjectMode, withPrompt: boolean): string {
+  const screen = usePrompt.getState()
+  const id = useProjects.getState().create(name, { ...screen.params }, mode)
+  if (withPrompt) useProjects.getState().patch(id, { stylePrompt: screen.base.trim(), negative: screen.negative.trim() })
+  return id
 }
 
 function ProjectList(): ReactNode {
@@ -237,7 +293,7 @@ function ProjectList(): ReactNode {
           action="만들기"
           withMode
           hint="지금 프롬프트 화면의 모델·해상도·샘플링 설정으로 시작합니다 (나중에 바꿀 수 있습니다). 만든 뒤 캐릭터와 축(표정·의상 …)을 넣습니다."
-          onSave={(name, mode) => useProjects.getState().create(name, { ...usePrompt.getState().params }, mode)}
+          onSave={createFromScreen}
           onClose={() => setCreating(false)}
         />
       )}

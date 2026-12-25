@@ -81,10 +81,10 @@ export function fragmentLibrary(): FragmentLibrary {
 export function fragmentSourceFrom(lib: FragmentLibrary): FragmentSource {
   const map = new Map<string, string[]>()
   for (const f of lib.fragments) {
-    // 주석 줄과 꺼 둔 구간(/* … */)은 빼고 줄마다 하나
+    // 주석 줄과 꺼 둔 구간(/* … */)은 빼고 줄마다 하나 — 줄 앞뒤 쉼표도 뺀다 ("red hair,"가 "…, , blue eyes"가 되지 않게)
     const lines = removeComments(f.content)
       .split('\n')
-      .map((l) => l.trim())
+      .map((l) => l.replace(/^[\s,]+|[\s,]+$/g, ''))
       .filter(Boolean)
     const full = normalizeFragmentPath(fragmentPath(f, lib.folders))
     map.set(full, lines)

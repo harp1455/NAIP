@@ -10,7 +10,7 @@
  *   그 배치는 돌지 않으므로, 저장된 대기열을 읽을 때(loadResume) 보내지 않은 장을 다시 대기로 센다.
  */
 import { create } from 'zustand'
-import { createJSONStorage, persist, type StateStorage } from 'zustand/middleware'
+import { persist, type PersistStorage, type StateStorage, type StorageValue } from 'zustand/middleware'
 import { toast } from '../stores/toast'
 import {
   AXIS_TEMPLATES,
@@ -90,6 +90,8 @@ interface ProjectsState {
 
   // ── 선별
   setMarks: (projectId: string, key: string, ids: number[], mark: CurationMark) => void
+  /** 여러 장의 표시를 한 번에 — 되돌릴 기록을 돌려주고(바뀐 게 없으면 null), 탈락시킨 그림은 되돌릴 틈 동안 남긴다 */
+  markImages: (projectId: string, key: string, ids: readonly number[], mark: CurationMark) => cur.MarkUndo | null
   setRepresentative: (projectId: string, key: string, id: number | null) => void
   replaceAdopted: (projectId: string, key: string, oldId: number, newId: number) => void
   setRedo: (projectId: string, key: string, on: boolean) => void
@@ -105,13 +107,13 @@ interface ProjectsState {
   setCodes: (projectId: string, codes: readonly { key: string; slot: number; code: string }[]) => void
   /**
    * onDevice: 경로가 기기의 파일 하나(갤러리) — 다른 조합에서 같은 경로를 가리키던 기록도 지운다
-   * (ZIP은 내보낼 때마다 다른 파일이라 그대로 둔다)
+   * (ZIP은 내보낼 때마다 다른 파일이라 그대로 둔다). zip: ZIP 안 경로 — 기록에 zip 표시를 붙인다 (curation.markExported)
    */
   markExported: (
     projectId: string,
     done: readonly { key: string; imageId: number; path: string; bytes?: number }[],
     counters?: Record<string, number>,
-    opts?: { onDevice?: boolean }
+    opts?: { onDevice?: boolean; zip?: boolean }
   ) => void
   /** 히스토리에서 지운 그림을 모든 프로젝트에서 뺀다 */
   forgetImages: (historyIds: number[]) => void
@@ -121,6 +123,8 @@ interface ProjectsState {
   /** 그림 넣기 — 넣은 장수와 이미 있어 건너뛴 장수 */
   addPicks: (projectId: string, list: readonly sort.NewPick[]) => { added: number; duplicates: number }
   patchPick: (projectId: string, imageId: number, patch: sort.PickPatch) => void
+  /** 여러 장을 한 번에 (sort.patchPicks). 뺌으로 바꾼 그림은 되돌릴 틈 동안 보관 한도 정리에서 남긴다 */
+  patchPicks: (projectId: string, list: readonly { id: number; patch: sort.PickPatch }[]) => void
   /** 프로젝트에서만 뺀다 (원본은 그대로) */
   removePicks: (projectId: string, imageIds: readonly number[]) => void
   markPicksExported: (projectId: string, done: readonly { id: number; path: string; bytes?: number; zip?: boolean }[]) => void
@@ -180,6 +184,92 @@ function storage(): StateStorage {
 
 type Persisted = Pick<ProjectsState, 'projects' | 'activeId' | 'presets' | 'protocolPresets'>
 
+/** 프로젝트 기록 쓰기를 모으는 시간 — 마지막 변경 뒤 이만큼 조용하면 쓴다 */
+export const PROJECTS_WRITE_DELAY_MS = 400
+/** 바뀌는 것이 이어져도(내보내기·빠른 선별) 이보다 오래 미루지 않는다 */
+export const PROJECTS_WRITE_MAX_WAIT_MS = 1000
+
+/**
+ * 쓰기를 모아서 하는 JSON 저장소. zustand persist는 set마다(바뀐 것이 없어도) 상태 전체를 JSON으로 만들어 쓰는데,
+ * 프로젝트 기록은 수천 장이면 수 MB라 한 번에 수십~수백 ms가 든다 (생성 한 장에 2~3번, 내보내기·선별 한 번마다).
+ * - 마지막 변경 뒤 delayMs 조용하면 한 번 쓴다 (이어서 바뀌어도 maxWaitMs보다 미루지 않는다)
+ * - 지난번에 받은 상태와 칸마다 같은 것(바뀐 것이 없는 set)은 쓰지 않는다
+ * - 앱이 뒤로 가거나 닫힐 때(visibilitychange·pagehide)는 바로 쓴다
+ * 아직 쓰지 않은 값은 getItem이 돌려준다 (다시 불러와도 최근 변경이 보인다)
+ */
+export function deferredJsonStorage<S extends object>(
+  base: StateStorage,
+  opts: { delayMs?: number; maxWaitMs?: number } = {}
+): PersistStorage<S, void> & { flush: () => void } {
+  const delayMs = opts.delayMs ?? PROJECTS_WRITE_DELAY_MS
+  const maxWaitMs = opts.maxWaitMs ?? PROJECTS_WRITE_MAX_WAIT_MS
+  const pending = new Map<string, StorageValue<S>>()
+  const last = new Map<string, StorageValue<S>>()
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let firstAt = 0
+  const same = (a: StorageValue<S> | undefined, b: StorageValue<S>): boolean => {
+    if (!a || a.version !== b.version) return false
+    const ka = Object.keys(a.state)
+    const kb = Object.keys(b.state)
+    return ka.length === kb.length && kb.every((k) => (a.state as Record<string, unknown>)[k] === (b.state as Record<string, unknown>)[k])
+  }
+  const flush = (): void => {
+    clearTimeout(timer)
+    timer = undefined
+    const list = [...pending]
+    pending.clear()
+    for (const [name, value] of list) {
+      let text: string
+      try {
+        text = JSON.stringify(value)
+      } catch (e) {
+        console.warn('프로젝트 기록을 글로 바꾸지 못했습니다', e)
+        continue
+      }
+      // base는 guardedStorage — 저장 한도 초과 등은 알리고 넘어간다
+      void base.setItem(name, text)
+    }
+  }
+  return {
+    flush,
+    getItem: (name) => {
+      const p = pending.get(name)
+      if (p) return p
+      const read = (raw: string | null): StorageValue<S> | null => (raw === null ? null : (JSON.parse(raw) as StorageValue<S>))
+      const raw = base.getItem(name)
+      return raw !== null && typeof raw === 'object' ? Promise.resolve(raw).then(read) : read(raw)
+    },
+    setItem: (name, value) => {
+      if (same(pending.get(name) ?? last.get(name), value)) return
+      last.set(name, value)
+      const now = Date.now()
+      if (!pending.size) firstAt = now
+      pending.set(name, value)
+      clearTimeout(timer)
+      timer = setTimeout(flush, Math.max(0, Math.min(delayMs, firstAt + maxWaitMs - now)))
+    },
+    removeItem: (name) => {
+      pending.delete(name)
+      last.delete(name)
+      void base.removeItem(name)
+    }
+  }
+}
+
+const projectsStorage = deferredJsonStorage<Persisted>(storage())
+
+/** 모아 둔 프로젝트 기록을 지금 쓴다 (앱이 뒤로 갈 때 저절로 부른다) */
+export function flushProjectsStorage(): void {
+  projectsStorage.flush()
+}
+
+if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') flushProjectsStorage()
+  })
+}
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') window.addEventListener('pagehide', flushProjectsStorage)
+
 /**
  * 이 실행(앱 프로세스)에서 조합에 넣은 그림 id — 디스크의 프로젝트 기록에 닿았는지 알 수 없다.
  * 빠진 그림 찾기의 시작점(project/queue.ts adoptCutoff)은 이것을 빼고 정한다: 앱을 연 뒤 늦게 도는 찾기가 이번 실행에
@@ -199,6 +289,11 @@ const undoKept = new Map<number, number>()
 export const UNDO_KEEP_MS = 2 * 60_000
 function keepForUndo(undos: readonly cur.MarkUndo[], now = Date.now()): void {
   for (const u of undos) for (const c of u.changes) if (c.to === 'rejected') undoKept.set(c.id, now + UNDO_KEEP_MS)
+}
+
+/** 프로젝트를 지운 뒤 되돌릴 틈 동안 그 프로젝트가 남기던 그림도 보관 한도 정리에서 지우지 않는다 (되살렸는데 그림이 없지 않게) */
+export function keepImagesForUndo(ids: Iterable<number>, now = Date.now()): void {
+  for (const id of ids) undoKept.set(id, now + UNDO_KEEP_MS)
 }
 
 export const useProjects = create<ProjectsState>()(
@@ -352,6 +447,16 @@ export const useProjects = create<ProjectsState>()(
           ),
 
         setMarks: (projectId, key, ids, mark) => item(projectId, key, (i) => cur.setMarks(i, ids, mark)),
+        markImages: (projectId, key, ids, mark) => {
+          let undo: cur.MarkUndo | null = null
+          item(projectId, key, (i) => {
+            const r = cur.markImages(i, ids, mark)
+            if (r.undo.changes.length) undo = r.undo
+            return r.item
+          })
+          if (undo) keepForUndo([undo])
+          return undo
+        },
         setRepresentative: (projectId, key, id) => item(projectId, key, (i) => cur.setRepresentative(i, id)),
         replaceAdopted: (projectId, key, oldId, newId) => item(projectId, key, (i) => cur.replaceAdopted(i, oldId, newId)),
         setRedo: (projectId, key, on) =>
@@ -411,7 +516,7 @@ export const useProjects = create<ProjectsState>()(
           update(projectId, (p) => {
             const at = Date.now()
             let next = done.reduce(
-              (acc, d) => model.withItem(acc, d.key, (i) => cur.markExported(i, d.imageId, d.path, at, d.bytes)),
+              (acc, d) => model.withItem(acc, d.key, (i) => cur.markExported(i, d.imageId, d.path, at, d.bytes, !!opts?.zip)),
               p
             )
             if (opts?.onDevice) {
@@ -427,23 +532,26 @@ export const useProjects = create<ProjectsState>()(
           }),
         forgetImages: (historyIds) => {
           const ids = new Set(historyIds)
-          set((s) => ({
-            projects: s.projects.map((p) => {
+          set((s) => {
+            // 그 그림이 어느 프로젝트에도 없으면(보관 한도 정리 대부분) 아무것도 바꾸지 않는다 — 새 목록을 만들면 다시 그리고 저장한다
+            let any = false
+            const projects = s.projects.map((p) => {
               let changed = false
-              let picks = p.picks
-              if (picks?.some((x) => ids.has(x.id))) {
-                picks = picks.filter((x) => !ids.has(x.id))
-                changed = true
-              }
+              // 넣은 그림에서 빼기 — 그 그림이 쓰던 이미지 코드는 비워 둔다 (sort.removePicks)
+              const base = sort.removePicks(p, historyIds)
+              if (base !== p) changed = true
               const items = { ...p.items }
               for (const [k, it] of Object.entries(p.items)) {
                 if (!it.images.some((img) => ids.has(img.id))) continue
                 items[k] = cur.removeImages(it, historyIds)
                 changed = true
               }
-              return changed ? { ...p, items, ...(picks ? { picks } : {}), updatedAt: Date.now() } : p
+              if (!changed) return p
+              any = true
+              return { ...base, items, updatedAt: Date.now() }
             })
-          }))
+            return any ? { projects } : s
+          })
         },
 
         setMode: (projectId, mode) =>
@@ -458,6 +566,11 @@ export const useProjects = create<ProjectsState>()(
           return out
         },
         patchPick: (projectId, imageId, patch) => update(projectId, (p) => sort.patchPick(p, imageId, patch)),
+        patchPicks: (projectId, list) => {
+          update(projectId, (p) => sort.patchPicks(p, list))
+          const now = Date.now()
+          for (const x of list) if (x.patch.mark === 'dropped') undoKept.set(x.id, now + UNDO_KEEP_MS)
+        },
         removePicks: (projectId, imageIds) => update(projectId, (p) => sort.removePicks(p, imageIds)),
         markPicksExported: (projectId, done) => update(projectId, (p) => sort.markPicksExported(p, done)),
         assignPickCodes: (projectId) => update(projectId, (p) => sort.assignPickCodes(p)),
@@ -477,7 +590,11 @@ export const useProjects = create<ProjectsState>()(
         removePreset: (id) =>
           set((s) => ({
             presets: s.presets.filter((p) => p.id !== id),
-            projects: s.projects.map((p) => (p.convertPresetId === id ? { ...p, convertPresetId: null } : p))
+            projects: s.projects.map((p) =>
+              p.convertPresetId === id || p.sortExportPresetId === id
+                ? { ...p, ...(p.convertPresetId === id ? { convertPresetId: null } : {}), ...(p.sortExportPresetId === id ? { sortExportPresetId: null } : {}) }
+                : p
+            )
           })),
         saveProtocolPreset: (name, settings) => {
           const clean = name.trim() || '이름 없는 프로토콜'
@@ -493,7 +610,7 @@ export const useProjects = create<ProjectsState>()(
     {
       name: 'naip-projects',
       version: 1,
-      storage: createJSONStorage(storage),
+      storage: projectsStorage,
       partialize: (s): Persisted => ({ projects: s.projects, activeId: s.activeId, presets: s.presets, protocolPresets: s.protocolPresets }),
       // 빠진 칸 채우기 + 대기·생성 중 장수 초기화 (저장된 대기열의 장은 loadResume이 다시 센다)
       merge: (persisted, current) => {

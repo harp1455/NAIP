@@ -10,12 +10,13 @@
  * - zip: 폴더 구조를 그대로 담은 ZIP 하나 (휴대폰은 저장할 곳을 고르고, 브라우저는 내려받기)
  */
 import * as db from '../lib/db'
-import { listSavedImages, OverwriteDeniedError, saveImageAt, saveTextAt } from '../lib/native'
-import { stripMetadata } from '../lib/strip'
+import { isNative, listSavedImages, OverwriteDeniedError, saveImageAt, saveTextAt } from '../lib/native'
+import { keepsOriginal, outputFormat, outputRule, prepareOutput, withExt } from '../lib/output'
 import { createFile } from '../backup/files'
+import { saveStoredImageAt } from '../storage/export'
 import { BufferedSink } from '../backup/io'
 import { writeZip, type ZipEntryInput } from '../backup/zip/writer'
-import { FORMAT_EXT, convertInWorker, formatBytes, type ConvertResult } from './convert'
+import { formatBytes, type ConvertResult } from './convert'
 import {
   assetVars,
   characterCodes,
@@ -30,13 +31,29 @@ import {
   type ExportPlanEntry
 } from './export'
 import { buildManifest } from './manifest'
-import { presetToConvertOptions } from './presets'
 import { useProjects } from './store'
 import { pathKey, sanitizeName } from './template'
 import type { PlatformPreset, Project } from './types'
 
 /** r2: 외부 저장소 — 실제 올리기는 src/remote/uploader.ts (이 파일의 runExport는 gallery·zip만) */
 export type ExportTarget = 'gallery' | 'zip' | 'r2'
+
+/**
+ * 프로젝트의 저장할 곳 — 마지막으로 고른 곳(이 기기에서 쓸 수 있으면), 아니면 고를 수 있는 첫 곳(휴대폰 갤러리 · 브라우저 ZIP).
+ * 프로젝트에 적어 두어 앱을 다시 열어도 그대로다
+ */
+export function projectExportTarget(project: Pick<Project, 'exportTarget'>, available: readonly ExportTarget[]): ExportTarget {
+  return project.exportTarget && available.includes(project.exportTarget) ? project.exportTarget : (available[0] ?? 'zip')
+}
+
+/**
+ * 내보내기 완료를 휴대폰 갤러리에 저장한 것으로만 셀지 — 이 프로젝트의 저장할 곳이 갤러리일 때 (휴대폰에서 고르지 않았으면 갤러리).
+ * ZIP·R2로 받는 프로젝트와 브라우저(갤러리 없음)는 ZIP으로 받은 그림도 완료다 — 행렬·안내가 그 저장할 곳의
+ * "아직 안 내보낸 것만"(buildExportPlan의 device)과 같은 수를 센다
+ */
+export function exportsToDevice(project: Pick<Project, 'exportTarget'>, native = isNative): boolean {
+  return native && projectExportTarget(project, ['gallery', 'zip', 'r2']) === 'gallery'
+}
 
 export interface ExportSettings {
   target: ExportTarget
@@ -63,8 +80,8 @@ export function exportPreset(project: Project, presets: readonly PlatformPreset[
 
 /** 계획에 넘길 확장자 — 프리셋 형식, 메타데이터 제거면 PNG, 아니면 원본 그대로(그림마다) */
 export function exportExt(project: Project, preset: PlatformPreset | null): string | undefined {
-  if (preset) return FORMAT_EXT[preset.format]
-  return project.exportStripMeta ? 'png' : undefined
+  const rule = outputRule(preset, project.exportStripMeta)
+  return keepsOriginal(rule) ? undefined : outputFormat(rule, '').ext
 }
 
 /** 이 기기에 이미 있는 파일 (갤러리 저장일 때만 — 이 앱이 만든 것만 보인다) */
@@ -79,7 +96,8 @@ export function buildExportPlan(project: Project, presets: readonly PlatformPres
     ...(ext ? { ext } : {}),
     existing,
     onlyNotExported: s.onlyNotExported,
-    renameExported: s.renameExported
+    renameExported: s.renameExported,
+    device: s.target === 'gallery'
   })
 }
 
@@ -101,15 +119,10 @@ function joinPath(folder: string, file: string): string {
 }
 
 /** 보낸 프롬프트 (메인 | 캐릭터: 프롬프트 …) — 목록의 prompt 열 */
-function sentPrompt(m: db.HistoryMeta): string {
+function sentPrompt(m: Pick<db.HistoryMeta, 'prompt' | 'sent'>): string {
   const sent = m.sent
   if (!sent) return m.prompt
   return [sent.prompt, ...sent.chars.map((c) => (c.name ? `${c.name}: ${c.prompt}` : c.prompt))].filter(Boolean).join(' | ')
-}
-
-function withExt(fileName: string, ext: string): string {
-  const dot = fileName.lastIndexOf('.')
-  return `${dot > 0 ? fileName.slice(0, dot) : fileName}.${ext}`
 }
 
 /**
@@ -188,6 +201,46 @@ interface Prepared {
   out?: ConvertResult
 }
 
+/** 한 번에 읽는 장수 — 목록의 prompt 열에 쓸 것만 (행 전체를 장마다 따로 읽지 않는다) */
+const PROMPT_CHUNK = 100
+
+type PromptInfo = Pick<db.HistoryMeta, 'id' | 'prompt' | 'mime' | 'sent'>
+
+/**
+ * 내보낼 순서(ids)대로 프롬프트·MIME을 조금씩 미리 읽는다 — 처음 묻는 id가 든 묶음을 한 번에 읽고, 없는 id는 null.
+ * 읽기에 실패하면 그 묶음은 빈 것으로 본다 (목록의 prompt 열만 비고, 내보내기는 이어 간다)
+ */
+export function promptLookup(ids: readonly number[], load: (ids: number[]) => Promise<PromptInfo[]> = db.getPrompts) {
+  const at = new Map<number, number>()
+  ids.forEach((id, i) => {
+    if (!at.has(id)) at.set(id, i)
+  })
+  const known = new Map<number, PromptInfo | null>()
+  const loading = new Map<number, Promise<void>>()
+  return async (id: number): Promise<PromptInfo | null> => {
+    if (known.has(id)) return known.get(id)!
+    const i = at.get(id)
+    const part = i === undefined ? [id] : ids.slice(i - (i % PROMPT_CHUNK), i - (i % PROMPT_CHUNK) + PROMPT_CHUNK)
+    const key = i === undefined ? -1 - id : Math.floor(i / PROMPT_CHUNK)
+    let job = loading.get(key)
+    if (!job) {
+      job = load([...part]).then(
+        (rows) => {
+          for (const pid of part) if (!known.has(pid)) known.set(pid, null)
+          for (const r of rows) known.set(r.id, r)
+        },
+        (e: unknown) => {
+          console.warn('내보낼 그림의 프롬프트를 읽지 못했습니다', e)
+          for (const pid of part) if (!known.has(pid)) known.set(pid, null)
+        }
+      )
+      loading.set(key, job)
+    }
+    await job
+    return known.get(id) ?? null
+  }
+}
+
 export async function runExport(
   project: Project,
   presets: readonly PlatformPreset[],
@@ -195,7 +248,7 @@ export async function runExport(
   o: { signal: AbortSignal; onProgress: (done: number, total: number, label: string) => void }
 ): Promise<ExportSummary> {
   const preset = exportPreset(project, presets)
-  const strip = !preset && !!project.exportStripMeta
+  const rule = outputRule(preset, project.exportStripMeta)
   const existing = await existingPaths(s.target)
   const plan = buildExportPlan(project, presets, s, existing)
   const summary: ExportSummary = {
@@ -224,10 +277,12 @@ export async function runExport(
   const outputs = new Map<number, { width?: number; height?: number; bytes?: number }>()
   const prompts = new Map<number, string>()
 
+  const promptOf = promptLookup(todo.map((e) => e.candidate.image.id))
+
   /** 원본 읽기 → 변환 (실패하면 null, 이유는 errors에) */
   const prepare = async (entry: ExportPlanEntry): Promise<Prepared | null> => {
     const img = entry.candidate.image
-    const meta = (await db.getMetas([img.id]))[0]
+    const meta = await promptOf(img.id)
     if (meta) prompts.set(img.id, sentPrompt(meta))
     const original = await db.getBlob(img.id, img.mime ?? meta?.mime ?? 'image/png')
     if (!original) {
@@ -235,23 +290,37 @@ export async function runExport(
       summary.errors.push(`${entry.path.path}: 원본을 찾을 수 없습니다 (히스토리에서 지워짐)`)
       return null
     }
-    let fileName = entry.path.fileName
-    if (preset) {
-      const out = await convertInWorker(original, presetToConvertOptions(preset))
-      for (const w of out.warnings) warn.add(out.reachedTarget === false ? `${entry.path.fileName}: ${w}` : w)
-      if (out.format !== preset.format) fileName = withExt(fileName, FORMAT_EXT[out.format])
-      return { entry, blob: out.blob, fileName, out }
-    }
-    const blob = strip ? await stripMetadata(original) : original
-    return { entry, blob, fileName }
+    const { blob, ext, converted: out } = await prepareOutput(original, img.mime ?? meta?.mime ?? 'image/png', rule)
+    if (!out) return { entry, blob, fileName: entry.path.fileName }
+    for (const w of out.warnings) warn.add(out.reachedTarget === false ? `${entry.path.fileName}: ${w}` : w)
+    // 기기가 그 형식을 못 만들면 실제 형식의 확장자로
+    return { entry, blob, fileName: out.format !== rule.convert?.format ? withExt(entry.path.fileName, ext) : entry.path.fileName, out }
   }
 
-  const record = (p: Prepared, path: string): void => {
+  const record = (p: Pick<Prepared, 'entry' | 'out'>, path: string, bytes: number | undefined): void => {
     const img = p.entry.candidate.image
-    done.push({ key: p.entry.candidate.key, imageId: img.id, path, bytes: p.blob.size })
+    done.push({ key: p.entry.candidate.key, imageId: img.id, path, ...(bytes !== undefined ? { bytes } : {}) })
     doneEntries.push({ ...p.entry, path: { ...p.entry.path, path, fileName: path.slice(path.lastIndexOf('/') + 1) } })
-    outputs.set(img.id, { width: p.out?.width ?? img.width, height: p.out?.height ?? img.height, bytes: p.blob.size })
+    outputs.set(img.id, { width: p.out?.width ?? img.width, height: p.out?.height ?? img.height, ...(bytes !== undefined ? { bytes } : {}) })
     summary.saved++
+  }
+
+  /**
+   * 변환·메타데이터 지우기가 없는 휴대폰 갤러리 저장 — 원본 파일을 그대로 복사한다 (그림을 웹뷰로 읽어 base64로 넘기지 않는다).
+   * 원본이 없으면 prepare와 같은 실패로 센다 (null)
+   */
+  const saveOriginal = async (entry: ExportPlanEntry, overwrite: boolean) => {
+    const img = entry.candidate.image
+    const meta = await promptOf(img.id)
+    if (meta) prompts.set(img.id, sentPrompt(meta))
+    try {
+      return await saveStoredImageAt(img.id, img.mime ?? meta?.mime ?? 'image/png', entry.path.folder, entry.path.fileName, overwrite)
+    } catch (e) {
+      if (!(e instanceof Error && e.message.includes('원본 파일이 없습니다'))) throw e
+      summary.failed++
+      summary.errors.push(`${entry.path.path}: 원본을 찾을 수 없습니다 (히스토리에서 지워짐)`)
+      return null
+    }
   }
 
   const folder = commonFolder(todo.map((e) => e.path.folder))
@@ -279,7 +348,8 @@ export async function runExport(
         mine.delete(c.image.id)
         continue
       }
-      const path = c.image.exported?.path
+      // ZIP으로만 받은 기록은 기기 파일이 아니다 (같은 경로의 파일이 있어도 다른 것)
+      const path = c.image.exported?.zip ? undefined : c.image.exported?.path
       if (!path || !onDevice.has(pathKey(path)) || (prefix && !pathKey(path).startsWith(prefix))) continue
       const code = codes.get(slotRef(c.key, c.slot)) ?? ''
       const slash = path.lastIndexOf('/')
@@ -305,7 +375,7 @@ export async function runExport(
     }
     out.push(...mine.values())
     if (earlier.length) {
-      const metas = await db.getMetas(earlier.map((e) => e.candidate.image.id)).catch(() => [] as db.HistoryMeta[])
+      const metas = await db.getPrompts(earlier.map((e) => e.candidate.image.id)).catch(() => [] as PromptInfo[])
       for (const m of metas) if (!prompts.has(m.id)) prompts.set(m.id, sentPrompt(m))
       for (const e of earlier) {
         const img = e.candidate.image
@@ -347,7 +417,7 @@ export async function runExport(
       project.id,
       list.map((d) => ({ ...d, key: keyOf(d.key) })),
       countersAt(savedCounters(doneEntries), keyOf),
-      { onDevice: s.target === 'gallery' }
+      { onDevice: s.target === 'gallery', zip: s.target === 'zip' }
     )
   }
 
@@ -355,6 +425,8 @@ export async function runExport(
     summary.where = joinPath('Pictures/NAIP', folder)
     // 파일 이름에 코드가 들어갈 수 있으니 먼저 저장한다 (도중에 꺼져도 다음에 같은 코드)
     saveCodes()
+    // 변환도 메타데이터 지우기도 없으면 휴대폰에서는 원본 파일을 그대로 복사한다
+    const direct = isNative && keepsOriginal(rule)
     let n = 0
     for (const entry of todo) {
       if (o.signal.aborted) {
@@ -363,12 +435,27 @@ export async function runExport(
       }
       o.onProgress(n, total, entry.path.path)
       try {
-        const p = await prepare(entry)
-        if (p) {
-          const overwrite = entry.path.status === 'overwrite' || entry.path.status === 'update'
-          const saved = await saveImageAt(p.blob, entry.path.folder, p.fileName, overwrite)
+        const overwrite = entry.path.status === 'overwrite' || entry.path.status === 'update'
+        let saved: Awaited<ReturnType<typeof saveOriginal>> = null
+        let p: Pick<Prepared, 'entry' | 'out'> | null = null
+        let bytes: number | undefined
+        if (direct) {
+          saved = await saveOriginal(entry, overwrite)
+          if (saved) {
+            p = { entry }
+            bytes = saved.bytes
+          }
+        } else {
+          const prepared = await prepare(entry)
+          if (prepared) {
+            saved = await saveImageAt(prepared.blob, entry.path.folder, prepared.fileName, overwrite)
+            p = prepared
+            bytes = prepared.blob.size
+          }
+        }
+        if (p && saved) {
           if (saved.renamed) warn.add(`${entry.path.path}: 같은 이름의 다른 파일이 있어 기기가 "${saved.name}"(으)로 저장했습니다`)
-          record(p, saved.path)
+          record(p, saved.path, bytes)
           // 한 장마다 바로 기록 — 화면을 떠나거나 앱이 꺼져도 다음 내보내기가 이 파일을 다른 앱 것으로 보고 _2를 만들지 않게
           saveRecords(done.slice(-1))
         }
@@ -401,6 +488,8 @@ export async function runExport(
       return summary
     }
     summary.where = file.name
+    // 코드 목록(codes.txt·목록 파일)에 쓸 코드를 먼저 저장한다 (갤러리와 같이) — 쓰는 동안 R2 올리기가 같은 그림에 다른 코드를 매기지 않게
+    saveCodes()
     let n = 0
     async function* entries(): AsyncGenerator<ZipEntryInput> {
       for (const entry of todo) {
@@ -411,7 +500,7 @@ export async function runExport(
           if (p) {
             const path = joinPath(entry.path.folder, p.fileName)
             const data = new Uint8Array(await p.blob.arrayBuffer())
-            record(p, path)
+            record(p, path, p.blob.size)
             yield { path, data, compress: false }
           }
         } catch (e) {
@@ -431,7 +520,6 @@ export async function runExport(
     try {
       await writeZip(entries(), new BufferedSink(file), { signal: o.signal })
       if (done.length) saveRecords(done)
-      saveCodes()
     } catch (e) {
       // ZIP은 쓰다 만 파일을 지운다 — 아무것도 내보내지 않은 것으로
       summary.cancelled = (e as Error)?.name === 'AbortError' || o.signal.aborted

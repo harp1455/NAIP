@@ -6,7 +6,7 @@
 import { fromUtf8 } from './bytes'
 import { stripCredentials } from './credentials'
 import { CHECKSUMS_PATH, HISTORY_PAGE_RE, inlineAssets, MANIFEST_PATH, sectionPath } from './format'
-import { Sha256 } from './hash'
+import { Sha256, sha256HexFast } from './hash'
 import type { HistoryLine } from './history'
 import type { ByteSource } from './io'
 import {
@@ -31,6 +31,8 @@ const MAX_MANIFEST = 1024 * 1024
 const MAX_CHECKSUMS = 64 * 1024 * 1024
 /** 섹션 JSON·히스토리 페이지 한 개의 상한 (그림은 따로 빠져 있어 이보다 훨씬 작다) */
 const MAX_JSON_ENTRY = 128 * 1024 * 1024
+/** 확인할 때 통째로 읽어 내장 해시로 보는 항목 크기 상한 (그보다 크면 조각으로 읽으며 JS 로) */
+const FAST_HASH_MAX = 32 * 1024 * 1024
 
 export interface OpenBackupOptions {
   limits?: Partial<ZipLimits>
@@ -126,8 +128,11 @@ export interface NaipBackupReader {
   historyPages(onProblem?: (p: EntryProblem) => void): AsyncGenerator<HistoryLine[]>
   /** 체크섬을 확인한 원본 바이트 */
   readOriginal(path: string): Promise<Uint8Array>
-  /** 모든 항목의 체크섬을 끝까지 확인 (항목별 결과) */
-  verify(opts?: { onProgress?: ProgressCallback; signal?: AbortSignal }): Promise<IntegrityReport>
+  /**
+   * 모든 항목의 체크섬을 끝까지 확인 (항목별 결과). skipOriginals: 히스토리 원본은 크기만 보고 읽지 않는다 —
+   * 원본은 복원할 때 readOriginal 이 한 장씩 다시 읽어 확인하므로, 열 때 또 읽으면 수 GB 를 두 번 읽고 두 번 해시한다
+   */
+  verify(opts?: { onProgress?: ProgressCallback; signal?: AbortSignal; skipOriginals?: boolean }): Promise<IntegrityReport>
 }
 
 export async function openNaipBackup(source: ByteSource, opts: OpenBackupOptions = {}): Promise<NaipBackupReader> {
@@ -159,7 +164,7 @@ export async function openNaipBackup(source: ByteSource, opts: OpenBackupOptions
     }
     try {
       const bytes = await zip.read(path, { signal })
-      const actual = new Sha256().update(bytes).digestHex()
+      const actual = await sha256HexFast(bytes)
       if (actual !== expected.sha256) return { problem: { path, kind: 'checksum-mismatch', detail: 'SHA-256 이 다릅니다 (손상되었거나 바뀐 파일)' } }
       return { bytes }
     } catch (error) {
@@ -269,14 +274,32 @@ export async function openNaipBackup(source: ByteSource, opts: OpenBackupOptions
       for (const path of paths) {
         throwIfAborted(vopts.signal)
         const expected = checksums[path]
-        const sha = new Sha256()
         let size = 0
+        if (vopts.skipOriginals && path.startsWith('history/originals/')) {
+          // 크기만 (읽지 않는다) — 내용은 넣을 때 확인한다
+          size = zip.entry(path).size
+          if (size !== expected.size) problems.push({ path, kind: 'checksum-mismatch', detail: `크기가 다릅니다 (${size} ≠ ${expected.size})` })
+          bytes += size
+          done++
+          vopts.onProgress?.({ phase: 'verify', done, total: paths.length, bytes, current: path })
+          continue
+        }
         try {
-          for await (const chunk of zip.chunks(path, vopts.signal)) {
-            sha.update(chunk)
-            size += chunk.byteLength
+          let actual: string
+          if (zip.entry(path).size <= FAST_HASH_MAX) {
+            // 작은 항목은 통째로 읽어 내장 해시로 (JS 해시보다 빠르다)
+            const all = await zip.read(path, { signal: vopts.signal })
+            size = all.byteLength
+            actual = await sha256HexFast(all)
+          } else {
+            const sha = new Sha256()
+            for await (const chunk of zip.chunks(path, vopts.signal)) {
+              sha.update(chunk)
+              size += chunk.byteLength
+            }
+            actual = sha.digestHex()
           }
-          if (size !== expected.size || sha.digestHex() !== expected.sha256) {
+          if (size !== expected.size || actual !== expected.sha256) {
             problems.push({ path, kind: 'checksum-mismatch', detail: '체크섬이 맞지 않습니다 (손상되었거나 바뀐 파일)' })
           }
         } catch (error) {

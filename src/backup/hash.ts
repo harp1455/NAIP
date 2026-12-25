@@ -128,3 +128,22 @@ export class Sha256 {
 export function sha256Hex(data: Uint8Array): string {
   return new Sha256().update(data).digestHex()
 }
+
+/**
+ * 한 덩어리의 SHA-256 (hex) — 웹뷰 내장(WebCrypto)이 있으면 그것으로 (JS 보다 대여섯 배 빠르다), 없거나 실패하면 JS.
+ * 백업 쓰기·읽기에서 원본 그림 한 장처럼 이미 메모리에 통째로 있는 것에 쓴다
+ */
+export async function sha256HexFast(data: Uint8Array): Promise<string> {
+  const subtle = (globalThis as { crypto?: Crypto }).crypto?.subtle
+  if (subtle) {
+    try {
+      const d = new Uint8Array(await subtle.digest('SHA-256', data as BufferSource))
+      let out = ''
+      for (const b of d) out += b.toString(16).padStart(2, '0')
+      return out
+    } catch {
+      /* 아래 JS 로 */
+    }
+  }
+  return sha256Hex(data)
+}

@@ -10,7 +10,7 @@
  */
 import { Deflate, deflateSync } from 'fflate'
 import { utf8 } from '../bytes'
-import { Crc32, Sha256 } from '../hash'
+import { Crc32, Sha256, sha256HexFast } from '../hash'
 import type { ByteSink } from '../io'
 import { BackupError, throwIfAborted } from '../types'
 import { assertSafePath } from './paths'
@@ -133,7 +133,7 @@ export class ZipWriter {
       const data = entry.data
       if (data.byteLength > MAX_ENTRY) throw new BackupError('entry-too-large', `항목이 4GB를 넘습니다: ${entry.path}`, entry.path)
       const crc = new Crc32().update(data).digest()
-      const sha256 = new Sha256().update(data).digestHex()
+      const sha256 = await sha256HexFast(data)
       let body = data
       let method = 0
       if (compress && data.byteLength > 0) {

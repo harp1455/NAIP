@@ -1,6 +1,7 @@
 import { Capacitor, registerPlugin, type Plugin } from '@capacitor/core'
 import { blobToBase64 } from './image'
 import { setJobHeld, whenJobAllowed } from './jobHold'
+import { cleanNamePart, EXPORT_NAME_BYTES, FORBIDDEN_NAME_CHARS, NAME_EDGES, utf8Prefix } from './names'
 import { sleep } from './util'
 
 /** android/app/src/main/java/.../NaipNativePlugin.java 와 짝 */
@@ -14,19 +15,27 @@ interface NaipNativePlugin extends Plugin {
     bodyBase64?: string
     timeoutMs?: number
   }): Promise<{ status: number; headers: Record<string, string>; body: string }>
-  installUpdate(opts: { url: string; token?: string }): Promise<void>
+  /** 받아서 확인해 둔다 (끊기면 다음에 받던 데서 잇는다). sha256: 릴리스 자산의 digest — 주면 받은 파일이 같아야 한다 */
+  downloadUpdate(opts: { url: string; token?: string; sha256?: string }): Promise<void>
+  /** 받아 둔 업데이트의 설치 화면. launched=false: 앱이 뒤에 있어 알림으로 넘김 */
+  openUpdate(): Promise<{ launched?: boolean }>
+  notificationStatus(): Promise<{ state: NotifyState }>
+  /** 물어볼 수 있으면 묻고, 물을 수 없으면(denied) openSettings일 때 앱 알림 설정 화면을 연다 */
+  requestNotifications(opts: { openSettings?: boolean }): Promise<{ state: NotifyState }>
   saveToGallery(opts: {
     base64: string
     fileName: string
     mimeType: string
     folder?: string
-    /** ── Phase 5: "a/b" 여러 단계 하위 폴더 (folder 대신) + 이 앱이 만든 같은 파일 덮어쓰기 */
+    /** 프로젝트 내보내기: "a/b" 여러 단계 하위 폴더 (folder 대신) + 이 앱이 만든 같은 파일 덮어쓰기 */
     path?: string
     overwrite?: boolean
   }): Promise<{ uri: string } & Partial<NativeSaved>>
-  // ── Phase 5: 내보내기 목록 파일(Download/NAIP/…)과 이미 저장한 파일 목록
+  // 프로젝트 내보내기: 목록 파일(Download/NAIP/…)과 이미 저장한 파일 목록
   saveTextFile(opts: { text: string; fileName: string; mimeType: string; path?: string; overwrite?: boolean }): Promise<NativeSaved>
   listSaved(opts: { path?: string }): Promise<{ paths: string[] }>
+  /** 이 앱이 Pictures/NAIP 아래에 저장한 파일 하나를 지운다 (이 앱 것이 아니면 deleted: false) */
+  deleteSaved(opts: { path: string }): Promise<{ deleted: boolean }>
   setKeepAwake(opts: { on: boolean }): Promise<void>
   readClipboard(): Promise<{ text: string }>
   delay(opts: { ms: number }): Promise<void>
@@ -38,35 +47,85 @@ interface NaipNativePlugin extends Plugin {
   stopJob(opts: { text?: string; vibrate: boolean }): Promise<void>
 }
 
+/** granted: 알림이 보인다 · prompt: 물어볼 수 있다 · denied: 앱 알림 설정에서만 켤 수 있다 */
+export type NotifyState = 'granted' | 'prompt' | 'denied'
+
 const NaipNative = registerPlugin<NaipNativePlugin>('NaipNative')
 export const isNative = Capacitor.isNativePlatform()
+
+/** 밖으로 내보낼 파일 이름의 확장자 — 내용 형식과 맞춘다 (분류로 가져온 JPEG은 jpg) */
+export function imageExt(mime: string): 'png' | 'webp' | 'jpg' {
+  return mime === 'image/webp' ? 'webp' : mime === 'image/jpeg' ? 'jpg' : 'png'
+}
+
+/**
+ * 네이티브 거절 코드(NaipNativePlugin·NaipStoragePlugin의 call.reject code) → 한국어. 원래 메시지(영어·기기 언어)는
+ * 화면에 내지 않고 detail에만 남긴다. 코드가 없거나 모르는 코드면 그대로 둔다
+ */
+const NATIVE_TEXT: Record<string, string> = {
+  NO_SPACE: '기기 저장 공간이 부족합니다',
+  SAVE_FAILED: '기기 저장소에 쓰지 못했습니다',
+  MISSING_ORIGINAL: '원본 파일이 없습니다',
+  COPY_FAILED: '클립보드에 복사하지 못했습니다',
+  CLIPBOARD: '클립보드를 쓸 수 없습니다',
+  SHARE_FAILED: '공유할 파일을 준비하지 못했습니다',
+  LIST_FAILED: '저장한 파일 목록을 읽지 못했습니다'
+}
+
+export function nativeError(e: unknown): Error {
+  const err = e as { code?: string; message?: string }
+  const text = err?.code ? NATIVE_TEXT[err.code] : undefined
+  if (!text) return e instanceof Error ? e : new Error(String(err?.message ?? e))
+  return Object.assign(new Error(text), { code: err.code, detail: err.message ?? '' })
+}
 
 export function fileNameFor(id: number, seed: number, mime: string): string {
   const d = new Date(id)
   const p = (n: number, l = 2): string => String(n).padStart(l, '0')
   const stamp = `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}_${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}${p(d.getMilliseconds(), 3)}`
-  return `NAIP_${stamp}_${seed}.${mime === 'image/webp' ? 'webp' : 'png'}`
+  return `NAIP_${stamp}_${seed}.${imageExt(mime)}`
 }
 
-/** 파일·폴더 이름에 쓸 수 없는 문자를 걷어 낸다 */
+/**
+ * 파일·폴더 이름에 쓸 수 없는 문자를 걷어 낸다 (lib/names.ts 규칙). 길이는 80글자이면서 UTF-8 200바이트까지 (글자를 반으로
+ * 쪼개지 않는다) — 한글은 한 글자가 3바이트라 80자면 240바이트가 되고, 뒤에 붙는 _번호·확장자와 대기 중 파일의 ".pending-…-"까지
+ * 더하면 안드로이드 파일 이름 한도(255바이트)를 넘어 저장이 실패한다. 바이트 한도는 내보내기와 같다
+ */
 export function cleanFileName(name: string): string {
-  return name
-    .replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_')
-    .replace(/^[.\s]+|[.\s]+$/g, '')
-    .slice(0, 80)
+  return cleanNamePart(name, undefined, 80)
 }
 
-/** 갤러리(Pictures/NAIP)에 저장. 웹에서는 다운로드로 대체 */
-export async function saveToGallery(blob: Blob, fileName: string, folder?: string): Promise<void> {
+/** 히스토리 그림을 갤러리에 저장한 결과 — 같은 이름이 있으면 기기(MediaStore)가 "이름 (1).png"처럼 바꾼다 */
+export interface GallerySaved {
+  /** 실제로 붙은 파일 이름 */
+  name: string
+  /** Pictures/NAIP 아래의 실제 경로 */
+  path: string
+  /** 바란 이름과 다르게 저장됐다 */
+  renamed: boolean
+}
+
+/** 네이티브가 돌려준 실제 이름·경로 (없으면 바란 이름으로 본다) */
+export function gallerySaved(r: { name?: unknown; path?: unknown } | null | undefined, fileName: string, folder: string): GallerySaved {
+  const name = typeof r?.name === 'string' && r.name ? r.name : fileName
+  const path = typeof r?.path === 'string' && r.path ? r.path : `${folder ? `${folder}/` : ''}${name}`
+  return { name, path, renamed: name !== fileName }
+}
+
+/** 갤러리(Pictures/NAIP)에 저장하고 실제 이름·경로를 돌려준다. 웹에서는 다운로드로 대체 (null) */
+export async function saveToGallery(blob: Blob, fileName: string, folder?: string): Promise<GallerySaved | null> {
   if (isNative) {
     const sub = folder ? cleanFileName(folder) : ''
-    await NaipNative.saveToGallery({
-      base64: await blobToBase64(blob),
+    const base64 = await blobToBase64(blob)
+    const r = await NaipNative.saveToGallery({
+      base64,
       fileName,
       mimeType: blob.type || 'image/png',
       ...(sub ? { folder: sub } : {})
+    }).catch((e: unknown) => {
+      throw nativeError(e)
     })
-    return
+    return gallerySaved(r, fileName, sub)
   }
   const url = URL.createObjectURL(blob)
   const a = document.createElement('a')
@@ -74,6 +133,7 @@ export async function saveToGallery(blob: Blob, fileName: string, folder?: strin
   a.download = fileName
   a.click()
   setTimeout(() => URL.revokeObjectURL(url), 5000)
+  return null
 }
 
 export async function shareImage(blob: Blob, fileName: string): Promise<void> {
@@ -94,8 +154,21 @@ export async function shareImage(blob: Blob, fileName: string): Promise<void> {
   else await saveToGallery(blob, fileName)
 }
 
-export function setKeepAwake(on: boolean): void {
-  if (isNative) void NaipNative.setKeepAwake({ on }).catch(() => {})
+/** 화면을 켜 두기를 바라는 일 (생성·저장소 옮기기·R2 올리기·내보내기·백업) — 하나라도 남아 있으면 켜 둔다 */
+const awake = new Set<string>()
+
+/** 화면 꺼짐 막기. 일마다 key를 달리 준다 — 생성이 끝나 끄더라도 아직 도는 올리기의 화면은 켜 둔 채로 */
+export function setKeepAwake(on: boolean, key = 'generation'): void {
+  const before = awake.size > 0
+  if (on) awake.add(key)
+  else awake.delete(key)
+  const after = awake.size > 0
+  if (isNative && before !== after) void NaipNative.setKeepAwake({ on: after }).catch(() => {})
+}
+
+/** 시험용: 지금 화면을 켜 두기를 바라는 일 */
+export function keepAwakeKeys(): string[] {
+  return [...awake]
 }
 
 let holdWired = false
@@ -124,6 +197,7 @@ export const job = {
     setJobHeld(false)
     if (!isNative) return
     wireHold()
+    askNotificationsOnce()
     void NaipNative.startJob({ text }).catch(() => {})
   },
   update(text: string, done: number, total: number): void {
@@ -142,6 +216,34 @@ export const job = {
   ready(signal?: AbortSignal): Promise<void> {
     return whenJobAllowed(signal)
   }
+}
+
+const NOTIFY_ASKED = 'naip.notifyAsked'
+
+/**
+ * 첫 백그라운드 생성 때 한 번만 알림 권한을 묻는다 (진행 알림·"중지" 단추·멈춤 알림이 보이게). 그 뒤로는 묻지 않는다 —
+ * 꺼져 있으면 설정 → 대량 생성에 알림 줄이 나와 거기서 켠다 (components/NotifyRow.tsx)
+ */
+function askNotificationsOnce(): void {
+  try {
+    if (localStorage.getItem(NOTIFY_ASKED)) return
+    localStorage.setItem(NOTIFY_ASKED, '1')
+  } catch {
+    return
+  }
+  void NaipNative.requestNotifications({ openSettings: false }).catch(() => {})
+}
+
+/** 알림 권한 상태 (웹은 늘 granted — 알림을 쓰지 않는다) */
+export async function notificationStatus(): Promise<NotifyState> {
+  if (!isNative) return 'granted'
+  return (await NaipNative.notificationStatus()).state
+}
+
+/** 알림 켜기 — 물어볼 수 있으면 묻고, 아니면(openSettings) 앱 알림 설정 화면을 연다. 그 뒤 상태 */
+export async function requestNotifications(openSettings: boolean): Promise<NotifyState> {
+  if (!isNative) return 'granted'
+  return (await NaipNative.requestNotifications({ openSettings })).state
 }
 
 /** 클립보드의 텍스트. 웹뷰는 clipboard-read 권한이 없어 네이티브로 읽는다 */
@@ -173,25 +275,37 @@ export function nativeHttpRequest(opts: {
   return NaipNative.httpRequest(opts)
 }
 
-/** APK를 내려받아 설치 화면을 띄운다. 웹에서는 다운로드 주소를 연다 */
-export async function installUpdate(
+/**
+ * APK를 내려받아 확인해 둔다 — 설치 화면은 openUpdate (그 사이 시작된 생성·올리기를 끊지 않게 따로 띄운다).
+ * sha256을 주면 받은 파일이 같아야 한다. 받다 끊기면 받은 만큼 남겨 두어 다시 부르면 받던 데서 잇고, 이미 받아 둔 같은
+ * 파일이면 바로 끝난다. 웹에서는 다운로드 주소를 열고 false (받아 둔 것이 없다)
+ */
+export async function downloadUpdate(
   url: string,
   token: string | undefined,
   onProgress: (received: number, total: number) => void,
-  fallbackUrl: string
-): Promise<void> {
+  fallbackUrl: string,
+  sha256?: string | null
+): Promise<boolean> {
   if (!isNative) {
     window.open(fallbackUrl, '_blank')
-    return
+    return false
   }
   const handle = await NaipNative.addListener('updateProgress', (p: { received: number; total: number }) =>
     onProgress(p.received, p.total)
   )
   try {
-    await NaipNative.installUpdate({ url, ...(token ? { token } : {}) })
+    await NaipNative.downloadUpdate({ url, ...(token ? { token } : {}), ...(sha256 ? { sha256 } : {}) })
+    return true
   } finally {
     void handle.remove()
   }
+}
+
+/** 받아 둔 업데이트의 설치 화면을 띄운다. false: 앱이 뒤에 있어 띄우지 못했다 ("업데이트 준비됨" 알림 — 앱에서 다시 누르면 바로 설치) */
+export async function openUpdate(): Promise<boolean> {
+  const r = await NaipNative.openUpdate()
+  return r?.launched !== false
 }
 
 /**
@@ -229,7 +343,10 @@ function delay(ms: number, signal?: AbortSignal): Promise<void> {
  */
 export async function copyImageToClipboard(blob: Blob): Promise<void> {
   if (isNative) {
-    await NaipNative.copyImage({ base64: await blobToBase64(blob), mimeType: blob.type || 'image/png' })
+    const base64 = await blobToBase64(blob)
+    await NaipNative.copyImage({ base64, mimeType: blob.type || 'image/png' }).catch((e: unknown) => {
+      throw nativeError(e)
+    })
     return
   }
   // 브라우저 클립보드는 PNG만 받는다
@@ -291,7 +408,7 @@ export async function copyText(text: string, label = 'NAIP'): Promise<void> {
   else await navigator.clipboard.writeText(text)
 }
 
-// ── Phase 5: 에셋 내보내기 — 여러 단계 하위 폴더(Pictures/NAIP/a/b)·덮어쓰기·목록 파일(Download/NAIP/…) ──────
+// ── 에셋 내보내기 — 여러 단계 하위 폴더(Pictures/NAIP/a/b)·덮어쓰기·목록 파일(Download/NAIP/…) ──────
 
 /** 네이티브 저장 결과 — path는 Pictures/NAIP(또는 Download/NAIP) 아래의 실제 경로 */
 export interface NativeSaved {
@@ -308,32 +425,11 @@ export interface NativeSaved {
 export class OverwriteDeniedError extends Error {}
 
 /**
- * 내보내기 이름 한 단계의 한도 (UTF-8 바이트) — project/template.ts sanitizeName의 기본 한도와 같아서
- * 계획한 이름은 여기서 잘리지 않는다. 안드로이드 파일 이름 한도 255바이트에서 확장자와 MediaStore가
- * 대기 중 파일에 붙이는 ".pending-…-" 몫을 남긴 값. NaipNativePlugin.java NAME_BYTES와 같아야 한다
+ * 내보내기 폴더 한 단계 — cleanFileName과 같은 글자 정리, 길이는 바이트 한도로 (lib/names.ts EXPORT_NAME_BYTES —
+ * project/template.ts sanitizeName의 기본 한도와 같아서 계획한 이름은 여기서 잘리지 않는다)
  */
-const EXPORT_NAME_BYTES = 200
-
-function utf8Prefix(s: string, maxBytes: number): string {
-  let out = ''
-  let bytes = 0
-  for (const ch of s) {
-    const c = ch.codePointAt(0)!
-    const b = c < 0x80 ? 1 : c < 0x800 ? 2 : c < 0x10000 ? 3 : 4
-    if (bytes + b > maxBytes) break
-    out += ch
-    bytes += b
-  }
-  return out
-}
-
-const FORBIDDEN = /[\\/:*?"<>|\u0000-\u001f]/g
-const EDGES = /^[.\s]+|[.\s]+$/g
-
-/** 내보내기 폴더 한 단계 — cleanFileName과 같은 글자 정리, 길이는 바이트 한도로 */
 export function cleanExportSegment(name: string): string {
-  const s = name.replace(FORBIDDEN, '_').replace(EDGES, '')
-  return utf8Prefix(s, EXPORT_NAME_BYTES).replace(EDGES, '')
+  return cleanNamePart(name)
 }
 
 /**
@@ -341,10 +437,10 @@ export function cleanExportSegment(name: string): string {
  * "…_01.p"가 되고, 기기가 확장자를 다시 붙인 이름이 바란 이름과 달라 덮어쓰기가 늘 실패했다)
  */
 export function cleanExportFileName(name: string): string {
-  const s = name.replace(FORBIDDEN, '_').replace(EDGES, '')
+  const s = name.replace(FORBIDDEN_NAME_CHARS, '_').replace(NAME_EDGES, '')
   const ext = /\.[A-Za-z0-9]{1,6}$/.exec(s)
-  if (!ext || ext.index === 0) return utf8Prefix(s, EXPORT_NAME_BYTES).replace(EDGES, '')
-  return `${utf8Prefix(s.slice(0, ext.index), EXPORT_NAME_BYTES).replace(EDGES, '')}${ext[0]}`
+  if (!ext || ext.index === 0) return cleanNamePart(s)
+  return `${utf8Prefix(s.slice(0, ext.index), EXPORT_NAME_BYTES).replace(NAME_EDGES, '')}${ext[0]}`
 }
 
 /** "a/b" 하위 폴더를 단계마다 정리 (빈 단계·..는 뺀다) */
@@ -359,7 +455,7 @@ export function cleanFolderPath(path: string): string {
 function nativeSaveError(e: unknown): Error {
   const err = e as { code?: string; message?: string }
   if (err?.code === 'OVERWRITE_DENIED') return new OverwriteDeniedError(err.message ?? 'overwrite denied')
-  return e instanceof Error ? e : new Error(String(err?.message ?? e))
+  return nativeError(e)
 }
 
 /** 이미지를 Pictures/NAIP/폴더/이름 으로 (휴대폰 전용 — 웹은 내보내기에서 zip으로 받는다) */
@@ -401,4 +497,10 @@ export async function saveTextAt(text: string, mimeType: string, folderPath: str
 export async function listSavedImages(folderPath = ''): Promise<string[]> {
   if (!isNative) return []
   return (await NaipNative.listSaved({ path: cleanFolderPath(folderPath) })).paths
+}
+
+/** 이 앱이 Pictures/NAIP 아래에 저장한 파일 하나를 지운다 — path는 listSavedImages·저장 결과의 경로. 지웠으면 true (웹·남의 파일은 false) */
+export async function deleteSavedImage(path: string): Promise<boolean> {
+  if (!isNative) return false
+  return !!(await NaipNative.deleteSaved({ path })).deleted
 }

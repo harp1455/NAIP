@@ -13,6 +13,7 @@
  * - 감싼 글자가 숫자로 끝나면 닫는 `::` 앞에 한 칸 띄운다 — `2024::` 는 닫기가 아니라 새 가중치 `2024::` 로 읽힌다
  * 고른 범위 앞뒤의 공백·쉼표는 빼고 감싼다. 결과의 start·end는 감싼 안쪽 글자 — 다시 누르면 같은 글자가 한 단계 더 바뀐다
  */
+import { disabledSpans, tagAt } from './disabled'
 
 export interface EmphasisResult {
   text: string
@@ -399,4 +400,71 @@ export function adjustEmphasis(text: string, start: number, end: number, dir: 1 
     return build(`${formatWeight(next)}::${text.slice(g.innerStart, info.innerStart)}`, text.slice(info.innerEnd, g.outerEnd), next)
   }
   return build(`${formatWeight(next)}::`, closerAfter(content), next)
+}
+
+/** 강조·약화 단추가 다룰 글자와 지금 가중치 (start·end는 adjustEmphasis에 그대로 넘긴다) */
+export interface WeighTarget {
+  start: number
+  end: number
+  info: EmphasisInfo
+}
+
+/** 다룰 글자는 있는데 강조·약화할 수 없는 까닭 — 단추 대신 짧게 보인다 */
+export const WEIGH_REASON = {
+  mixed: '가중치 묶음(::) 경계에 걸쳐 있음',
+  comment: '주석 줄은 강조 안 됨',
+  off: '꺼 둔 곳은 강조 안 됨'
+} as const
+
+/** pos가 있는 줄 */
+const lineAt = (text: string, pos: number): string => {
+  const start = text.lastIndexOf('\n', pos - 1) + 1
+  const nl = text.indexOf('\n', pos)
+  return text.slice(start, nl < 0 ? text.length : nl)
+}
+const onHashLine = (text: string, pos: number): boolean => lineAt(text, pos).trimStart().startsWith('#')
+
+/** 커서가 쉼표 뒤 빈자리(`smile, |`)에 있으면 그 쉼표 앞 태그 — 태그를 치거나 자동완성으로 고른 직후 */
+function tagBeforeGap(text: string, caret: number): { start: number; end: number } | null {
+  const lineStart = text.lastIndexOf('\n', caret - 1) + 1
+  const gap = /,[ \t]*$/.exec(text.slice(lineStart, caret))
+  return gap ? tagAt(text, lineStart + gap.index) : null
+}
+
+/**
+ * 강조·약화 단추가 다룰 글자 — 고른 범위, 고른 것이 없으면 커서가 있는 태그 (끄기와 같은 태그: 쉼표 칸에서 칸 밖과 짝을 이루는 묶음 문법을 뺀 것 — `;)`의 `)`는 태그 글자).
+ * 커서가 쉼표 뒤 빈자리면 그 앞 태그 (`smile, |` → smile — 치는 동안 단추가 깜박이지 않게).
+ * 할 수 없으면 { reason }, 다룰 것이 없으면(빈 칸, 꺼 둔 태그 위) null.
+ * 고른 범위가 한 묶음의 `N::`·`::`에만 걸쳤으면(`smile::`, `1.1`) 그 묶음 전체로 본다
+ */
+export function weighTarget(text: string, selStart: number, selEnd: number): WeighTarget | { reason: string } | null {
+  const a = Math.min(selStart, selEnd)
+  const b = Math.max(selStart, selEnd)
+  const off = disabledSpans(text)
+  let range: { start: number; end: number } | null
+  if (a === b) {
+    // 주석 줄에 둔 커서 (글자가 있는 줄만 — 막 친 "#" 하나에는 알리지 않는다)
+    if (onHashLine(text, a)) return lineAt(text, a).trim().length > 1 ? { reason: WEIGH_REASON.comment } : null
+    range = tagAt(text, a) ?? tagBeforeGap(text, a)
+    // 꺼 둔 태그 위의 커서는 "켜기"와 "꺼짐 N"이 이미 알려 준다
+    if (!range || off.some((s) => s.start < range!.end && range!.start < s.end)) return null
+  } else {
+    range = trimSelection(text, a, b)
+    if (!range) return null
+    if (onHashLine(text, range.start) || onHashLine(text, range.end)) return { reason: WEIGH_REASON.comment }
+    if (off.some((s) => s.start < range!.end && range!.start < s.end)) return { reason: WEIGH_REASON.off }
+  }
+  let info = detectEmphasis(text, range.start, range.end)
+  if (!info) return null
+  if (info.kind === 'mixed') {
+    const { start: s, end: e } = range
+    const g = numericGroups(text)
+      .filter((x) => x.outerStart <= s && e <= x.outerEnd && (s < x.innerStart || e > x.innerEnd))
+      .sort((x, y) => y.outerStart - x.outerStart)[0]
+    const whole = g && detectEmphasis(text, g.outerStart, g.outerEnd)
+    if (!g || !whole || whole.kind === 'mixed') return { reason: WEIGH_REASON.mixed }
+    range = { start: g.outerStart, end: g.outerEnd }
+    info = whole
+  }
+  return { start: range.start, end: range.end, info }
 }

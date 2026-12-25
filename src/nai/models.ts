@@ -27,31 +27,9 @@ export function inpaintingModelFor(model: string): string {
   return model.includes('inpainting') ? model : `${model}-inpainting`
 }
 
-export type GenerationEffort = 'medium' | 'high'
-
-/** Effort 토글이 있는 모델인지 (V5 Full, 어느 effort든) */
-export function hasEffortToggle(model: string): boolean {
-  return model === NAI_V5_FULL || model === NAI_V5_FULL_MEDIUM
-}
-
 /** Medium effort 모델인지 (생성·인페인트) */
 export function isMediumEffortModel(model: string): boolean {
   return model === NAI_V5_FULL_MEDIUM || model === `${NAI_V5_FULL_MEDIUM}-inpainting`
-}
-
-export function effortOf(model: string): GenerationEffort {
-  return isMediumEffortModel(model) ? 'medium' : 'high'
-}
-
-/** 토글이 있는 모델이면 해당 effort의 모델 id로, 아니면 그대로. */
-export function withEffort(model: string, effort: GenerationEffort): string {
-  if (!hasEffortToggle(model)) return model
-  return effort === 'medium' ? NAI_V5_FULL_MEDIUM : NAI_V5_FULL
-}
-
-/** 모델 선택 UI용 — Medium도 "V5 Full"로 보인다 (effort는 별도 토글). */
-export function baseModelForSelect(model: string): string {
-  return model === NAI_V5_FULL_MEDIUM ? NAI_V5_FULL : model
 }
 
 /**
@@ -150,10 +128,6 @@ export function hiddenParamsFor(screenModel: string): { variety?: false; noiseSc
     ...(caps.variety ? {} : { variety: false as const }),
     ...(caps.noiseScheduleSelection ? {} : { noiseSchedule: 'karras' as const })
   }
-}
-
-export function canEnableAnotherCharacter(model: string, enabledCount: number): boolean {
-  return enabledCount < modelCapabilities(model).maxCharacters
 }
 
 export function generationDefaultsForModel(model: string): {

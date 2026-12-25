@@ -8,13 +8,14 @@
  * | character_folders / character_prompts| characters.folders / characters.characters, enabled → cast     |
  * | prompt_presets (+params, 3분할)       | presets.presets (가변 칸은 고정 칸 끝에 붙임)                    |
  * | fragment_folders / fragments         | fragments.folders / fragments.fragments                       |
- * | scene_presets / gen_scenes           | scenes.folders(묶음) / scenes.scenes (묶음 캐릭터 지정은 뺌)        |
+ * | scene_presets / gen_scenes           | scenes.folders(폴더) / scenes.scenes (폴더 캐릭터 지정은 뺌)        |
  * | vibe_images (+인코딩 캐시, .nais3vibe) | vibes.vibes (encodings `${model}|${ie}`)                       |
  * | charref_images (V5 종류 포함)          | charRefs.charRefs (type + sameOutfit)                          |
  * | data/settings.json mainParams        | prompt (작업 중인 프롬프트, 투명 배경 포함)                        |
  * | vibe/charref 폴더, library_*, delta 레퍼런스, 썸네일, 기본 해상도 등 | 보고서의 "옮기지 못한 것"                |
  */
-import { fromUtf8, sniffImage, toBase64 } from '../bytes'
+import { fromUtf8, sniffImage, toBase64, utf8 } from '../bytes'
+import { sha256Hex } from '../hash'
 import { ReportBuilder, type ConversionReport } from '../report'
 import { throwIfAborted, type BackupData, type BackupItem } from '../types'
 import { isNais3AssetRef, type Nais3Archive } from './archive'
@@ -28,9 +29,23 @@ export interface Nais3ImportOptions {
    * 없으면 원본 바이트를 그대로 base64 로 두고 썸네일은 NAIS3 썸네일을 쓴다.
    */
   processImage?: (bytes: Uint8Array, mime: string, kind: 'vibe' | 'charRef') => Promise<{ base64: string; thumb: string }>
-  /** 새 id 발급 (앱에서는 uid). 없으면 NAIS3 의 id 를 그대로 쓴다 */
+  /** 새 id 발급. 없으면 NAIS3 의 id 를 그대로 쓴다 */
   newId?: () => number
+  /**
+   * 행마다 늘 같은 NAIP id (stableNais3Id, newId 보다 먼저) — 앱은 이것을 쓴다. 같은 .nais 를 다시 합쳐도
+   * 이미 가져온 항목을 "같은 것"으로 알아본다 (가져올 때마다 새 id 면 모든 항목·씬 예약이 "(2)" 로 두 배가 됐다)
+   */
+  stableIds?: boolean
   signal?: AbortSignal
+}
+
+/**
+ * NAIS3 표 이름·행 id → 늘 같은 NAIP id. uid(ms 시각, 지금 약 1.8e12)와 겹치지 않게 2^50 ~ 2^52 범위에 둔다
+ * (표 이름이 들어가 폴더와 캐릭터처럼 다른 표의 같은 행 id 도 서로 다른 id)
+ */
+export function stableNais3Id(table: string, key: number | string): number {
+  const h = parseInt(sha256Hex(utf8(`${table}:${String(key)}`)).slice(0, 13), 16)
+  return 2 ** 50 + (h % (3 * 2 ** 50))
 }
 
 /** NAIP prompt 스토어의 기본 파라미터 (src/stores/prompt.ts DEFAULT_PARAMS 와 같게 유지) */
@@ -91,7 +106,7 @@ const TABLE_LABELS: Record<Nais3Table, string> = {
   vibe_images: '바이브',
   charref_folders: '레퍼런스 폴더',
   charref_images: '정밀 레퍼런스',
-  scene_presets: '씬 묶음',
+  scene_presets: '씬 폴더',
   gen_scenes: '씬',
   prompt_presets: '프롬프트 프리셋',
   library_stacks: '라이브러리 묶음',
@@ -176,12 +191,23 @@ export async function importNais3(archive: Nais3Archive, opts: Nais3ImportOption
 
   // id: 표마다 NAIS3 id → NAIP id
   const idMaps = new Map<string, Map<number, number>>()
+  const stable = new Set<number>()
+  /** 새 NAIP id (stableIds 면 표·열쇠마다 늘 같은 값 — 드물게 해시가 겹치면 다음 수), 새 id 를 쓰지 않으면 null */
+  const nextId = (table: string, key: number | string): number | null => {
+    if (opts.stableIds) {
+      let n = stableNais3Id(table, key)
+      while (stable.has(n)) n++
+      stable.add(n)
+      return n
+    }
+    return opts.newId ? opts.newId() : null
+  }
   const idFor = (table: Nais3Table, id: number): number => {
-    if (!opts.newId) return id
+    if (!opts.newId && !opts.stableIds) return id
     let m = idMaps.get(table)
     if (!m) idMaps.set(table, (m = new Map()))
     let n = m.get(id)
-    if (n === undefined) m.set(id, (n = opts.newId()))
+    if (n === undefined) m.set(id, (n = nextId(table, id) ?? id))
     return n
   }
 
@@ -236,7 +262,7 @@ export async function importNais3(archive: Nais3Archive, opts: Nais3ImportOption
         const fname = str(c.folder).trim()
         folderId = folderByName.get(fname) ?? null
         if (folderId === null) {
-          folderId = opts.newId ? opts.newId() : Math.max(0, ...folders.map((x) => x.id)) + 1
+          folderId = nextId('character_folders.name', fname) ?? Math.max(0, ...folders.map((x) => x.id)) + 1
           folders.push({ id: folderId, name: fname })
           folderByName.set(fname, folderId)
         }
@@ -337,17 +363,17 @@ export async function importNais3(archive: Nais3Archive, opts: Nais3ImportOption
     const presetInfo = new Map<number, { id: number; name: string; order: number }>()
     sorted(t.scene_presets).forEach((p, order) => {
       const id = idFor('scene_presets', p.id as number)
-      const name = str(p.name) || '묶음'
+      const name = str(p.name) || '폴더'
       folders.push({ id, name })
-      // 묶음의 캐릭터 지정(character_ids)은 NAIS3 1.0.33 이 생성에 쓰지 않는 예전 값이다 — NAIS3 의 씬은
+      // 씬 폴더(NAIS3 씬 프리셋)의 캐릭터 지정(character_ids)은 NAIS3 1.0.33 이 생성에 쓰지 않는 예전 값이다 — NAIS3 의 씬은
       // 사이드바에서 켠 캐릭터(또는 씬 출연)로 생성된다. NAIP 씬 출연(cast)으로 옮기면 생성되는 캐릭터가 달라지므로
       // 옮기지 않는다 (씬은 프롬프트 화면 출연을 따른다 — NAIS3 와 같게)
       if (typeof p.character_ids === 'string' && p.character_ids.trim()) {
-        rb.notImported('씬', '묶음의 캐릭터 지정 — NAIS3 가 생성에 쓰지 않는 예전 값이라 가져오지 않음 (씬은 프롬프트 화면 출연을 따름)', name)
+        rb.notImported('씬', '씬 폴더의 캐릭터 지정 — NAIS3 가 생성에 쓰지 않는 예전 값이라 가져오지 않음 (씬은 프롬프트 화면 출연을 따름)', name)
       }
       presetInfo.set(p.id as number, { id, name, order })
       if (p.default_width !== null && p.default_width !== undefined) {
-        rb.notImported('씬', '묶음의 새 씬 기본 해상도 — NAIP 에 대응 항목이 없습니다', `${name} (${String(p.default_width)}×${String(p.default_height)})`)
+        rb.notImported('씬', '씬 폴더의 새 씬 기본 해상도 — NAIP 에 대응 항목이 없습니다', `${name} (${String(p.default_width)}×${String(p.default_height)})`)
       }
     })
     const scenes: BackupItem[] = []
@@ -360,7 +386,7 @@ export async function importNais3(archive: Nais3Archive, opts: Nais3ImportOption
     for (const s of rows) {
       const name = str(s.name) || '이름 없는 씬'
       const preset = presetInfo.get(s.preset_id as number)
-      if (!preset) rb.transformed('씬', '없는 묶음을 가리켜 미분류로', name)
+      if (!preset) rb.transformed('씬', '없는 폴더를 가리켜 미분류로', name)
       const scene: BackupItem = {
         id: idFor('gen_scenes', s.id as number),
         name,

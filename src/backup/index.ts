@@ -8,14 +8,14 @@
  * 불러오기:  file = await pickFile({ accept: BACKUP_ACCEPT })
  *            opened = await openAnyBackup(file)                     → naip / nais3 / naip-json / nais3-json
  *            naip:  { data, problems } = await opened.reader.readData()
- *            nais3: { data, report } = await importNais3(opened.archive, { processImage, newId: uid })
+ *            nais3: { data, report } = await importNais3(opened.archive, { processImage, stableIds: true })
  *            preview = previewRestore(collectStoreData(), data)
  *            plan = planRestore(current, data, { mode, sections, newId: uid, hasHistory, hasOriginals })
  *            applyRestorePlan(plan)  (stores.ts) + restoreHistorySafely(reader, historyPort, plan.history)  (ports.ts —
  *            restoreHistory 의 replace 는 먼저 비우므로 앱에서 직접 부르지 않는다)
  * NAIS3로:  naipToNais3(data) 로 잃는 것 확인 → exportNais3(data, sink, { appVersion })
  *
- * ── Phase 4 UI: 앱 연결은 app.ts (화면이 동적 import), 히스토리 포트는 ports.ts (Phase 3 SQLite + 파일),
+ * 앱 연결은 app.ts (화면이 동적 import), 히스토리 포트는 ports.ts (SQLite + 파일 히스토리 저장소),
  *    복원 전 자동 백업은 safety.ts, 스토어 모으기·넣기·캐릭터 형식 옮기기는 stores.ts.
  *    생성 대기열은 백업 섹션이 아니다 (types.ts SECTION_IDS — 예전 백업의 'queue' 는 모르는 섹션으로 건너뜀).
  */
@@ -34,7 +34,7 @@ export * from './history'
 export * from './report'
 export { selectedSections, writeNaipBackup, estimateBackupSize, backupEntries, type WriteBackupOptions, type WriteBackupResult, type SizeEstimate } from './write'
 export { openNaipBackup, validateManifest, type NaipBackupReader, type IntegrityReport, type OpenBackupOptions } from './read'
-export { planRestore, previewRestore, deepEqual, RESTORE_SCHEMA, type RestorePlan, type SectionPlan, type SectionPreview, type PlanOptions, type PlanChange, type RestoreMode, type SectionAction, type SectionSchema, type CollectionSchema, type RefSchema } from './plan'
+export { planRestore, previewRestore, splitPlanStats, deepEqual, RESTORE_SCHEMA, type RestorePlan, type SectionPlan, type SectionPreview, type PlanOptions, type PlanChange, type RestoreMode, type SectionAction, type SectionSchema, type CollectionSchema, type RefSchema } from './plan'
 export { restoreHistory, type RestoreHistoryOptions } from './history-restore'
 export { fromLegacyNaipJson, isLegacyNaipJson } from './legacy'
 export { ZipReader, DEFAULT_ZIP_LIMITS, type ZipLimits, type ZipEntry } from './zip/reader'
@@ -43,7 +43,7 @@ export { readNaisArchive, writeNaisArchive, nais3ArchiveFromLegacyJson, type Nai
 export { importNais3, NAIP_DEFAULT_PARAMS, type Nais3ImportOptions } from './nais3/import'
 export { naipToNais3, exportNais3, DEFAULT_NAIS3_EXPORT, type Nais3ExportPlan, type Nais3ExportSection } from './nais3/export'
 export { createFile, pickFile, type ReadableFile, type WritableFile } from './files'
-// ── Phase 4 UI
+// 앱 연결 (히스토리 포트·복원 전 자동 백업)
 export { historyExportPort, historyImportPort, recordToMeta, restoreHistorySafely, type AppHistoryImportPort, type HistoryImportOptions, type HistoryStore, type SafeHistoryResult } from './ports'
 export { listSafetyBackups, pruneSafetyBackups, removeSafetyBackup, safetyName, safetySink, safetySource, SAFETY_DIR, SAFETY_KEEP, SAFETY_PART, type SafetyBackup } from './safety'
 

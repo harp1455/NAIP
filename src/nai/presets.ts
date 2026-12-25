@@ -8,8 +8,6 @@ import { stripDisabled } from './disabled'
 
 /** V4.5 Full과 V5 Standard: 프롬프트 뒤에 그대로 이어 붙는다. */
 export const QUALITY_TAGS_SUFFIX = ', very aesthetic, masterpiece, no text'
-export const V5_QUALITY_STANDARD_SUFFIX = QUALITY_TAGS_SUFFIX
-export const V5_QUALITY_LIGHT_SUFFIX = ', very aesthetic, amazing quality, no text'
 
 const UC_HEAVY =
   'nsfw, lowres, artistic error, film grain, scan artifacts, worst quality, bad quality, jpeg artifacts, very displeasing, chromatic aberration, dithering, halftone, screentone, multiple views, logo, too many watermarks, negative space, blank page'

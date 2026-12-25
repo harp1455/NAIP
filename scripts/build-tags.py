@@ -8,6 +8,9 @@
 
 출력 형식 (게시물 수 내림차순): 태그 \\t 게시물 수 \\t 분류 \\t 한국어 키워드
 분류: g 일반, a 작가, c 캐릭터, s 작품, m 메타, p 종(e621), l 설정(e621)
+
+표와 함께 src/nai/slash-tags.ts(표에 있는 슬래시 태그 — 조각 처리기가 와일드카드로 나누지 않는다)도 다시 만든다.
+--slash-only 면 지금 표에서 그 파일만 다시 만든다.
 """
 import argparse, csv, gzip, json, os, re
 
@@ -30,14 +33,39 @@ def keywords(path):
     return out
 
 
+def write_slash_tags(out, path):
+    names = []
+    for source in ("danbooru", "e621"):
+        with open(os.path.join(out, f"{source}.tsv"), encoding="utf-8") as f:
+            for line in f:
+                name = line.split("\t", 1)[0]
+                if "/" in name and name not in names:
+                    names.append(name)
+    with open(path, "w", encoding="utf-8") as f:
+        f.write("/**\n")
+        f.write(" * 자동완성 표(public/tags)에 실제로 있는 슬래시 태그 — 조각 처리기가 이 태그를 a/b 와일드카드로 나누지 않는다.\n")
+        f.write(" * scripts/build-tags.py가 표와 함께 만든다 (손으로 고치지 않는다)\n")
+        f.write(" */\n")
+        f.write("export const SLASH_TAGS: ReadonlySet<string> = new Set([\n")
+        f.write(",\n".join(f"  {json.dumps(n, ensure_ascii=False)}" for n in names))
+        f.write("\n])\n")
+
+
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--danbooru", required=True)
-    ap.add_argument("--e621", required=True)
+    ap.add_argument("--danbooru")
+    ap.add_argument("--e621")
     ap.add_argument("--kr-danbooru")
     ap.add_argument("--kr-e621")
     ap.add_argument("--out", default="public/tags")
+    ap.add_argument("--slash-tags", default="src/nai/slash-tags.ts")
+    ap.add_argument("--slash-only", action="store_true")
     a = ap.parse_args()
+    if a.slash_only:
+        write_slash_tags(a.out, a.slash_tags)
+        return
+    if not a.danbooru or not a.e621:
+        ap.error("--danbooru, --e621 가 필요합니다")
     os.makedirs(a.out, exist_ok=True)
 
     kr = keywords(a.kr_danbooru)
@@ -57,6 +85,7 @@ def main():
             name = r["name"].replace("_", " ").lower()
             if "\t" not in name:
                 f.write(f"{name}\t{r['post_count']}\t{E6_CATS[r['category']]}\t{kr.get(name, '')}\n")
+    write_slash_tags(a.out, a.slash_tags)
 
 
 if __name__ == "__main__":

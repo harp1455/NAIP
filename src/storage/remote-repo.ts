@@ -139,6 +139,14 @@ export function createRemoteRepo(driver: SqlDriver) {
       return out
     },
 
+    /** 이 프로젝트가 올린 기록이나 올리기 작업이 있는가 (어느 프로필이든) — 주소 규칙을 정하지 않은 예전 프로젝트에 (R2Target) */
+    async projectUploaded(projectId: string): Promise<boolean> {
+      const [r] = await driver.query<Row>('SELECT 1 AS hit FROM remote_objects WHERE project_id = ? LIMIT 1', [projectId])
+      if (r) return true
+      const [j] = await driver.query<Row>('SELECT 1 AS hit FROM upload_jobs WHERE project_id = ? LIMIT 1', [projectId])
+      return !!j
+    },
+
     async putObject(r: RemoteRecord): Promise<void> {
       await driver.exec(`INSERT OR REPLACE INTO remote_objects (${RECORD_COLUMNS}) VALUES (${marks(13)})`, recordParams(r))
     },

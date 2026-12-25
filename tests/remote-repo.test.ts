@@ -66,6 +66,17 @@ describe('remote repo (schema v2)', () => {
     expect(got.get('b.png')?.sha256).toBe('new')
   })
 
+  it('knows whether a project ever uploaded (a record or an upload job, any profile)', async () => {
+    const { repo: r } = await repo()
+    expect(await r.projectUploaded('proj')).toBe(false)
+    await r.putObject(rec('cast/봄/minji/minji_웃음_01.png', { profileId: 'p2' }))
+    expect(await r.projectUploaded('proj')).toBe(true)
+    expect(await r.projectUploaded('other')).toBe(false)
+    // 기록은 없어도 (모두 실패했거나 멈춘) 올리기 작업이 있으면
+    await r.createJob({ id: 3, profileId: 'p1', label: '여름', projectId: 'other', policy: 'skip', created: 1 }, [{ key: 'a', entry: '{}' }])
+    expect(await r.projectUploaded('other')).toBe(true)
+  })
+
   it('keeps the queue across restarts and puts interrupted items back to pending', async () => {
     const { repo: r } = await repo()
     await r.createJob({ id: 7, profileId: 'p1', label: '헬스장', projectId: 'proj', policy: 'overwrite', created: 1 }, [

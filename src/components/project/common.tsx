@@ -1,7 +1,7 @@
 /** 에셋 프로젝트 화면들이 같이 쓰는 작은 부품 — 상태 배지, 진행 막대, 미루어 저장하는 입력, 히스토리 썸네일 */
 import { useCallback, useEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
-import { ImageOff } from 'lucide-react'
+import { ChevronDown, ChevronUp, ImageOff } from 'lucide-react'
 import { useBackClose } from '../../lib/back'
 import * as db from '../../lib/db'
 import { cx } from '../../lib/util'
@@ -321,6 +321,88 @@ export function Segmented<T extends string>(props: {
   )
 }
 
+// ── 끌어올리는 작은 패널 ─────────────────────────────────────────────────────
+
+/** 손잡이를 이만큼 위로(아래로) 끌면 연다(닫는다). 거의 움직이지 않으면 누르기 */
+export const PULL_PANEL_PX = 24
+
+/** 손을 뗐을 때 — 위로 끌었으면 열고, 아래로 끌었으면 닫고, 거의 움직이지 않았으면(누르기) 뒤집는다. 짧게 끈 것은 그대로 */
+export function settlePull(open: boolean, dy: number): boolean {
+  if (dy <= -PULL_PANEL_PX) return true
+  if (dy >= PULL_PANEL_PX) return false
+  return Math.abs(dy) < 6 ? !open : open
+}
+
+function BackCloses(props: { onClose: () => void }): null {
+  useBackClose(props.onClose)
+  return null
+}
+
+/**
+ * 아래에서 끌어올리는 작은 패널 — 손잡이 줄을 누르거나 위로 끌면 열리고, 아래로 끌면 닫힌다.
+ * 열려 있으면 뒤로 가기가 패널부터 닫는다. 닫혀 있으면 손잡이 줄 한 줄만 차지해 위의 그림이 크게 남는다
+ */
+export function PullPanel(props: {
+  open: boolean
+  onOpenChange: (open: boolean) => void
+  /** 손잡이 줄의 이름 (스크린 리더 · "이름 열기") */
+  name: string
+  /** 손잡이 줄에 보일 것 (무엇이 들었는지) */
+  label: ReactNode
+  /** 손잡이 줄 오른쪽에 함께 둘 단추 (눌러도 패널은 그대로) */
+  extra?: ReactNode
+  children: ReactNode
+}): ReactNode {
+  const drag = useRef<{ id: number; y: number } | null>(null)
+  const { open, onOpenChange } = props
+  return (
+    <div className="flex flex-col">
+      <div className="flex min-h-10 items-center gap-1">
+        <div
+          role="button"
+          tabIndex={0}
+          aria-expanded={open}
+          aria-label={`${props.name} ${open ? '닫기' : '열기'}`}
+          title="위로 끌어 열고 아래로 끌어 닫습니다"
+          className="relative flex min-h-10 min-w-0 flex-1 cursor-grab touch-none select-none items-center gap-1.5 text-xs text-dim active:cursor-grabbing"
+          onPointerDown={(e) => {
+            if (e.button !== 0) return
+            drag.current = { id: e.pointerId, y: e.clientY }
+            e.currentTarget.setPointerCapture?.(e.pointerId)
+          }}
+          onPointerUp={(e) => {
+            const d = drag.current
+            if (!d || d.id !== e.pointerId) return
+            drag.current = null
+            const next = settlePull(open, e.clientY - d.y)
+            if (next !== open) onOpenChange(next)
+          }}
+          onPointerCancel={() => void (drag.current = null)}
+          onKeyDown={(e) => {
+            if (e.key !== 'Enter' && e.key !== ' ') return
+            e.preventDefault()
+            onOpenChange(!open)
+          }}
+        >
+          <span className="pointer-events-none absolute left-1/2 top-0.5 h-1 w-10 -translate-x-1/2 rounded-full bg-line" />
+          {open ? <ChevronDown size={15} className="shrink-0" /> : <ChevronUp size={15} className="shrink-0" />}
+          {props.label}
+        </div>
+        {props.extra}
+      </div>
+      <div
+        className={cx('grid transition-[grid-template-rows] duration-200 ease-out motion-reduce:transition-none', open ? 'grid-rows-[1fr]' : 'grid-rows-[0fr]')}
+        inert={!open}
+      >
+        <div className="min-h-0 overflow-hidden">
+          {open && <BackCloses onClose={() => onOpenChange(false)} />}
+          <div className="scroll-thin max-h-[45vh] overflow-y-auto pb-2 pt-1">{props.children}</div>
+        </div>
+      </div>
+    </div>
+  )
+}
+
 /** 켜고 끄는 작은 칩 */
 export function Chip(props: { on: boolean; onClick: () => void; children: ReactNode; label?: string; className?: string }): ReactNode {
   return (
@@ -342,9 +424,37 @@ export function Chip(props: { on: boolean; onClick: () => void; children: ReactN
 
 // ── 히스토리 썸네일 ─────────────────────────────────────────────────────────
 
-/** 이미 읽은 히스토리 meta (id → meta). 지운 그림은 프로젝트가 forgetImages로 빼므로 따로 비우지 않는다 */
+/**
+ * 이미 읽은 히스토리 meta (id → meta, 오래 안 쓴 것이 앞). 지운 그림은 프로젝트가 forgetImages로 뺀다.
+ * META_CACHE_MAX를 넘으면 지금 화면이 쓰지 않는 것부터 잊는다 — 수천 장을 넘겨 봐도 meta(프롬프트·설정 포함)가 쌓이지 않게
+ */
 const metaCache = new Map<number, db.HistoryMeta | null>()
 const inflight = new Map<number, Promise<void>>()
+/** 지금 그려진 useMetas가 쓰는 id → 쓰는 곳 수 (잊지 않는다) */
+const inUse = new Map<number, number>()
+export const META_CACHE_MAX = 1500
+
+/** 기억하는 meta 수 (시험용) */
+export function metaCacheSize(): number {
+  return metaCache.size
+}
+
+function touchMetas(ids: readonly number[]): void {
+  for (const id of ids) {
+    if (!metaCache.has(id)) continue
+    const m = metaCache.get(id)!
+    metaCache.delete(id)
+    metaCache.set(id, m)
+  }
+}
+
+function trimMetas(): void {
+  if (metaCache.size <= META_CACHE_MAX) return
+  for (const id of metaCache.keys()) {
+    if (metaCache.size <= META_CACHE_MAX) break
+    if (!inUse.has(id) && !inflight.has(id)) metaCache.delete(id)
+  }
+}
 
 async function loadMetas(ids: number[]): Promise<void> {
   const want = ids.filter((id) => !metaCache.has(id) && !inflight.has(id))
@@ -363,22 +473,29 @@ async function loadMetas(ids: number[]): Promise<void> {
     })
     .finally(() => {
       for (const id of want) inflight.delete(id)
+      trimMetas()
     })
   for (const id of want) inflight.set(id, p)
   await Promise.all([p, ...ids.map((id) => inflight.get(id))])
 }
 
-/** id들의 히스토리 meta — 프로젝트에 기록된 id로만 읽는다 (히스토리 전체를 훑지 않음) */
+/** id들의 히스토리 meta — 프로젝트에 기록된 id로만 읽는다 (히스토리 전체를 훑지 않음). 화면에 보이는 것만 넘기면 그만큼만 읽는다 */
 export function useMetas(ids: readonly number[]): Map<number, db.HistoryMeta | null> {
   const key = ids.join(',')
   const [, bump] = useState(0)
   useEffect(() => {
     let live = true
     const list = key ? key.split(',').map(Number) : []
-    if (list.every((id) => metaCache.has(id))) return
-    void loadMetas(list).then(() => live && bump((n) => n + 1))
+    for (const id of list) inUse.set(id, (inUse.get(id) ?? 0) + 1)
+    touchMetas(list)
+    if (!list.every((id) => metaCache.has(id))) void loadMetas(list).then(() => live && bump((n) => n + 1))
     return () => {
       live = false
+      for (const id of list) {
+        const n = (inUse.get(id) ?? 1) - 1
+        if (n > 0) inUse.set(id, n)
+        else inUse.delete(id)
+      }
     }
   }, [key])
   const out = new Map<number, db.HistoryMeta | null>()
@@ -388,7 +505,9 @@ export function useMetas(ids: readonly number[]): Map<number, db.HistoryMeta | n
 
 /** 분류로 태그를 붙였을 때처럼 meta가 바뀌면 캐시도 바꾼다 */
 export function rememberMeta(meta: db.HistoryMeta): void {
+  metaCache.delete(meta.id)
   metaCache.set(meta.id, meta)
+  trimMetas()
 }
 
 export function Thumb(props: { meta: db.HistoryMeta | null | undefined; className?: string; alt?: string }): ReactNode {

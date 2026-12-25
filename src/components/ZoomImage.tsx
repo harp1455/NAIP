@@ -24,6 +24,8 @@ export function ZoomImage(props: {
   imgStyle?: CSSProperties
   /** 그림을 읽지 못했을 때 (휴대폰에서 원본 파일이 없는 기록 등) */
   onError?: () => void
+  /** 그림을 다 읽었을 때 */
+  onLoad?: () => void
 }): ReactNode {
   const box = useRef<HTMLDivElement>(null)
   const img = useRef<HTMLImageElement>(null)
@@ -207,6 +209,7 @@ export function ZoomImage(props: {
         draggable={false}
         style={props.imgStyle}
         onError={() => handlers.current.onError?.()}
+        onLoad={() => handlers.current.onLoad?.()}
         className="h-full w-full select-none object-contain will-change-transform"
       />
     </div>

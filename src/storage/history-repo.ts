@@ -52,7 +52,7 @@ export interface ImageRow {
   extra: string | null
 }
 
-/** ── Phase 5: 분류로 배정한 그림 id를 적어 두는 app_kv 열쇠 앞부분 (noteAssigned) */
+/** 프로젝트: 분류로 배정한 그림 id를 적어 두는 app_kv 열쇠 앞부분 (noteAssigned) */
 const ASSIGNED_PREFIX = 'project-assigned:'
 
 /** 열로 따로 두는 HistoryMeta 필드. 나머지는 extra JSON으로 보존한다 */
@@ -90,6 +90,10 @@ export function matchesSearch(text: string, terms: string[]): boolean {
   return terms.length > 0 && terms.every((t) => text.includes(t))
 }
 
+/**
+ * 앱 안 원본 파일의 확장자. 분류로 가져온 JPEG도 예전부터 images/<id>.png에 있으므로 바꾸지 않는다
+ * (밖으로 내보내는 이름은 lib/native.ts imageExt가 내용대로 jpg를 붙인다)
+ */
 export function extOf(mime: string): string {
   return mime === 'image/webp' ? 'webp' : 'png'
 }
@@ -255,15 +259,18 @@ export function createHistoryRepo(driver: SqlDriver, files: FileStore) {
   }
   const toMetas = (rows: ImageRow[]): Promise<HistoryMeta[]> =>
     Promise.all(rows.map(async (r) => rowToMeta(r, await thumbUrl(r))))
-  /** ── Phase 5: 이 실행(앱 프로세스)에서 적은 배정 (noteAssigned) — 그 프로젝트 기록이 디스크에 닿았는지 아직 알 수 없다 */
+  /** 프로젝트: 이 실행(앱 프로세스)에서 적은 배정 (noteAssigned) — 그 프로젝트 기록이 디스크에 닿았는지 아직 알 수 없다 */
   const notedThisRun = new Set<string>()
 
   const repo = {
     driver,
     files,
 
-    /** 원본을 파일로 쓰고(크기 확인) 썸네일·행을 남긴다. 행을 못 남겨도 원본 파일은 지우지 않는다 */
-    async add(meta: HistoryMeta, blob: Blob): Promise<void> {
+    /**
+     * 원본을 파일로 쓰고(크기 확인) 썸네일·행을 남긴다. 행을 못 남겨도 원본 파일은 지우지 않는다.
+     * 휴대폰이면 쓴 썸네일 파일의 주소를 돌려준다 — 화면 목록이 data: 썸네일(장당 수십 KB 글)을 계속 들고 있지 않게
+     */
+    async add(meta: HistoryMeta, blob: Blob): Promise<string | null> {
       const file = originalPath(meta.id, meta.mime)
       const written = await files.write(file, blob)
       if (written !== blob.size) throw new Error(`원본 저장 크기가 다릅니다 (${written}/${blob.size})`)
@@ -277,6 +284,7 @@ export function createHistoryRepo(driver: SqlDriver, files: FileStore) {
         )
       }
       await driver.batch(insertStatements(meta, file, written, thumb))
+      return thumb && files.kind === 'native' ? files.urlSync(thumb) : null
     },
 
     /** 메타데이터만 고친다 (즐겨찾기·저장 표시 등). 파일 경로·썸네일은 그대로. 지워진 장이면 아무것도 남기지 않는다 */
@@ -306,6 +314,25 @@ export function createHistoryRepo(driver: SqlDriver, files: FileStore) {
         for (const r of rows) byId.set(Number(r.id), r)
       }
       return toMetas(ids.flatMap((id) => (byId.has(id) ? [byId.get(id)!] : [])))
+    },
+
+    /**
+     * id 목록의 프롬프트·보낸 내용·MIME만 (없는 것은 건너뜀) — 내보내기 목록의 prompt 열처럼 이것만 쓸 때
+     * 행 전체(설정 원본 snap 등)를 읽지 않으려고
+     */
+    async prompts(ids: number[]): Promise<Pick<HistoryMeta, 'id' | 'prompt' | 'mime' | 'sent'>[]> {
+      const out: Pick<HistoryMeta, 'id' | 'prompt' | 'mime' | 'sent'>[] = []
+      for (const part of chunk(ids)) {
+        const rows = await driver.query<Pick<ImageRow, 'id' | 'prompt' | 'mime' | 'sent'>>(
+          `SELECT id, prompt, mime, sent FROM images WHERE id IN (${marks(part.length)})`,
+          part
+        )
+        for (const r of rows) {
+          const sent = parseJson<HistoryMeta['sent']>(r.sent)
+          out.push({ id: Number(r.id), prompt: r.prompt, mime: r.mime, ...(sent ? { sent } : {}) })
+        }
+      }
+      return out
     },
 
     /** 최신순 limit장. beforeId를 주면 그보다 오래된 것부터 (커서 페이지) */
@@ -341,7 +368,7 @@ export function createHistoryRepo(driver: SqlDriver, files: FileStore) {
       return Number(row?.n ?? 0)
     },
 
-    /** ── Phase 5: id가 afterId보다 큰(더 나중에 만든) 그림 중 프로젝트 분류 표시가 있는 것 */
+    /** id가 afterId보다 큰(더 나중에 만든) 그림 중 프로젝트 분류 표시가 있는 것 */
     async taggedSince(afterId: number): Promise<HistoryMeta[]> {
       const rows = await driver.query<ImageRow>(
         `SELECT * FROM images WHERE id > ? AND extra LIKE '%"project":%' ORDER BY id ASC`,
@@ -351,7 +378,7 @@ export function createHistoryRepo(driver: SqlDriver, files: FileStore) {
     },
 
     /**
-     * ── Phase 5: 분류로 프로젝트에 배정하는 그림 id를 적어 둔다 (app_kv, 분류 표시를 쓰기 전에). 프로젝트 기록(localStorage)은
+     * 분류로 프로젝트에 배정하는 그림 id를 적어 둔다 (app_kv, 분류 표시를 쓰기 전에). 프로젝트 기록(localStorage)은
      * 늦게 디스크에 쓰여, 그 전에 앱이 죽으면 표시만 남는다 — 이 그림들은 id가 오래돼 taggedSince로는 찾지 못한다
      */
     async noteAssigned(ids: number[]): Promise<void> {

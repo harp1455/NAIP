@@ -3,24 +3,49 @@ import { ArchiveRestore, Eye, EyeOff } from 'lucide-react'
 import { backupReminder, lastBackupLines, snoozeBackupReminder, useLastBackup } from '../lib/lastBackup'
 import { useProjects } from '../project/store'
 import { useTagUsage } from '../stores/tagUsage'
-import { useHistory } from '../stores/history'
+import { limitPruneRisk, limitQuestion, useHistory } from '../stores/history'
 import { anlasOf, DELAY_MAX, DELAY_MIN, useSettings } from '../stores/settings'
-import { CURRENT_BUILD, useUpdate } from '../stores/update'
+import { CURRENT_BUILD, releaseKind, useUpdate } from '../stores/update'
 import { useGeneration } from '../stores/generation'
+import { useWorkBusy } from '../lib/workAwake'
 import { BUILTIN_RESOLUTIONS } from '../nai/resolutionList'
 import { ResolutionListSheet } from './ResolutionListSheet'
 import { V5Gauge } from './V5Gauge'
+import { LicenseNotice } from './LicenseNotice'
 import { StorageGroup } from './StorageSettings'
 import { R2Settings } from './remote/R2Settings'
+import { askNotifications, NotifyRow } from './NotifyRow'
+import { confirmStopWork } from './remote/stopWork'
 import { Button, IconButton, Row, Select, SliderRow, TextInput, Toggle } from './ui'
+import { useDeleteImages } from './DeleteImagesDialog'
 
-// ── Phase 4: 백업·복원 화면은 열 때만 불러온다 (src/backup 이 첫 화면 번들에 들어가지 않게)
+// 백업·복원 화면은 열 때만 불러온다 (src/backup 이 첫 화면 번들에 들어가지 않게)
 const BackupSheet = lazy(() => import('./BackupSheet'))
 
 const LIMITS = [0, 200, 500, 1000, 3000].map((value) => ({
   value,
   label: value ? `최근 ${value.toLocaleString()}장` : '제한 없음'
 }))
+
+/**
+ * 보관 한도 바꾸기 — 낮춰서 다음 생성 때 지워질 그림이 있으면 몇 장(그중 저장하지 않은 것 몇 장)인지 말하며 먼저 묻는다.
+ * 묻는 동안 칸은 그대로(지금 한도)다. 아니라고 하면 바꾸지 않는다
+ */
+export async function changeHistoryLimit(next: number): Promise<boolean> {
+  const now = useSettings.getState().historyLimit
+  if (next === now) return false
+  const lowering = next > 0 && (now === 0 || next < now)
+  if (lowering) {
+    const risk = await limitPruneRisk(next).catch((e: unknown) => {
+      console.warn('보관 한도 정리 대상을 셀 수 없습니다', e)
+      return null
+    })
+    const ask = limitQuestion(next, risk)
+    if (ask && !window.confirm(ask)) return false
+  }
+  useSettings.getState().patch({ historyLimit: next })
+  return true
+}
 
 const TIER_LABEL = { paper: 'Paper (무료)', tablet: 'Tablet', scroll: 'Scroll', opus: 'Opus' } as const
 
@@ -106,9 +131,10 @@ function SpeedReport(): ReactNode {
 function UpdateGroup(): ReactNode {
   const s = useSettings()
   const u = useUpdate()
-  const generating = useGeneration((g) => g.running)
+  // 생성·R2 올리기·내보내기 중에는 설치하지 않는다 (설치하면 앱이 다시 시작돼 그 일이 끊긴다)
+  const work = useWorkBusy()
   const [showToken, setShowToken] = useState(false)
-  const newer = u.info !== null && u.info.build > CURRENT_BUILD
+  const newer = u.info !== null && releaseKind(u.info) === 'newer'
   const busy = u.status === 'checking' || u.status === 'downloading'
   return (
     <Group title="앱 업데이트">
@@ -121,6 +147,8 @@ function UpdateGroup(): ReactNode {
               ? `새 버전이 있습니다: ${u.info!.title}`
               : u.status === 'latest'
                 ? '최신 버전입니다'
+                : u.status === 'older'
+                  ? '최신 릴리스가 이 앱보다 옛 버전입니다'
                 : '앱을 열 때마다 자동으로 확인합니다'
         }
       >
@@ -133,24 +161,31 @@ function UpdateGroup(): ReactNode {
           {u.error}
         </p>
       )}
+      {u.status === 'older' && u.info && (
+        <p role="alert" className="mb-2 rounded-md bg-danger/15 px-2.5 py-1.5 text-xs text-danger">
+          {`최신 릴리스 ${u.info.title} — 이 앱(${__APP_VERSION__})보다 옛 버전이라 업데이트로 띄우지 않습니다. 깔면 저장소를 열지 못하거나 기능이 빠질 수 있습니다.`}
+        </p>
+      )}
       {newer && (
         <div className="mb-2 rounded-lg border border-accent bg-accent/10 p-2.5">
           {u.info!.notes && (
-            <p className="mb-2 line-clamp-6 whitespace-pre-wrap break-words text-xs text-fg">{u.info!.notes}</p>
+            <p className="mb-2 max-h-60 overflow-y-auto whitespace-pre-wrap break-words text-xs text-fg">{u.info!.notes}</p>
           )}
           <Button
             variant="primary"
             className="w-full"
-            disabled={busy || generating}
+            disabled={busy || !!work}
             onClick={() => void u.install()}
           >
             {u.status === 'downloading'
               ? `내려받는 중 ${u.progress === null ? '…' : `${Math.round(u.progress * 100)}%`}`
-              : `내려받아 설치 (${(u.info!.size / 1048576).toFixed(1)}MB)`}
+              : u.status === 'ready'
+                ? '받은 업데이트 설치'
+                : `내려받아 설치 (${(u.info!.size / 1048576).toFixed(1)}MB)`}
           </Button>
           <p className="mt-1.5 text-[11px] text-dim">
-            {generating
-              ? '생성이 끝난 뒤 설치할 수 있습니다.'
+            {work
+              ? `${work} 중에는 설치할 수 없습니다 — 끝난 뒤 설치해 주세요.`
               : '내려받은 뒤 뜨는 설치 화면에서 "업데이트"를 누르면 됩니다. 처음 한 번은 "이 출처 허용"을 켜야 합니다. 데이터는 그대로 유지됩니다.'}
           </p>
         </div>
@@ -222,6 +257,7 @@ function BackupReminder(props: { historyCount: number; onBackup: (full: boolean)
 export function SettingsPane(): ReactNode {
   const s = useSettings()
   const history = useHistory()
+  const del = useDeleteImages()
   const [draft, setDraft] = useState(s.token)
   // 토큰은 암호화 저장소에서 늦게 읽혀 올 수 있다 — 아직 아무것도 안 적었으면 채워 넣는다
   useEffect(() => {
@@ -229,7 +265,7 @@ export function SettingsPane(): ReactNode {
   }, [s.secretsLoaded, s.token]) // eslint-disable-line react-hooks/exhaustive-deps
   const [show, setShow] = useState(false)
   const [checking, setChecking] = useState(false)
-  // ── Phase 4. 'full': 백업 알림 카드에서 열어 전체 백업을 골라 둔다
+  // 백업·복원 화면 — 'full': 백업 알림 카드에서 열어 전체 백업을 골라 둔다
   const [backupOpen, setBackupOpen] = useState<false | 'light' | 'full'>(false)
   const lastBackup = useLastBackup()
   const anlas = anlasOf(s.subscription)
@@ -318,8 +354,8 @@ export function SettingsPane(): ReactNode {
             label="생성 중 화면 켜 두기"
             hint={
               s.background
-                ? '생성하는 동안 이 앱 화면이 저절로 꺼지지 않게 합니다'
-                : '생성하는 동안 이 앱 화면이 저절로 꺼지지 않게 합니다. 백그라운드 생성이 꺼져 있어 화면이 꺼지면 생성이 멈출 수 있습니다'
+                ? '생성·R2 올리기·내보내기·백업 동안 이 앱 화면이 저절로 꺼지지 않게 합니다'
+                : '생성·R2 올리기·내보내기·백업 동안 이 앱 화면이 저절로 꺼지지 않게 합니다. 백그라운드 생성이 꺼져 있어 화면이 꺼지면 생성이 멈출 수 있습니다'
             }
           >
             <Toggle label="생성 중 화면 켜 두기" checked={s.keepAwake} onChange={(keepAwake) => s.patch({ keepAwake })} />
@@ -332,8 +368,17 @@ export function SettingsPane(): ReactNode {
             label="백그라운드에서 계속 생성"
             hint="다른 앱을 쓰거나 화면을 꺼도 알림을 띄우고 이어서 생성합니다. 다만 Android가 멈출 수 있습니다(Android 15부터는 앱을 열지 않고 6시간쯤 지나면 멈춤). 멈췄으면 앱을 열 때 남은 장을 이어서 할 수 있습니다"
           >
-            <Toggle label="백그라운드에서 계속 생성" checked={s.background} onChange={(background) => s.patch({ background })} />
+            <Toggle
+              label="백그라운드에서 계속 생성"
+              checked={s.background}
+              onChange={(background) => {
+                s.patch({ background })
+                // 켤 때 한 번 알림 권한을 묻는다 (진행 알림·"중지" 단추가 보이게). 꺼져 있으면 아래 줄에서 켠다
+                if (background) askNotifications(false)
+              }}
+            />
           </Row>
+          <NotifyRow />
           <Row label="완료 시 진동" hint="여러 장 생성이 끝나면 진동으로 알립니다">
             <Toggle label="완료 시 진동" checked={s.vibrate} onChange={(vibrate) => s.patch({ vibrate })} />
           </Row>
@@ -391,13 +436,13 @@ export function SettingsPane(): ReactNode {
               onChange={(shareStripMeta) => s.patch({ shareStripMeta })}
             />
           </Row>
-          <Row label="히스토리 보관 한도" hint="넘으면 즐겨찾기와 프로젝트 그림(탈락 제외)을 뺀 오래된 이미지부터 앱에서 지웁니다">
+          <Row label="히스토리 보관 한도" hint="넘으면 즐겨찾기와 프로젝트 그림(탈락 제외)을 뺀 오래된 이미지부터 앱에서 지웁니다. 낮추면 몇 장이 지워지는지 먼저 묻습니다">
             <Select
               label="히스토리 보관 한도"
               className="w-36"
               value={s.historyLimit}
               options={LIMITS}
-              onChange={(historyLimit) => s.patch({ historyLimit })}
+              onChange={(historyLimit) => void changeHistoryLimit(historyLimit)}
             />
           </Row>
         </Group>
@@ -413,7 +458,7 @@ export function SettingsPane(): ReactNode {
         <UpdateGroup />
 
         <Group title="데이터">
-          {/* ── Phase 4: 예전 JSON 백업 줄 대신 백업·복원 화면 (예전 JSON 백업·NAIS3 .nais 도 거기서 연다) */}
+          {/* 예전 JSON 백업 줄 대신 백업·복원 화면 (예전 JSON 백업·NAIS3 .nais 도 거기서 연다) */}
           <Row
             label="백업·복원"
             hint={
@@ -431,14 +476,16 @@ export function SettingsPane(): ReactNode {
           >
             <Button onClick={() => setBackupOpen('light')}>열기</Button>
           </Row>
-          <Row label="히스토리 비우기" hint={`앱 안에 보관 중인 이미지 ${history.total}장 (갤러리에 저장한 파일은 남습니다)`}>
+          <Row
+            label="히스토리 비우기"
+            hint={`앱 안에 보관 중인 이미지 ${history.total}장 (갤러리에 저장한 파일은 남습니다. 프로젝트에 든 그림은 남길 수 있습니다)`}
+          >
             <Button
               variant="danger"
               disabled={!history.total}
-              onClick={() => {
-                if (window.confirm(`히스토리의 이미지 ${history.total}장을 모두 삭제할까요? 되돌릴 수 없습니다.`))
-                  void history.clear()
-              }}
+              // 프로젝트에 든 그림이 있으면 무엇이 함께 사라지는지 알리고, 남기고 지우기를 기본으로 묻는다.
+              // 모두 지우기로 정하면 그 뒤에 진행 중인 R2 올리기·내보내기를 묻고 멈춘다
+              onClick={() => void del.askClear(() => confirmStopWork(null))}
             >
               모두 삭제
             </Button>
@@ -450,7 +497,9 @@ export function SettingsPane(): ReactNode {
           {CURRENT_BUILD ? ` (빌드 ${CURRENT_BUILD})` : ''} · NAIS3(sunanakgo) 기반 · GPL-3.0. NovelAI와 무관한 비공식 개인용
           클라이언트입니다.
         </p>
+        <LicenseNotice />
       </div>
+      {del.dialog}
       {backupOpen && (
         <Suspense fallback={null}>
           <BackupSheet initialMode={backupOpen} onClose={() => setBackupOpen(false)} />

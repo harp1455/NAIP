@@ -50,11 +50,15 @@ export const BLANK_PROFILE: Omit<R2Profile, 'id'> = {
   checkAfterUpload: true
 }
 
-/** 'img.example.com/' → 'https://img.example.com' (경로가 있으면 남긴다) */
+/**
+ * 'img.example.com/' → 'https://img.example.com' (경로가 있으면 남긴다). 'http://'도 https로 바꾼다 — 휴대폰은 평문(http) 연결을
+ * 막아 공개 주소 확인이 늘 "네트워크 끊김"이 되고, 채팅 플랫폼(https)에 http 이미지 주소가 박힌다. R2 사용자 도메인은 https로 열린다
+ */
 export function cleanPublicBase(raw: string): string {
   let s = raw.trim()
   if (!s) return ''
-  if (!/^https?:\/\//i.test(s)) s = `https://${s}`
+  s = s.replace(/^http:\/\//i, 'https://')
+  if (!/^https:\/\//i.test(s)) s = `https://${s}`
   return s.replace(/\/+$/, '')
 }
 
@@ -86,7 +90,7 @@ export function cleanProfile(p: Omit<R2Profile, 'id'>): Omit<R2Profile, 'id'> {
 export function profileProblem(p: Omit<R2Profile, 'id'>): string | null {
   if (!/^[0-9a-f]{32}$/.test(p.accountId.trim().toLowerCase())) return 'Account ID는 Cloudflare 대시보드의 32자리 16진수입니다'
   if (!/^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/.test(p.bucket.trim())) return '버킷 이름은 소문자·숫자·- 3~63자입니다'
-  if (p.publicBase.trim() && !/^https?:\/\/[^/\s]+\.[^/\s]+/i.test(cleanPublicBase(p.publicBase))) return '공개 주소가 주소 모양이 아닙니다 (예: https://img.example.com)'
+  if (p.publicBase.trim() && !/^https:\/\/[^/\s]+\.[^/\s]+/i.test(cleanPublicBase(p.publicBase))) return '공개 주소가 주소 모양이 아닙니다 (예: https://img.example.com)'
   return null
 }
 
@@ -159,7 +163,10 @@ export const useR2 = create<R2State>()(
       merge: (persisted, current) => {
         const p = (persisted ?? {}) as Partial<R2State>
         const profiles = Array.isArray(p.profiles)
-          ? p.profiles.filter((x): x is R2Profile => !!x && typeof x.id === 'string').map((x) => ({ ...BLANK_PROFILE, ...x }))
+          ? p.profiles
+              .filter((x): x is R2Profile => !!x && typeof x.id === 'string')
+              // 예전에 받아 둔 http:// 공개 주소도 https로 (cleanPublicBase)
+              .map((x) => ({ ...BLANK_PROFILE, ...x, publicBase: cleanPublicBase(String(x.publicBase ?? '')) }))
           : []
         const defaultId = profiles.some((x) => x.id === p.defaultId) ? (p.defaultId as string) : (profiles[0]?.id ?? null)
         const tests: Record<string, R2TestNote> = {}
@@ -232,6 +239,27 @@ export function maskKey(s: string): string {
   return t.length > 10 ? `${t.slice(0, 4)}…${t.slice(-4)}` : t ? '••••' : ''
 }
 
+/** 적은 키 그대로 — 앞뒤 빈칸을 지운다 (붙여 넣을 때 섞여 든 것). 둘 다 비었으면 null */
+export function typedKeys(accessKeyId: string, secretAccessKey: string): R2Keys | null {
+  const k = { accessKeyId: accessKeyId.trim(), secretAccessKey: secretAccessKey.trim() }
+  return k.accessKeyId || k.secretAccessKey ? k : null
+}
+
+/** 적은 키로 쓸 수 없는 이유 (하나만 적음, 가운데 빈칸) — 괜찮으면 null */
+export function keysProblem(keys: R2Keys): string | null {
+  const a = keys.accessKeyId.trim()
+  const s = keys.secretAccessKey.trim()
+  if (!a || !s) return 'Access Key ID와 Secret Access Key를 둘 다 적어 주세요'
+  if (/\s/.test(a) || /\s/.test(s)) return '키 가운데에 빈칸이 있습니다 — 복사한 값을 다시 붙여 넣어 주세요'
+  return null
+}
+
+/** 연결 테스트가 본 값 (계정·관할·버킷·공개 주소·경로·키) — 같으면 테스트 결과가 이 연결의 것이다 */
+export function testedValues(fields: Omit<R2Profile, 'id'>, keys: R2Keys): string {
+  const c = cleanProfile(fields)
+  return JSON.stringify([c.accountId, c.jurisdiction, c.bucket, c.publicBase, c.prefix, keys.accessKeyId.trim(), keys.secretAccessKey.trim()])
+}
+
 /**
  * 연결 저장 — 새 연결이면 키가 꼭 있어야 하고, 고칠 때는 키를 새로 적었을 때만 바꾼다.
  * 키는 기기 키 저장소(secrets)에만, 나머지는 naip-r2(백업에 안 들어감)에. 저장한 연결 id를 돌려준다.
@@ -240,9 +268,9 @@ export async function saveProfile(id: string | null, fields: Omit<R2Profile, 'id
   const clean = cleanProfile(fields)
   const problem = profileProblem(clean)
   if (problem) throw new Error(problem)
-  const typed = keys && (keys.accessKeyId.trim() || keys.secretAccessKey.trim()) ? keys : null
-  if (typed && (!typed.accessKeyId.trim() || !typed.secretAccessKey.trim())) throw new Error('Access Key ID와 Secret Access Key를 둘 다 적어 주세요')
-  if (/\s/.test(typed?.accessKeyId.trim() ?? '') || /\s/.test(typed?.secretAccessKey.trim() ?? '')) throw new Error('키 가운데에 빈칸이 있습니다 — 복사한 값을 다시 붙여 넣어 주세요')
+  const typed = keys ? typedKeys(keys.accessKeyId, keys.secretAccessKey) : null
+  const keyProblem = typed && keysProblem(typed)
+  if (keyProblem) throw new Error(keyProblem)
   const store = useR2.getState()
   if (id) {
     if (!store.profiles.some((x) => x.id === id)) throw new Error('이 연결은 이미 지워졌습니다')

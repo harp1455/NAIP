@@ -1,3 +1,6 @@
+/// <reference types="node" />
+import { readdirSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 vi.hoisted(() => {
@@ -10,7 +13,18 @@ vi.hoisted(() => {
   ;(globalThis as Record<string, unknown>).window ??= globalThis
 })
 
-import { countingTransport, estimateMonthlyCost, formatUsd, measureBucket, monthOf, requestClass, usageThisMonth, useR2Usage } from '../src/remote/usage'
+import {
+  accountUsageThisMonth,
+  countingTransport,
+  DRAFT_USAGE_ID,
+  estimateMonthlyCost,
+  formatUsd,
+  measureBucket,
+  monthOf,
+  requestClass,
+  usageThisMonth,
+  useR2Usage
+} from '../src/remote/usage'
 import { NetworkError, type HttpResponse } from '../src/remote/transport'
 
 const EP = 'https://acc.r2.cloudflarestorage.com'
@@ -41,6 +55,51 @@ describe('countingTransport', () => {
     await expect(down({ method: 'PUT', url: `${EP}/b/a`, headers: {} })).rejects.toThrow()
     expect(usageThisMonth(useR2Usage.getState().usage, 'p1')).toMatchObject({ a: 1, b: 2 })
     expect(usageThisMonth(useR2Usage.getState().usage, 'p2')).toMatchObject({ a: 0, b: 0 })
+  })
+
+  it('인증 실패(401·403)는 청구되지 않아 세지 않고, 등급을 정해 셀 수 있다', async () => {
+    const denied = countingTransport('p1', async (): Promise<HttpResponse> => ({ status: 403, headers: {}, body: '' }))
+    await denied({ method: 'PUT', url: `${EP}/b/a`, headers: {} })
+    await countingTransport('p1', async (): Promise<HttpResponse> => ({ status: 401, headers: {}, body: '' }))({ method: 'HEAD', url: `${EP}/b/a`, headers: {} })
+    expect(usageThisMonth(useR2Usage.getState().usage, 'p1')).toMatchObject({ a: 0, b: 0 })
+    // 공개 주소 확인 — 주소 모양과 상관없이 B
+    const pub = countingTransport('p1', async (): Promise<HttpResponse> => ({ status: 200, headers: {}, body: '' }), () => 'B')
+    await pub({ method: 'GET', url: 'https://img.example.com/01.webp', headers: {} })
+    expect(usageThisMonth(useR2Usage.getState().usage, 'p1')).toMatchObject({ a: 0, b: 1 })
+  })
+
+  it('공개 주소 확인은 어디서 하든(올린 뒤·연결 테스트·둘러보기) Class B로 센다', () => {
+    const root = join(__dirname, '../src')
+    const files = readdirSync(root, { recursive: true, encoding: 'utf8' }).filter((f) => /\.tsx?$/.test(f))
+    const calls: string[] = []
+    for (const f of files) {
+      const src = readFileSync(join(root, f), 'utf8')
+      for (const m of src.matchAll(/checkPublicUrl\((?!url: string)[^\n]*/g)) calls.push(`${f}: ${m[0]}`)
+    }
+    expect(calls.length).toBeGreaterThanOrEqual(3)
+    for (const c of calls) expect(c).toMatch(/countingTransport\([^\n]*, \(\) => 'B'\)/)
+  })
+
+  it('저장하기 전 연결의 요청을 저장한 연결로 옮긴다', () => {
+    useR2Usage.getState().note(DRAFT_USAGE_ID, 'A')
+    useR2Usage.getState().note(DRAFT_USAGE_ID, 'B')
+    useR2Usage.getState().note('new', 'A')
+    useR2Usage.getState().move(DRAFT_USAGE_ID, 'new')
+    expect(useR2Usage.getState().usage[DRAFT_USAGE_ID]).toBeUndefined()
+    expect(usageThisMonth(useR2Usage.getState().usage, 'new')).toMatchObject({ a: 2, b: 1 })
+  })
+
+  it('같은 계정의 연결은 더해서 무료 한도를 한 번만 뺀다', () => {
+    const now = Date.UTC(2026, 11, 12)
+    const usage = { r1: { month: monthOf(now), a: 700_000, b: 1 }, r2: { month: monthOf(now), a: 600_000, b: 2 }, r3: { month: monthOf(now), a: 5, b: 5 } }
+    const profiles = [
+      { id: 'r1', accountId: 'acc' },
+      { id: 'r2', accountId: 'acc' },
+      { id: 'r3', accountId: 'other' }
+    ]
+    const acc = accountUsageThisMonth(usage, profiles, 'acc', now)
+    expect(acc).toMatchObject({ a: 1_300_000, b: 3, profiles: 2 })
+    expect(estimateMonthlyCost({ storageBytes: 0, classA: acc.a, classB: acc.b }, { now }).free).toBe(false)
   })
 
   it('달이 바뀌면 0부터', () => {

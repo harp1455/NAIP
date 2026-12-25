@@ -1,4 +1,4 @@
-/** 생성 계획 — 전체 / 부족분만 / 실패만, 장수·예상 Anlas·시간·경고를 보고 대기열에 넣는다 */
+/** 생성 계획 — 전체 / 부족한 것만 / 재생성 필요만, 장수·예상 Anlas·시간·경고를 보고 대기열에 넣는다 */
 import { useMemo, useState, type ReactNode } from 'react'
 import { AlertTriangle, Info } from 'lucide-react'
 import { cx } from '../../lib/util'
@@ -16,7 +16,7 @@ import { Segmented } from './common'
 const MODES: { value: PlanMode; label: string }[] = [
   { value: 'all', label: '전체' },
   { value: 'missing', label: '부족한 것만' },
-  { value: 'failed', label: '실패한 것만' }
+  { value: 'failed', label: '재생성 필요만' }
 ]
 
 const MODE_HINT: Record<PlanMode, string> = {
@@ -64,7 +64,7 @@ export function PlanSheet(props: {
   const characters = new Set(plan.jobs.map((j) => j.character?.id ?? '')).size
 
   const go = (): void => {
-    const heavy = warnings.filter((w) => w.level === 'warn' && w.code !== 'emptyAxis').map((w) => w.message)
+    const heavy = warnings.filter((w) => w.level === 'warn' && w.code !== 'emptyAxis' && w.code !== 'style').map((w) => w.message)
     // "부족분만"은 대기·생성 중인 장을 이미 뺐다. 그 밖에는 같은 조합이 대기열에 있으면 겹쳐 더 생성(과금)되니 묻는다
     const busy = mode === 'missing' ? 0 : inFlightFor(p, plan.jobs)
     if (busy) heavy.push(`이 계획의 조합에 이미 대기·생성 중인 그림이 ${busy}장 있습니다 — 그만큼 겹쳐서 더 생성됩니다`)

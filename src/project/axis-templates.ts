@@ -276,6 +276,11 @@ export function keepValueFor(t: AxisTemplate): AxisTemplateValue {
   return { label: `기본 ${t.axisName}`, slug: 'default', prompt: '' }
 }
 
+/** 앱이 만든 태그 없는 빈 값(keepValueFor 모양 — 파일 이름 default, 공용·전용 태그 모두 빔)인가 */
+function isBlankBase(v: AxisValue): boolean {
+  return v.slug === 'default' && !(v.prompt ?? '').trim() && !Object.values(v.perCharacter ?? {}).some((x) => x.trim())
+}
+
 /** "조합만" 제외 규칙에서 푼 캐릭터 × 값 하나 */
 export interface LiftedPair {
   characterId: string
@@ -431,6 +436,8 @@ export function applyAxisTemplate(
   othersBase?: string
   /** 그 캐릭터도 이제 태그를 받아 "조합만" 제외 규칙에서 푼 캐릭터 × 값 (liftOwnerOnly) */
   lifted: LiftedPair[]
+  /** 그 캐릭터 × 태그 없는 빈 값("기본 의상")을 뺀 제외 규칙 — 그 캐릭터는 이제 자기 태그 값이 있다 */
+  baseExcluded?: ExclusionRule
   undo: TemplateUndo
 } {
   let p = project
@@ -558,6 +565,38 @@ export function applyAxisTemplate(
       }
     }
   }
+  // 그 캐릭터는 이제 이 축에 자기 태그 값이 있다(새 값이나 있던 값의 전용 태그) — 태그 없는 빈 값("기본 의상", 다른 캐릭터 몫이나
+  // 지금까지의 그림 자리로 앱이 만든 것)의 그 캐릭터 조합은 만들지 않는다 (고정 프롬프트만으로 그린 같은 그림이 덤으로 생기지 않게).
+  // 그 조합에 그림·대기가 있으면 둔다
+  let baseExcluded: ExclusionRule | undefined
+  if (who && (tagged.length || perUndo.length)) {
+    const busy = new Set<string>()
+    for (const it of Object.values(p.items)) {
+      const coords = parseComboKey(it.key)
+      if (coords[CHARACTER_AXIS] === who && coords[axisId] !== undefined && (it.images.length || it.queued || it.generating)) busy.add(coords[axisId])
+    }
+    const values = p.axes.find((a) => a.id === axisId)!.values.filter((v) => v.enabled !== false)
+    const bases = values.filter((v) => isBlankBase(v) && !busy.has(v.id) && !pairExcluded(p, axisId, who, v.id))
+    // 빈 값을 빼도 그 캐릭터에게 태그 있는 값이 남을 때만 (다른 규칙이 그 값들을 빼고 있으면 캐릭터가 행렬에서 통째로 빠진다)
+    const ownLeft = values.some(
+      (v) => !bases.includes(v) && !pairExcluded(p, axisId, who, v.id) && !!((v.perCharacter?.[who] ?? v.prompt) || '').trim()
+    )
+    if (bases.length && ownLeft) {
+      baseExcluded = {
+        id: newId(),
+        when: { [CHARACTER_AXIS]: [who], [axisId]: bases.map((v) => v.id) },
+        note: `${t.title}: ${t.fromGroup!.characterName} 조합에서 태그 없는 ${bases.map((v) => `"${v.label}"`).join('·')} 뺌 (자기 값이 있음)`,
+        ownerOnly: who
+      }
+      p = { ...p, exclusions: [...p.exclusions, baseExcluded] }
+    }
+  }
+  // 되돌릴 규칙 — 푼 "조합만" 규칙과 빈 값 규칙 (빈 값 규칙은 되돌리면 지운다)
+  const liftChange = lift?.change.removed.length ? lift.change : undefined
+  const rules: RuleChange | undefined =
+    liftChange || baseExcluded
+      ? { removed: liftChange?.removed ?? [], added: [...(liftChange?.added ?? []), ...(baseExcluded ? [baseExcluded] : [])] }
+      : undefined
   return {
     project: p,
     axisId,
@@ -567,6 +606,7 @@ export function applyAxisTemplate(
     excluded,
     ...(othersBase ? { othersBase } : {}),
     lifted: lift?.lifted ?? [],
+    ...(baseExcluded ? { baseExcluded } : {}),
     undo: {
       axisId,
       newAxis,
@@ -574,7 +614,7 @@ export function applyAxisTemplate(
       added: [...added],
       per: perUndo,
       ...(sharedUndo.length ? { shared: sharedUndo } : {}),
-      ...(lift?.change.removed.length ? { rules: lift.change } : {}),
+      ...(rules ? { rules } : {}),
       moved
     }
   }
@@ -716,6 +756,8 @@ export interface TemplateResult {
   sharedFilled?: number
   /** 그 캐릭터도 태그를 받게 되어 "조합만" 제외 규칙에서 푼 것 ("하늘 × 미소·윙크") */
   lifted?: string
+  /** 그 캐릭터 조합에서 뺀 태그 없는 빈 값 이름 ("기본 복장" — othersBase는 빼고) */
+  baseOut?: string
 }
 
 /**
@@ -726,13 +768,14 @@ export function templateResultText(r: TemplateResult): string {
   const keep = r.keepLabel ? `지금까지의 그림은 "${r.keepLabel}"에` : ''
   const who = r.characterName ?? '캐릭터'
   const out = r.othersOut
-    ? `${who} 조합만 만듭니다 (${r.othersOut} 조합은 ${r.othersBase ? `태그 없는 "${r.othersBase}"만 · ${who}도 한 벌` : '제외 규칙으로 뺌'}${
+    ? `${who} 조합만 만듭니다 (${r.othersOut} 조합은 ${r.othersBase ? `태그 없는 "${r.othersBase}"만` : '제외 규칙으로 뺌'}${
         r.othersKept ? ` · 지금까지의 그림이 있는 ${r.othersKept}만 둠` : ''
       })`
     : ''
   const own = r.ownTags && r.added ? out || `태그는 ${who} 조합에만` : ''
   const fill = r.sharedFilled ? `공용 태그가 빈 ${r.sharedFilled}개는 세트 태그로 채웠습니다` : ''
-  if (r.newAxis) return [`${r.title} ${r.added}개를 넣었습니다`, own, keep].filter(Boolean).join(' · ')
+  const base = r.baseOut ? `${who} 조합에서 태그 없는 "${r.baseOut}" 뺌` : ''
+  if (r.newAxis) return [`${r.title} ${r.added}개를 넣었습니다`, own, base, keep].filter(Boolean).join(' · ')
   const parts: string[] = []
   if (r.added)
     parts.push(`"${r.axisName}" 축에 ${r.added}개를 더했습니다${!r.perApplied && !r.perKept && !own && !fill ? ' (있던 값은 그대로)' : ''}`)
@@ -740,6 +783,7 @@ export function templateResultText(r: TemplateResult): string {
   if (fill) parts.push(r.added ? fill : `"${r.axisName}" 축의 ${fill}`)
   if (r.perApplied) parts.push(`${r.added ? '' : `"${r.axisName}" 축에 `}${who} 전용 태그 ${r.perApplied}개를 넣었습니다`)
   if (r.lifted) parts.push(`제외됐던 ${r.lifted} 조합도 만듭니다`)
+  if (base) parts.push(base)
   if (r.perKept) parts.push(`있던 값 ${r.perKept}개는 그대로`)
   if (keep) parts.push(keep)
   return parts.length ? parts.join(' · ') : `"${r.axisName}" 축은 그대로입니다`

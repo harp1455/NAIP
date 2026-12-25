@@ -92,7 +92,7 @@ export function sampleData(): BackupData {
     masks: { masks: [{ id: 101, name: '얼굴', width: 8, height: 8, data: `data:image/png;base64,${PNG_1X1}`, ts: 5 }] },
     collections: { lists: [{ id: 1, name: '좋은 것', imageIds: [1001] }] },
     exportTemplates: { templates: [{ id: 1, pattern: '{scene}_{n}' }] },
-    // ── Phase 4 UI: 생성 대기열(queue)은 백업 섹션에서 뺐고, 에셋 프로젝트가 들어간다 (id 는 문자열)
+    // 생성 대기열(queue)은 백업 섹션에서 뺐고, 에셋 프로젝트가 들어간다 (id 는 문자열)
     projects: {
       projects: [
         {

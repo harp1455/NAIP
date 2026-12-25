@@ -50,7 +50,7 @@ import {
 } from '../src/lib/drawer'
 import { SHEET_PULL_CLOSE_PX, sheetPullCloses } from '../src/components/ui'
 import { CastDrawer } from '../src/components/CastDrawer'
-import { fieldSummary, isCast, pickedCharacter } from '../src/components/CastPanel'
+import { fieldSummary, isCast, pickedCharacter, rememberCastFilter } from '../src/components/CastPanel'
 import { setSectionsOpen } from '../src/lib/sections'
 import { CharacterSheet } from '../src/components/CharacterSheet'
 import { useCharacters } from '../src/stores/characters'
@@ -61,6 +61,7 @@ beforeEach(() => {
   mem.failWrites = false
   mem.clear()
   reloadDrawer()
+  rememberCastFilter(null)
 })
 
 describe('캐릭터 패널: 높이', () => {
@@ -155,8 +156,10 @@ describe('캐릭터 패널: 화면', () => {
     expect(html).not.toContain('data-tool')
     expect(html).not.toContain('서연 고정 프롬프트')
   })
-  it('열면 출연하지 않은 캐릭터까지 모두 칩으로 고르고, 고른 캐릭터의 프롬프트 칸을 바로 보인다', () => {
+  it('열면 출연 중인 캐릭터를 칩으로 고르고("전체"면 출연하지 않은 캐릭터까지), 고른 캐릭터의 프롬프트 칸을 바로 보인다', () => {
     setDrawer(st({ open: true, height: 300 }))
+    expect(render().match(/role="tab"/g)).toHaveLength(1)
+    rememberCastFilter('all')
     const html = render()
     expect(html).toContain('새 캐릭터')
     expect(html.match(/role="tab"/g)).toHaveLength(2)
@@ -222,6 +225,18 @@ describe('캐릭터 창의 두 화면', () => {
     expect(adv).toContain('슬롯 추가 (무작위·순차·확률)')
     expect(adv).toContain('이번 장 예시')
     expect(adv).not.toContain('이름순')
+  })
+  it('창 제목은 끌어올리는 캐릭터 패널과 겹치지 않게 "출연 · 뽑기", 이번 장 예시 머리의 단추는 아이콘만', () => {
+    const s = useCharacters.getState()
+    if (!s.slots.some((x) => x.enabled)) {
+      s.toggleFixed(s.saveCharacter({ name: '서연', folderId: null, base: 'long hair', additional: '', detail: '', negative: '' }))
+    }
+    const adv = withCast(() => renderToString(createElement(CharacterSheet, { onClose: () => {}, initialTab: 'advanced' })))
+    expect(adv).toMatch(/<h2[^>]*>출연 · 뽑기<\/h2>/)
+    // 글자를 붙이면 360px에서 머리의 "1장째 · 1명"이 잘렸다
+    expect(adv).toContain('aria-label="처음부터 다시 뽑기"')
+    expect(adv).toContain('aria-label="다음 장 뽑기"')
+    expect(adv).not.toMatch(/>\s*(처음부터|다음 장)\s*</)
   })
 })
 

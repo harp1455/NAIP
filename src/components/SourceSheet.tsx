@@ -1,11 +1,14 @@
 import { useEffect, useState, type ReactNode } from 'react'
-import { ImagePlus, Paintbrush, Trash2 } from 'lucide-react'
-import { pickImageFiles, pngDataUrl } from '../lib/image'
+import { ImageIcon, ImagePlus, Paintbrush, Trash2 } from 'lucide-react'
+import { normalizeInpaintMask, pickImageFiles, pngDataUrl } from '../lib/image'
 import { isV5Model, sentModelFor } from '../nai/models'
 import { referenceBlockReason } from '../nai/reference'
+import { OPUS_FREE_PIXELS, stretchesSource } from '../nai/resolution'
+import { estimateCurrent } from '../stores/generation'
 import { usePrompt } from '../stores/prompt'
 import { useRefs } from '../stores/refs'
-import { useSource } from '../stores/source'
+import { useSettings } from '../stores/settings'
+import { sourceFitSize, useSource } from '../stores/source'
 import { useHistory } from '../stores/history'
 import { useImporter } from '../stores/importer'
 import { fromSnapshot } from '../lib/apply'
@@ -21,6 +24,75 @@ export function listedOrigin(
 ): HistoryMeta | undefined {
   if (originId === null) return undefined
   return lists.items.find((m) => m.id === originId) ?? lists.recent.find((m) => m.id === originId)
+}
+
+/** 칠한 곳이 NovelAI의 8px 블록 기준(블록의 약 10%)에 못 미치면 보낼 마스크가 빈다 — 그때 알릴 말 */
+export const TINY_MASK_NOTE = '칠한 부분이 너무 작아 NovelAI가 무시합니다. 조금 더 크게 칠해 주세요.'
+
+/** 이 마스크를 생성 해상도로 정리하면 남는 곳이 있는지 — 없으면 알릴 말 (읽지 못하면 막지 않는다) */
+export async function tinyMaskProblem(mask: string, width: number, height: number): Promise<string | null> {
+  const normalized = await normalizeInpaintMask(mask, width, height).catch(() => 'unreadable')
+  return normalized ? null : TINY_MASK_NOTE
+}
+
+/** 소스와 지금 생성 해상도 — 비율이 달라 늘어나는지, Opus 무료 범위를 넘는지, 소스에 맞춘 크기 */
+export function sourceSizeState(
+  source: { width: number; height: number },
+  gen: { width: number; height: number },
+  opus: boolean
+): { fit: { width: number; height: number }; stretched: boolean; overFree: boolean } {
+  const fit = sourceFitSize(source.width, source.height)
+  return {
+    fit,
+    stretched: stretchesSource(source, gen, fit),
+    overFree: opus && gen.width * gen.height > OPUS_FREE_PIXELS && fit.width * fit.height <= OPUS_FREE_PIXELS
+  }
+}
+
+/** 프롬프트 탭 해상도 아래 — 소스가 있는데 비율이 다른 해상도를 고르면 한 줄 (그 밖에는 아무것도 없다) */
+export function SourceSizeNote(): ReactNode {
+  const s = useSource()
+  const params = usePrompt((p) => p.params)
+  if (!s.image) return null
+  const st = sourceSizeState(s, params, false)
+  if (!st.stretched) return null
+  return (
+    <p className="flex items-center gap-2 text-xs text-danger">
+      <span className="min-w-0 flex-1">i2i 소스와 비율이 달라 그림이 늘어납니다</span>
+      <button
+        type="button"
+        className="h-8 shrink-0 rounded-md px-2 text-accent active:bg-raised"
+        onClick={() => usePrompt.getState().patchParams(st.fit)}
+      >
+        소스 비율로 ({st.fit.width}×{st.fit.height})
+      </button>
+    </p>
+  )
+}
+
+/** 씬 탭 생성 막대 위 — 프롬프트 탭에서 넣어 둔 i2i·인페인트 소스를 씬 배치도 쓴다는 것 (소스가 있을 때만) */
+export function SourceInUse(): ReactNode {
+  const s = useSource()
+  const { width, height } = usePrompt((p) => p.params)
+  const [open, setOpen] = useState(false)
+  if (!s.image) return null
+  return (
+    <>
+      <div className="mx-3 mb-1.5 flex shrink-0 items-center gap-2 rounded-lg border border-accent/40 bg-accent/10 py-1 pl-3 pr-1 text-xs">
+        <ImageIcon size={14} className="shrink-0 text-accent" />
+        <span className="min-w-0 flex-1">
+          모든 씬에 {s.mask ? '인페인트' : 'i2i'} 소스를 씁니다 · 씬 해상도 대신 {width}×{height}
+        </span>
+        <button type="button" className="h-8 shrink-0 rounded-md px-2 text-accent active:bg-raised" onClick={() => setOpen(true)}>
+          보기
+        </button>
+        <button type="button" className="h-8 shrink-0 rounded-md px-2 text-dim active:bg-raised" onClick={() => s.clear()}>
+          빼기
+        </button>
+      </div>
+      {open && <SourceSheet onClose={() => setOpen(false)} />}
+    </>
+  )
 }
 
 export function SourceSheet(props: { onClose: () => void }): ReactNode {
@@ -53,6 +125,9 @@ export function SourceSheet(props: { onClose: () => void }): ReactNode {
     }
   }, [s.originId, inList])
   const origin = listed ?? (read && read.id === s.originId ? read : undefined)
+  const opus = useSettings((x) => x.subscription?.tier === 'opus')
+  const size = s.image ? sourceSizeState(s, { width, height }, opus) : null
+  const perImage = size?.overFree ? estimateCurrent().perImage : 0
 
   const pick = (): void => {
     void pickImageFiles().then(([file]) => {
@@ -102,11 +177,17 @@ export function SourceSheet(props: { onClose: () => void }): ReactNode {
                 alt="원본 이미지"
                 className="block max-h-[42vh] w-auto max-w-full"
               />
+              {/* 칠한 곳을 마스크 편집기의 기본 색으로 보여 준다 (흰색이면 흰 배경 그림에서 보이지 않았다) */}
               {s.mask && (
-                <img
-                  src={s.mask}
-                  alt=""
-                  className="pointer-events-none absolute inset-0 h-full w-full opacity-60"
+                <div
+                  aria-hidden
+                  className="pointer-events-none absolute inset-0 bg-accent opacity-60"
+                  style={{
+                    WebkitMaskImage: `url(${s.mask})`,
+                    maskImage: `url(${s.mask})`,
+                    WebkitMaskSize: '100% 100%',
+                    maskSize: '100% 100%'
+                  }}
                 />
               )}
             </div>
@@ -114,6 +195,19 @@ export function SourceSheet(props: { onClose: () => void }): ReactNode {
               원본 {s.width}×{s.height} → 생성 {width}×{height}
               {s.width !== width || s.height !== height ? ' (전송 시 맞춰 리사이즈)' : ''}
             </p>
+            {size && (size.stretched || size.overFree) && (
+              <div className="flex flex-col items-center gap-1 text-xs text-danger">
+                {size.stretched && <p>비율이 달라 그림이 늘어납니다</p>}
+                {size.overFree && <p>Opus 무료 범위(1024×1024)를 넘어 장마다 {perImage} Anlas가 듭니다</p>}
+                <button
+                  type="button"
+                  className="h-8 rounded-md px-2 text-accent underline active:bg-raised"
+                  onClick={() => usePrompt.getState().patchParams(size.fit)}
+                >
+                  소스 비율{opus ? ' 무료 크기' : ''}로 ({size.fit.width}×{size.fit.height})
+                </button>
+              </div>
+            )}
             {origin?.snap && (
               <button
                 type="button"
@@ -131,7 +225,7 @@ export function SourceSheet(props: { onClose: () => void }): ReactNode {
               {s.mask && <Button onClick={() => s.setMask(null)}>마스크 제거</Button>}
             </div>
             <SliderRow
-              label="강도 (Strength)"
+              label={s.mask ? '인페인트 강도 (Strength)' : '강도 (Strength)'}
               value={s.strength}
               min={0.01}
               max={1}
@@ -162,6 +256,8 @@ export function SourceSheet(props: { onClose: () => void }): ReactNode {
           width={s.width}
           height={s.height}
           mask={s.mask}
+          target={{ width, height }}
+          check={(m) => tinyMaskProblem(m, width, height)}
           onSave={s.setMask}
           onClose={() => setEditing(false)}
         />

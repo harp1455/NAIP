@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from 'react'
-import { ArrowLeftRight, Dices } from 'lucide-react'
+import { ArrowLeftRight, Dices, SlidersHorizontal } from 'lucide-react'
 import { MODELS, NOISE_SCHEDULES, SAMPLERS, UC_PRESET_OPTIONS } from '../nai/constants'
 import {
   isMediumEffortModel,
@@ -248,5 +248,35 @@ export function ParamsSheet(props: { onClose: () => void }): ReactNode {
         </Row>
       </div>
     </Sheet>
+  )
+}
+
+/** 생성 줄에 보일 짧은 모델 이름 — "V4.5 F", "V5 C", V5 Full Medium은 "V5 M" */
+export function shortModelName(model: string): string {
+  if (isMediumEffortModel(model)) return 'V5 M'
+  const label = MODELS.find((m) => m.value === model)?.label
+  if (!label) return model.replace(/^nai-diffusion-/, '')
+  const [version, kind = ''] = label.split(' ')
+  return kind ? `${version} ${kind[0]}` : version
+}
+
+/**
+ * 생성 줄의 "생성 설정" 단추 — 지금 보낼 모델을 짧게 함께 보인다
+ * (히스토리의 설정 적용·설정 불러오기·프리셋이 모델을 바꿔도 생성 전에 알 수 있게)
+ */
+export function ParamsButton(props: { onClick: () => void }): ReactNode {
+  const model = usePrompt((s) => s.params.model)
+  const name = MODELS.find((m) => m.value === model)?.label ?? model
+  return (
+    <button
+      type="button"
+      aria-label={`생성 설정 · ${name}`}
+      title={`생성 설정 · ${name}`}
+      onClick={props.onClick}
+      className="flex h-11 min-w-11 shrink-0 flex-col items-center justify-center gap-1 rounded-lg px-1 text-dim hover:text-fg active:bg-raised"
+    >
+      <SlidersHorizontal size={16} />
+      <span className="max-w-14 truncate text-[11px] font-medium leading-none">{shortModelName(model)}</span>
+    </button>
   )
 }

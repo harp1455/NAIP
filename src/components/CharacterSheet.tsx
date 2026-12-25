@@ -101,24 +101,24 @@ function CastPreview(props: { max: number }): ReactNode {
       right={
         open && (
           <>
-            <button
-              type="button"
-              className="flex h-10 shrink-0 items-center gap-1 rounded-md px-2 text-xs text-dim active:bg-raised"
+            {/* 아이콘만 — 글자를 붙이면 360px에서 머리의 "1장째 · 2명"이 잘린다 */}
+            <IconButton
+              label="처음부터 다시 뽑기"
               onClick={() => {
                 setN(1)
                 setSeed(Math.floor(Math.random() * 2 ** 32))
               }}
             >
-              <RotateCcw size={13} />
-              처음부터
-            </button>
+              <RotateCcw size={16} />
+            </IconButton>
             <button
               type="button"
-              className="flex h-10 shrink-0 items-center gap-1 rounded-md px-2 text-xs text-accent active:bg-raised"
+              aria-label="다음 장 뽑기"
+              title="다음 장 뽑기"
+              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-accent active:bg-raised"
               onClick={() => setN(n + 1)}
             >
-              <Dices size={14} />
-              다음 장
+              <Dices size={18} />
             </button>
           </>
         )
@@ -283,7 +283,7 @@ export function CharacterSheet(props: { onClose: () => void; initialTab?: Charac
   return (
     <>
       <Sheet
-        title="캐릭터"
+        title="출연 · 뽑기"
         onClose={props.onClose}
         actions={<FoldAllButton sections={visibleSections} />}
         footer={
@@ -427,8 +427,8 @@ export function CharacterSheet(props: { onClose: () => void; initialTab?: Charac
               defaultOpen={SHEET_SECTIONS.position.defaultOpen}
               icon={<MapPin size={16} className="shrink-0 text-accent" />}
               title="위치 정하기"
-              summary={placed ? `${placed}자리 지정` : '모두 AI 선택'}
-              hint={placed ? `${placed}자리 지정` : '모두 AI 선택'}
+              summary={placed ? `${placed}자리 지정${placed < enabled.length ? ' · 나머지 가운데' : ''}` : '모두 AI 선택'}
+              hint={placed ? `${placed}자리 지정${placed < enabled.length ? ' · 나머지 가운데' : ''}` : '모두 AI 선택'}
             >
               <div className="py-1">
                 <PositionCanvas

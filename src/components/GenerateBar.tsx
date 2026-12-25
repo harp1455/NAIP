@@ -1,21 +1,74 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { cx } from '../lib/util'
-import { Lock, ListPlus, LoaderCircle, RotateCcw, SlidersHorizontal, Square, X } from 'lucide-react'
-import { useGeneration, type QueueBatch } from '../stores/generation'
+import { KeyRound, Lock, ListPlus, LoaderCircle, RotateCcw, Square, X } from 'lucide-react'
+import { estimateCurrent, useGeneration, type QueueBatch } from '../stores/generation'
 import { usePrompt } from '../stores/prompt'
+import { useRefs } from '../stores/refs'
+import { useSource } from '../stores/source'
 import { retryFailed, retryLabel, safeRetryCount, useRetry } from '../stores/retry'
 import { useSettings } from '../stores/settings'
 import { toast } from '../stores/toast'
 import { uid } from '../lib/util'
+import { ParamsButton } from './ParamsSheet'
 import { Button, Empty, IconButton, Sheet, Stepper } from './ui'
+import { UnsavedImages } from './UnsavedImages'
 
 const PHASE_LABEL = {
   idle: '',
   preparing: '레퍼런스 준비 중',
   generating: '생성 중',
   waiting: '다음 장 대기',
-  retrying: '재시도 대기'
+  retrying: '재시도 대기',
+  asking: '유료 확인 대기'
 } as const
+
+/**
+ * 생성 단추가 중지·대기열 추가 단추로 바뀐 직후의 탭은 버린다 — 생성을 두 번 톡 치면(손가락이 튐) 두 번째 탭이
+ * 막 보낸 장을 멈추거나 같은 배치를 한 번 더 넣었다
+ */
+export const SWAP_GUARD_MS = 700
+
+export function tapTooSoon(since: number, now: number): boolean {
+  return since > 0 && now - since < SWAP_GUARD_MS
+}
+
+/**
+ * 생성이 막 시작된 시각 (performance.now, 0 = 멈춰 있다). 화면마다가 아니라 앱에 하나 — 씬 탭에서 누르면 결과 탭으로 넘어가
+ * 같은 자리에 새 생성 막대가 뜨는데, 두 번째 탭이 그 막대의 중지를 누른다
+ */
+let runningSince = 0
+useGeneration.subscribe((s, prev) => {
+  if (s.running !== prev.running) runningSince = s.running ? performance.now() : 0
+})
+
+/** 프롬프트 생성 단추에 붙일 예상 비용 (" · 600 Anlas", 무료면 없음) — 씬 단추와 같게 */
+function CostSuffix(): ReactNode {
+  // 예상치에 영향을 주는 상태를 구독해 다시 계산한다 (머리 줄 비용 칩과 같다)
+  usePrompt()
+  useRefs()
+  useSource()
+  useSettings((s) => s.subscription)
+  const token = useSettings((s) => s.token)
+  const cost = estimateCurrent().total
+  return token && cost > 0 ? ` · ${cost.toLocaleString()} Anlas` : null
+}
+
+/** 토큰이 없으면 생성 단추 위에 한 줄 — 누르면 설정 탭 (처음 열었을 때·새 기기에서 백업을 복원했을 때) */
+function TokenHint(): ReactNode {
+  const missing = useSettings((s) => s.secretsLoaded && !s.token)
+  if (!missing) return null
+  return (
+    <button
+      type="button"
+      onClick={() => window.dispatchEvent(new CustomEvent('naip:tab', { detail: 'settings' }))}
+      className="mb-2 flex h-9 w-full items-center gap-2 rounded-md bg-accent/10 px-2.5 text-left text-xs text-accent active:bg-accent/20"
+    >
+      <KeyRound size={14} className="shrink-0" />
+      <span className="min-w-0 flex-1 truncate">NovelAI 토큰을 넣어야 생성할 수 있습니다</span>
+      <span className="shrink-0 font-semibold">설정 열기</span>
+    </button>
+  )
+}
 
 function formatLeft(ms: number): string {
   const sec = Math.max(0, Math.round(ms / 1000))
@@ -187,7 +240,10 @@ export function GenerateBar(props: {
   const progress = `${Math.min(settled + 1, g.total)}/${g.total}`
   const scene = props.scene
   const batch = scene ? scene.count : count
+  // 쉬는 동안의 안내 (요청 횟수·지난 실패) — 없으면 줄을 그리지 않는다
+  const idleHints = [batch > 1 && `1장씩 ${batch}번 요청`, g.failed > 0 && `실패 ${g.failed}장`].filter(Boolean).join(' · ')
   const [queueOpen, setQueueOpen] = useState(false)
+  const tooSoon = (): boolean => tapTooSoon(runningSince, performance.now())
 
   return (
     <div className="border-t border-line bg-panel px-3 pb-2 pt-2">
@@ -196,11 +252,11 @@ export function GenerateBar(props: {
           {g.error}
         </p>
       )}
+      <UnsavedImages />
+      <TokenHint />
       <SeedChip />
       <div className="flex items-center gap-2">
-        <IconButton label="생성 설정" onClick={props.openParams} className="h-11 w-11">
-          <SlidersHorizontal size={18} />
-        </IconButton>
+        <ParamsButton onClick={props.openParams} />
         {!scene && (
           <Stepper label="장수" value={count} min={1} max={999} onChange={(v) => setPrompt({ count: v })} />
         )}
@@ -208,10 +264,17 @@ export function GenerateBar(props: {
           <>
           <button
             type="button"
-            aria-label={`중지 — ${PHASE_LABEL[g.phase]} ${progress}`}
+            aria-label={g.stopping ? `멈추는 중 — 받는 장을 바로 끊기 ${progress}` : `중지 — ${PHASE_LABEL[g.phase]} ${progress}`}
             onClick={() => {
+              if (tooSoon()) return
+              if (g.stopping) {
+                // 보낸 장을 받는 중 — 끊으면 그림은 못 받고 Anlas는 이미 빠졌을 수 있다
+                if (window.confirm('받는 중인 장을 끊고 바로 멈출까요? 이 장은 이미 Anlas가 빠졌을 수 있고, 끊으면 그림은 받지 못합니다.'))
+                  g.stop()
+                return
+              }
               if (g.queue.length && !window.confirm(`지금 배치를 멈추고 대기 중인 ${g.queue.length}개도 취소할까요?`)) return
-              g.stop()
+              g.requestStop()
             }}
             className="relative flex h-11 min-w-0 flex-1 items-center justify-center gap-1 overflow-hidden rounded-lg bg-raised px-1.5 text-sm font-semibold"
           >
@@ -220,9 +283,10 @@ export function GenerateBar(props: {
               style={{ width: `${pct}%` }}
             />
             <Square size={14} className="relative shrink-0 fill-current" />
-            {/* 진행 수가 먼저, 잘리지 않게 — 좁으면 "중지"가 줄어든다. 단계(생성 중·대기)는 아래 줄에 */}
-            <span className="relative shrink-0 font-mono tabular-nums">{progress}</span>
-            <span className="relative min-w-0 truncate">중지</span>
+            {/* "중지 2/3" — 수가 앞이면 "2/3에서 멈춤"으로 읽힌다. 수는 가는 글씨로 나누고 잘리지 않게(좁으면 "중지"가 줄어든다).
+                괄호는 360px에서 "중지"를 밀어내 넣지 않는다. 단계(생성 중·대기)는 아래 줄에 */}
+            <span className="relative min-w-0 truncate">{g.stopping ? '멈추는 중' : '중지'}</span>
+            <span className="relative shrink-0 font-mono font-normal tabular-nums">{progress}</span>
           </button>
           {/* 생성 중에 지금 화면의 설정으로 다음 배치를 예약한다 */}
           <button
@@ -230,7 +294,10 @@ export function GenerateBar(props: {
             aria-label={scene ? '예약한 씬을 대기열에 추가' : '지금 설정을 대기열에 추가'}
             title="대기열에 추가"
             disabled={!!scene && scene.count === 0}
-            onClick={() => void g.start(scene ? { scenes: scene.ids } : undefined)}
+            onClick={() => {
+              if (tooSoon()) return
+              void g.start(scene ? { scenes: scene.ids } : undefined)
+            }}
             className="relative flex h-11 w-11 shrink-0 items-center justify-center rounded-lg bg-accent text-accent-fg active:brightness-90 disabled:opacity-40"
           >
             <ListPlus size={19} />
@@ -263,9 +330,10 @@ export function GenerateBar(props: {
           <button
             type="button"
             onClick={() => void g.start()}
-            className="h-11 min-w-0 flex-1 rounded-lg bg-accent text-sm font-semibold text-accent-fg active:brightness-90"
+            className="h-11 min-w-0 flex-1 truncate rounded-lg bg-accent px-1.5 text-sm font-semibold text-accent-fg active:brightness-90"
           >
             생성
+            <CostSuffix />
           </button>
         )}
       </div>
@@ -281,17 +349,17 @@ export function GenerateBar(props: {
       )}
       {queueOpen && <QueueSheet onClose={() => setQueueOpen(false)} />}
       <RetryRow />
-      <p className="mt-1.5 text-center text-[11px] text-dim">
-        {g.running && PHASE_LABEL[g.phase] ? `${PHASE_LABEL[g.phase]} · ` : ''}
-        {g.running && left
-          ? `남은 시간 약 ${left} · `
-          : !g.running && batch > 1
-            ? `1장씩 ${batch}번 요청 · `
-            : ''}
-        장 사이 간격 {delayMin.toFixed(1)}~{delayMax.toFixed(1)}초
-        {g.failed > 0 && !g.running ? ` · 실패 ${g.failed}장` : ''}
-        {!g.running && g.lastBatch ? ` · 지난 배치 장당 ${(g.lastBatch.perImageMs / 1000).toFixed(1)}초` : ''}
-      </p>
+      {/* 장 사이 간격은 생성 중에만 (지난 배치 장당 시간은 설정 화면에) — 쉬는 동안은 요청 횟수·실패 안내만, 없으면 줄도 없다
+          (프롬프트 화면에 그 높이를 돌려준다) */}
+      {g.running ? (
+        <p className="mt-1.5 text-center text-[11px] text-dim">
+          {g.stopping ? '이 장을 받은 뒤 멈춥니다 · 바로 끊으려면 한 번 더 · ' : PHASE_LABEL[g.phase] ? `${PHASE_LABEL[g.phase]} · ` : ''}
+          {left ? `남은 시간 약 ${left} · ` : ''}
+          장 사이 간격 {delayMin.toFixed(1)}~{delayMax.toFixed(1)}초
+        </p>
+      ) : (
+        idleHints && <p className="mt-1.5 text-center text-[11px] text-dim">{idleHints}</p>
+      )}
     </div>
   )
 }

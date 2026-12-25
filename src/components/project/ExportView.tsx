@@ -4,7 +4,6 @@
  */
 import { useEffect, useMemo, useRef, useState, type ReactNode, type Ref } from 'react'
 import { AlertTriangle, Copy, FileDown, Pencil, Plus, Trash2 } from 'lucide-react'
-import { create } from 'zustand'
 import { isNative } from '../../lib/native'
 import { copyTextWithToast } from '../../lib/share'
 import { cx } from '../../lib/util'
@@ -28,7 +27,8 @@ import {
   type PlatformPreset,
   type Project
 } from '../../project'
-import { buildExportPlan, describeSummary, existingPaths, exportPreset, runExport, type ExportSettings, type ExportSummary, type ExportTarget } from '../../project/save'
+import { useExportRun } from '../../project/export-run'
+import { buildExportPlan, describeSummary, existingPaths, exportPreset, projectExportTarget, runExport, type ExportSettings, type ExportSummary, type ExportTarget } from '../../project/save'
 import { Button, Empty, IconButton, Row, Section, Select, Sheet, TextInput, Toggle } from '../ui'
 import { toast } from '../../stores/toast'
 import { Chip, DraftInput, Field, NumberInput, patchLatest, Segmented, useKept, useKeptScroll, type DraftHandle } from './common'
@@ -67,18 +67,8 @@ const STATUS_COLOR: Record<string, string> = {
 // ── 진행 중인 내보내기 ──────────────────────────────────────────────────────
 // 화면(행렬·설정 전환, 다른 탭, 뒤로 가기)을 떠나도 내보내기는 계속되니 진행·취소·결과를 화면 밖에 둔다 —
 // 돌아와도 진행 막대와 취소가 보이고, 끝나기 전에는 두 번째 내보내기를 시작할 수 없다 (같은 그림을 _2로 또 저장하지 않게)
-
-interface RunningExport {
-  projectId: string
-  projectName: string
-  controller: AbortController
-  progress: { done: number; total: number; label: string }
-}
-
-export const useExportRun = create<{ running: RunningExport | null; summaries: Record<string, ExportSummary> }>()(() => ({
-  running: null,
-  summaries: {}
-}))
+// 스토어는 project/export-run (첫 화면이 이 화면을 끌어오지 않게)
+export { useExportRun }
 
 type ExportRunner = (o: { signal: AbortSignal; onProgress: (done: number, total: number, label: string) => void }) => Promise<ExportSummary>
 
@@ -128,12 +118,18 @@ function startExport(project: Project, presets: readonly PlatformPreset[], setti
 export function ExportView(props: { project: Project }): ReactNode {
   const p = props.project
   const presets = useProjects((s) => s.presets)
-  // 대상 설정·"더 보기"·내려 본 자리는 탭을 바꿔도 프로젝트마다 남긴다
-  const [settings, setSettings] = useKept<ExportSettings>(`project:${p.id}:export`, () => ({
+  // 대상 설정·"더 보기"·내려 본 자리는 탭을 바꿔도 프로젝트마다 남긴다. 저장할 곳은 프로젝트에 적어 앱을 다시 열어도 그대로
+  const [kept, setKept] = useKept<ExportSettings>(`project:${p.id}:export`, () => ({
     target: isNative ? 'gallery' : 'zip',
     onlyNotExported: false,
     renameExported: false
   }))
+  const target = projectExportTarget(p, exportTargets().map((o) => o.value))
+  const settings = useMemo<ExportSettings>(() => ({ ...kept, target }), [kept, target])
+  const setSettings = (next: ExportSettings): void => {
+    if (next.target !== target) useProjects.getState().patch(p.id, { exportTarget: next.target })
+    setKept(next)
+  }
   const scrollRef = useKeptScroll(`project:${p.id}:export`)
   const [existing, setExisting] = useState<string[]>([])
   const [showAll, setShowAll] = useKept(`project:${p.id}:export-all`, false)
@@ -202,7 +198,7 @@ export function ExportView(props: { project: Project }): ReactNode {
               {targetSwitch}
               <p className="text-[11px] text-dim">
                 {settings.target === 'gallery'
-                  ? '사진/NAIP 아래에 폴더째 저장합니다. 목록 파일은 안드로이드 규칙상 다운로드/NAIP 아래 같은 폴더에 저장됩니다.'
+                  ? 'Pictures/NAIP 아래에 폴더째 저장합니다. 목록 파일은 안드로이드 규칙상 Download/NAIP 아래 같은 폴더에 저장됩니다.'
                   : '폴더 구조와 목록 파일을 담은 ZIP 하나를 만듭니다.'}
               </p>
               <div className="rounded-lg border border-line bg-field px-3">
@@ -231,7 +227,7 @@ export function ExportView(props: { project: Project }): ReactNode {
                     type="button"
                     title={v.label}
                     onClick={() => insertVar(v.name)}
-                    className="h-7 rounded-md border border-line px-1.5 font-mono text-[11px] text-dim active:bg-raised"
+                    className="h-11 min-w-11 rounded-md border border-line px-2 font-mono text-[11px] text-dim active:bg-raised"
                   >
                     {`{${v.name}}`}
                   </button>
@@ -494,7 +490,11 @@ function ManifestEditor(props: { project: Project; codeList: string }): ReactNod
   )
 }
 
-function PresetManager(props: { project: Project; onClose: () => void }): ReactNode {
+/**
+ * 변환 프리셋 만들기·고치기·지우기 (정리 방식 내보내기·R2도 쓴다) — 만든 프리셋을 이 프로젝트에 고른다
+ * (onSaved가 없으면 convertPresetId — 정리 방식은 갤러리·ZIP과 R2가 따로 적는 칸을 넘기고, useLabel로 저장 단추에 어디에 쓰는지 적는다)
+ */
+export function PresetManager(props: { project: Project; onClose: () => void; onSaved?: (id: string) => void; useLabel?: string }): ReactNode {
   const presets = useProjects((s) => s.presets)
   const [editing, setEditing] = useState<PlatformPreset | 'new' | null>(null)
   return (
@@ -539,7 +539,8 @@ function PresetManager(props: { project: Project; onClose: () => void }): ReactN
       {editing && (
         <PresetEditSheet
           preset={editing === 'new' ? null : editing}
-          onSaved={(id) => useProjects.getState().patch(props.project.id, { convertPresetId: id })}
+          onSaved={(id) => (props.onSaved ? props.onSaved(id) : useProjects.getState().patch(props.project.id, { convertPresetId: id }))}
+          useLabel={props.useLabel}
           onClose={() => setEditing(null)}
         />
       )}
@@ -547,7 +548,7 @@ function PresetManager(props: { project: Project; onClose: () => void }): ReactN
   )
 }
 
-function PresetEditSheet(props: { preset: PlatformPreset | null; onSaved: (id: string) => void; onClose: () => void }): ReactNode {
+function PresetEditSheet(props: { preset: PlatformPreset | null; onSaved: (id: string) => void; useLabel?: string; onClose: () => void }): ReactNode {
   const init = props.preset ?? { ...BLANK_PRESET }
   const [name, setName] = useState(init.name)
   const [format, setFormat] = useState(init.format)
@@ -557,6 +558,7 @@ function PresetEditSheet(props: { preset: PlatformPreset | null; onSaved: (id: s
   const [quality, setQuality] = useState(String(Math.round((init.quality ?? 0.9) * 100)))
   const [minQuality, setMinQuality] = useState(String(Math.round((init.minQuality ?? 0.6) * 100)))
   const [background, setBackground] = useState(init.background ?? '#ffffff')
+  const [downscale, setDownscale] = useState(!!init.allowDownscale)
   const [note, setNote] = useState(init.note ?? '')
   const num = (t: string): number | undefined => (t.trim() === '' ? undefined : Number(t))
   const draft: Omit<PlatformPreset, 'id'> = {
@@ -568,6 +570,7 @@ function PresetEditSheet(props: { preset: PlatformPreset | null; onSaved: (id: s
     ...(format !== 'png' && num(quality) !== undefined ? { quality: num(quality)! / 100 } : {}),
     ...(format !== 'png' && num(minQuality) !== undefined ? { minQuality: num(minQuality)! / 100 } : {}),
     ...(format === 'jpeg' ? { background } : {}),
+    ...(num(maxKb) !== undefined && downscale ? { allowDownscale: true } : {}),
     ...(note.trim() ? { note: note.trim() } : {})
   }
   const errors = validatePreset(draft)
@@ -588,7 +591,7 @@ function PresetEditSheet(props: { preset: PlatformPreset | null; onSaved: (id: s
             props.onClose()
           }}
         >
-          저장하고 이 프로젝트에 쓰기
+          {props.useLabel ?? '저장하고 이 프로젝트에 쓰기'}
         </Button>
       }
     >
@@ -635,6 +638,13 @@ function PresetEditSheet(props: { preset: PlatformPreset | null; onSaved: (id: s
         <Field label="메모 (어디에 쓰는지, 확인한 안내 등)">
           <TextInput label="프리셋 메모" value={note} onChange={setNote} />
         </Field>
+        {maxKb && (
+          <div className="rounded-lg border border-line bg-field px-3">
+            <Row label="용량을 못 맞추면 해상도 줄이기" hint="품질로 못 맞추면(PNG는 늘) 가로세로를 절반까지 줄여서 맞춥니다">
+              <Toggle label="용량을 못 맞추면 해상도 줄이기" checked={downscale} onChange={setDownscale} />
+            </Row>
+          </div>
+        )}
         {maxKb && <p className="text-[11px] text-dim">최대 용량은 최선 노력입니다 — 정해진 횟수만 다시 인코딩하고, 못 맞추면 가장 작은 결과와 경고를 냅니다.</p>}
         {errors.map((e) => (
           <p key={e} className="text-xs text-danger">

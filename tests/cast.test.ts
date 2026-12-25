@@ -184,7 +184,23 @@ describe('cast: slots', () => {
 
   it('sequential skips a candidate already on screen when duplicates are forbidden', () => {
     const p = plan([slot({ mode: 'fixed', charId: 1 }), slot({ mode: 'sequential', candidates: [cand(1), cand(2), cand(3)] })], LIB)
-    expect(drawMany(p, 3).map((d) => d[1])).toEqual(['B', 'B', 'C'])
+    // 건너뛴 만큼 차례도 넘긴다 — 다음 장이 B를 또 쓰지 않는다
+    expect(drawMany(p, 5).map((d) => d[1])).toEqual(['B', 'C', 'B', 'C', 'B'])
+    const D = char(4, 'D')
+    const four = plan([slot({ mode: 'fixed', charId: 1 }), slot({ mode: 'sequential', candidates: [cand(1), cand(2), cand(3), cand(4)] })], [...LIB, D])
+    expect(drawMany(four, 6).map((d) => d.join('+'))).toEqual(['A+B', 'A+C', 'A+D', 'A+B', 'A+C', 'A+D'])
+  })
+
+  it('sequential without wrap ends when the remaining candidates are on screen instead of starting over', () => {
+    const D = char(4, 'D')
+    const p = plan(
+      [slot({ mode: 'fixed', charId: 4 }), slot({ mode: 'sequential', wrap: false, candidates: [cand(1), cand(2), cand(3), cand(4)] })],
+      [...LIB, D]
+    )
+    const state = createDrawState()
+    const draws = Array.from({ length: 6 }, () => resolveCast(p, state))
+    expect(draws.map((r) => r.chars.map((c) => c.name).join('+'))).toEqual(['D+A', 'D+B', 'D+C', 'D', 'D', 'D'])
+    expect(draws[3].notes.join()).toContain('순서가 끝나')
   })
 
   it('probability slots appear about as often as their chance', () => {
@@ -301,7 +317,7 @@ describe('cast: slots', () => {
       const { out, cursors } = batches(p, [undefined, undefined], 3)
       expect(out).toEqual([['Ax', 'Ax'], ['Ay', 'Ay'], ['Ax', 'Ax']])
       expect(cursors).toEqual({ 'var:1:8': 3 })
-      // 배치마다 한 번이 아니면 장마다 다음 항목 — 배치를 넘어서도 이어 간다 (0.14)
+      // 배치마다 한 번이 아니면 장마다 다음 항목 — 배치를 넘어서도 이어 간다
       const each = batches(plan(fixedSlots([1]), [char(1, 'A', { variations: [{ ...g, perBatch: false }] })]), [undefined, undefined], 2, { 'var:1:8': 1 })
       expect(each.out).toEqual([['Ay', 'Ax'], ['Ay', 'Ax']])
       expect(each.cursors).toEqual({ 'var:1:8': 5 })
@@ -339,7 +355,7 @@ describe('cast: slots', () => {
       expect([...liveCursorKeys(slots, chars, { scope: 'batch' })].sort()).toEqual(['slot:1', 'slot:2', 'var:1:8'])
     })
 
-    it('per-image sequences start at the saved position and move it on with every image (0.14)', () => {
+    it('per-image sequences start at the saved position and move it on with every image', () => {
       const { out, cursors } = batches(plan([seq()], LIB, { scope: 'image' }), [undefined, undefined, undefined], 2, { 'slot:500': 2 })
       expect(out).toEqual([['C', 'A', 'B'], ['C', 'A', 'B']])
       expect(cursors).toEqual({ 'slot:500': 8 })
@@ -349,7 +365,7 @@ describe('cast: slots', () => {
       expect([0, 1].map(() => resolveCast(p, drawStateFor(states, p.options)).chars[0].name)).toEqual(['A', 'B'])
     })
 
-    it('one image per tap rotates sequential slots and groups: 웃음 → 울음 → 화남 (0.14)', () => {
+    it('one image per tap rotates sequential slots and groups: 웃음 → 울음 → 화남', () => {
       const face: VariationGroup = {
         id: 9,
         kind: 'expression',
@@ -481,6 +497,27 @@ describe('cast: people-count tags', () => {
     expect(sexOfCaption('girl, red hair')).toBe('girl')
     expect(sexOfCaption('1boy, glasses')).toBe('boy')
     expect(sexOfCaption('red hair')).toBeNull()
+    // 성별 태그가 없으면 태그 안의 낱말로 (female 안의 male은 남성이 아니다)
+    expect(sexOfCaption('muscular male, beard')).toBe('boy')
+    expect(sexOfCaption('old man, grey hair')).toBe('boy')
+    expect(sexOfCaption('dilf, tan')).toBe('boy')
+    expect(sexOfCaption('muscular female')).toBe('girl')
+    expect(sexOfCaption('old woman')).toBe('girl')
+    expect(sexOfCaption('cat boy, magical girl')).toBeNull()
+  })
+
+  it('counts male characters without boy tags as boys and does not guess an unknown sex', () => {
+    expect(fixPeopleCount('solo, male focus, gym', [{ prompt: 'muscular male, beard' }, { prompt: 'old man, grey hair' }])?.prompt).toBe(
+      '2boys, male focus, gym'
+    )
+    expect(fixPeopleCount('solo, bara, gym', [{ prompt: 'dilf, muscular male' }, { prompt: 'muscular male, tan' }])?.prompt).toBe(
+      '2boys, bara, gym'
+    )
+    // 캡션으로 모르면 메인 프롬프트의 낱말로
+    expect(fixPeopleCount('solo, male focus', [{ prompt: 'red hair' }, { prompt: 'blue hair' }])?.prompt).toBe('2boys, male focus')
+    // 끝내 모르면 고치지 않는다 (충돌만 알린다)
+    expect(fixPeopleCount('solo, gym', [{ prompt: 'red hair' }, { prompt: 'blue hair' }])).toBeNull()
+    expect(checkPeopleCount('solo, gym', 2)?.conflict).toBe(true)
   })
 
   it('rewrites count tags in place to match the drawn characters', () => {

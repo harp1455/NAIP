@@ -1,5 +1,5 @@
 /**
- * 떠 있는 알림이 다시 재는 때 (src/lib/toastFollow.ts) — 0.14 통합 검토(v014e).
+ * 떠 있는 알림이 다시 재는 때 (src/lib/toastFollow.ts).
  * 탭은 누를 때(mousedown)와 뗄 때(mouseup) 손가락 밑의 것을 따로 찾는다. 그 사이 알림이 옮겨 가면 click이 둘을 감싼 상자로 가
  * 아무것도 눌리지 않았다:
  * - 글을 치다 알림의 되돌리기를 누르면 버튼이 포커스를 가져가고(focusout·focusin), 알림이 그 자리에서 바로 다시 재어

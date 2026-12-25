@@ -1,5 +1,5 @@
 /**
- * 히스토리 포트 — Phase 3 저장소(SQLite 행 + 앱 전용 폴더의 원본·썸네일 파일) 위의
+ * 히스토리 포트 — 히스토리 저장소(SQLite 행 + 앱 전용 폴더의 원본·썸네일 파일) 위의
  * HistoryExportPort / HistoryImportPort.
  *
  * - 기록은 행을 HistoryMeta 로 되돌린 것 그대로(snap·sent(cast 포함)·parentId·saved·unsaved·requestId 와
@@ -84,6 +84,9 @@ export function historyExportPort(s: HistoryStore): HistoryExportPort {
       if (!path) return null
       const blob = await s.files.read(path).catch(() => null)
       return blob ? blobBytes(blob) : null
+    },
+    async exists(id) {
+      return (await s.driver.query<{ id: number }>('SELECT id FROM images WHERE id = ?', [id])).length > 0
     }
   }
 }
@@ -103,14 +106,22 @@ export interface AppHistoryImportPort extends HistoryImportPort {
 const str = (v: unknown): string => (typeof v === 'string' ? v : '')
 const num = (v: unknown, d: number): number => (typeof v === 'number' && Number.isFinite(v) ? v : d)
 
+/**
+ * 원본의 형식 — 내용으로 본 PNG·WebP·JPEG을 따르고, 모르면 기록의 WebP·JPEG, 그 밖은 PNG.
+ * 분류로 가져온 JPEG도 그대로 JPEG으로 남긴다 (저장·공유 이름이 .jpg가 되게 — 원본 경로는 extOf 규칙대로 .png)
+ */
+function keptMime(sniffed: string | undefined, recorded: unknown): string {
+  if (sniffed === 'image/png' || sniffed === 'image/webp' || sniffed === 'image/jpeg') return sniffed
+  return recorded === 'image/webp' || recorded === 'image/jpeg' ? recorded : 'image/png'
+}
+
 /** 백업의 기록(믿을 수 없는 JSON) → 저장소가 받는 HistoryMeta. 모르는 필드는 extra 열로 그대로 간다 */
 export function recordToMeta(record: HistoryRecord, original: Uint8Array | null): HistoryMeta {
   const r = record as Record<string, unknown>
   const id = r.id
   if (typeof id !== 'number' || !Number.isSafeInteger(id) || id <= 0) throw new Error(`기록 id 가 잘못됐습니다: ${String(id)}`)
   // 원본이 있으면 내용으로 형식을 정한다 (파일 이름 확장자가 여기에 따라 정해진다)
-  const sniffed = original ? sniffImage(original)?.mime : undefined
-  const mime = sniffed === 'image/png' || sniffed === 'image/webp' ? sniffed : r.mime === 'image/webp' ? 'image/webp' : 'image/png'
+  const mime = keptMime(original ? sniffImage(original)?.mime : undefined, r.mime)
   return {
     ...(r as object),
     id,
@@ -169,6 +180,43 @@ export function historyImportPort(s: HistoryStore, opts: HistoryImportOptions = 
       }
       await s.driver.batch(insertStatements(meta, prev?.file ?? null, prev ? Number(prev.bytes) : 0, thumb))
     },
+    async withoutOriginals(ids) {
+      const out = new Set<number>()
+      for (const part of chunk(ids)) {
+        const rows = await s.driver.query<{ id: number; file: string | null }>(`SELECT id, file FROM images WHERE id IN (${marks(part.length)})`, part)
+        const withFile = rows.filter((r) => !!r.file)
+        for (const r of rows) if (!r.file) out.add(Number(r.id))
+        // 행은 파일을 가리키는데 파일이 없는 것 (저장 공간 점검의 "원본 없음")
+        const sizes = withFile.length ? await s.files.sizes(withFile.map((r) => r.file!)) : []
+        withFile.forEach((r, i) => {
+          if (!(sizes[i] >= 0)) out.add(Number(r.id))
+        })
+      }
+      return out
+    },
+    async fillOriginal(id, original) {
+      const prev = await repo.row(id)
+      // 그 사이 지워진 기록이면 원본도 넣지 않는다
+      if (!prev) return
+      // 기록만 넣을 때(recordToMeta)와 같은 규칙 — JPEG 기록을 PNG로 바꿔 적지 않게
+      const mime = keptMime(sniffImage(original)?.mime, prev.mime)
+      const path = originalPath(id, mime)
+      const blob = new Blob([original as BlobPart], { type: mime })
+      const written = await s.files.write(path, blob)
+      if (written !== blob.size) throw new Error(`원본 저장 크기가 다릅니다 (${written}/${blob.size})`)
+      await s.driver.exec('UPDATE images SET file = ?, bytes = ?, mime = ? WHERE id = ?', [path, written, mime, id])
+      // 썸네일도 없던 기록이면 원본으로 만든다
+      if (!prev.thumb && opts.makeThumb) {
+        const thumbData = await opts.makeThumb(blob).catch(() => '')
+        if (thumbData) {
+          const thumb = thumbPathFor(id, dataUrlMime(thumbData) ?? 'image/jpeg')
+          await s.files
+            .write(thumb, thumbData)
+            .then(() => s.driver.exec('UPDATE images SET thumb = ? WHERE id = ?', [thumb, id]))
+            .catch(() => {})
+        }
+      }
+    },
     async allIds() {
       const rows = await s.driver.query<{ id: number }>('SELECT id FROM images ORDER BY id')
       return rows.map((r) => Number(r.id))
@@ -201,10 +249,13 @@ export interface SafeHistoryResult extends HistoryRestoreResult {
 export async function restoreHistorySafely(
   reader: NaipBackupReader,
   port: AppHistoryImportPort,
-  opts: RestoreHistoryOptions
+  opts: RestoreHistoryOptions & {
+    /** 지울 수 있는 지금 기록 (복원을 시작한 때 있던 것) — 그 뒤에 들어온 그림은 백업에 없어도 지우지 않는다. 없으면 지금 모든 기록 */
+    before?: readonly number[]
+  }
 ): Promise<SafeHistoryResult> {
   if (opts.mode === 'merge') return { ...(await restoreHistory(reader, port, opts)), removed: 0, keptBecauseOfProblems: 0 }
-  const before = await port.allIds()
+  const before = opts.before ?? (await port.allIds())
   const seen = new Set<number>()
   const deferred: HistoryImportPort = {
     existingIds: async () => new Set(),

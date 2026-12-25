@@ -1,8 +1,9 @@
-import JSZip from 'jszip'
+import type JSZip from 'jszip'
 import { ENDPOINTS } from './endpoints'
 import { buildGenerateImagePayload, type BuildOptions } from './payload'
 import { readImageStream, StreamInterruptedError } from './stream'
 import { parseSubscriptionResponse, type NaiSubscriptionResponse } from './subscription'
+import { httpErrorMessage } from './http-errors'
 import type { GenerationRequest, SubscriptionInfo } from './types'
 
 /**
@@ -14,7 +15,9 @@ export class NaiHttpError extends Error {
   constructor(
     message: string,
     readonly status: number,
-    readonly retryAfterMs?: number
+    readonly retryAfterMs?: number,
+    /** 서버가 보낸 문구 (영어) — 풀이를 덧붙여 다시 쓸 때 (httpErrorMessage) */
+    readonly detail = ''
   ) {
     super(message)
     this.name = 'NaiHttpError'
@@ -46,7 +49,7 @@ async function fail(label: string, res: Response): Promise<never> {
   } catch {
     /* 본문이 JSON이 아니면 그대로 */
   }
-  throw new NaiHttpError(`${label} (${res.status}) ${detail}`, res.status, parseRetryAfterMs(res))
+  throw new NaiHttpError(httpErrorMessage(label, res.status, detail), res.status, parseRetryAfterMs(res), detail)
 }
 
 export async function fetchSubscription(token: string): Promise<SubscriptionInfo> {
@@ -70,6 +73,8 @@ export async function generateImage(
 }> {
   const payload = buildGenerateImagePayload(request, buildOpts)
   const body = JSON.stringify(payload)
+  // 보내기 전에 읽는다 — 못 읽으면 요청을 보내지 않는다 (과금된 뒤 풀지 못하는 일이 없게)
+  const Zip = await loadZip()
   const t0 = performance.now()
   const res = await fetch(ENDPOINTS.generateImage, {
     method: 'POST',
@@ -91,7 +96,7 @@ export async function generateImage(
   const t2 = performance.now()
   let bytes: Uint8Array
   try {
-    const zip = await JSZip.loadAsync(buffer)
+    const zip = await Zip.loadAsync(buffer)
     const entryName = Object.keys(zip.files)[0]
     if (!entryName) throw new Error('응답 zip에 이미지가 없습니다')
     bytes = await zip.file(entryName)!.async('uint8array')
@@ -180,8 +185,13 @@ export async function encodeVibe(
   return btoa(bin)
 }
 
-async function lastZipImage(res: Response, pick?: RegExp): Promise<Blob> {
-  const zip = await JSZip.loadAsync(await res.arrayBuffer())
+/** JSZip은 zip 응답(스트리밍을 끈 생성·디렉터 툴·업스케일)에만 쓰니 그때 읽는다 — 첫 화면 번들에 넣지 않는다 */
+function loadZip(): Promise<typeof JSZip> {
+  return import('jszip').then((m) => m.default)
+}
+
+async function lastZipImage(Zip: typeof JSZip, res: Response, pick?: RegExp): Promise<Blob> {
+  const zip = await Zip.loadAsync(await res.arrayBuffer())
   const names = Object.keys(zip.files)
   const entry = pick ? names.find((n) => pick.test(n)) : names[names.length - 1]
   if (!entry) throw new Error('응답 zip에 이미지가 없습니다')
@@ -219,6 +229,7 @@ export async function augmentImage(
   }
   if (opts.prompt !== undefined) body.prompt = opts.prompt
   if (opts.defry !== undefined) body.defry = opts.defry
+  const Zip = await loadZip()
   const res = await fetch(ENDPOINTS.augmentImage, {
     method: 'POST',
     headers: headers(token),
@@ -226,7 +237,7 @@ export async function augmentImage(
     signal
   })
   if (!res.ok) await fail('디렉터 툴 실패', res)
-  return lastZipImage(res)
+  return lastZipImage(Zip, res)
 }
 
 export const UPSCALE_MODEL = 'nai-diffusion-5-curated'
@@ -241,6 +252,7 @@ export async function upscaleImage(token: string, image: Blob, signal?: AbortSig
       type: 'application/json'
     })
   )
+  const Zip = await loadZip()
   const res = await fetch(ENDPOINTS.upscale, {
     method: 'POST',
     headers: headers(token, false),
@@ -248,5 +260,5 @@ export async function upscaleImage(token: string, image: Blob, signal?: AbortSig
     signal
   })
   if (!res.ok) await fail('업스케일 실패', res)
-  return lastZipImage(res, /^image.*\.png$/i)
+  return lastZipImage(Zip, res, /^image.*\.png$/i)
 }

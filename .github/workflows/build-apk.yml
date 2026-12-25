@@ -10,9 +10,9 @@ on:
         type: boolean
         default: false
 
-# 릴리스를 만들어 APK를 올린다 (앱의 업데이트 확인이 최신 릴리스를 본다)
+# 기본은 읽기만. 릴리스 쓰기 권한은 의존성 코드를 돌리지 않는 release 작업에만 준다
 permissions:
-  contents: write
+  contents: read
 
 env:
   # 빌드 번호 = 실행 번호. 앱의 versionCode(1000 + 번호)와 업데이트 비교에 쓴다
@@ -22,38 +22,103 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      # 토큰을 .git/config에 남기지 않는다 — 테스트·빌드가 돌리는 의존성 코드가 토큰을 읽지 못하게
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: npm
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: 21
-      - run: npm ci
+          cache: gradle
+      # 설치 스크립트가 있는 의존성은 fsevents(macOS 전용)뿐이라 돌리지 않는다
+      - run: npm ci --ignore-scripts
+      # 훅 규칙·버려지는 Promise (eslint.config.js)
+      - run: npm run lint
       - run: npm test
       - run: npm run build
       - run: npx cap sync android
       - name: Assemble debug APK
         working-directory: android
         run: ./gradlew assembleDebug --no-daemon
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: naip-debug-apk
           path: android/app/build/outputs/apk/debug/app-debug.apk
-      # 푸시마다 APK는 만들어 아티팩트로 남기지만, 릴리스(앱 내 업데이트)는 커밋 메시지에 [release]가 있거나
-      # 수동 실행에서 release를 켰을 때만 올린다 — 개발 중인 커밋이 사용자 기기에 업데이트로 뜨지 않게
-      - name: Publish release
-        if: (github.event_name == 'push' && contains(github.event.head_commit.message, '[release]')) || (github.event_name == 'workflow_dispatch' && inputs.release)
+
+  # 화면 스모크(가짜 NovelAI 응답)와 변환 점검을 Chromium으로 — build와 나란히 돌고, 실패하면 릴리스하지 않는다
+  browser:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: npx playwright install --with-deps --only-shell chromium
+      - run: npm run test:browser
+
+  # 푸시마다 APK는 만들어 아티팩트로 남기지만, 릴리스(앱 내 업데이트)는 커밋 메시지에 [release]가 있거나
+  # 수동 실행에서 release를 켰을 때만 올린다 — 개발 중인 커밋이 사용자 기기에 업데이트로 뜨지 않게.
+  # 이 작업만 쓰기 권한을 갖고, npm 패키지를 설치하지 않은 채 빌드한 APK를 받아 검사한 뒤 올리기만 한다.
+  # 화면 스모크(browser)도 통과해야 올린다 — 끌어내리기·생성 요청 수 같은 화면 흐름이 깨진 빌드가 폰에 깔리지 않게
+  release:
+    needs: [build, browser]
+    if: (github.event_name == 'push' && contains(github.event.head_commit.message, '[release]')) || (github.event_name == 'workflow_dispatch' && inputs.release)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    # 두 릴리스가 같은 직전 릴리스를 보고 둘 다 통과하지 않게 하나씩
+    concurrency:
+      group: release
+      cancel-in-progress: false
+    steps:
+      # 직전 릴리스 태그가 이 커밋의 조상인지 보려고 전체 이력·태그를 받는다
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: naip-debug-apk
+      # 옛 브랜치(기능·저장소 스키마가 빠진 코드)의 빌드가 더 큰 번호로 '업데이트'에 뜨지 않게:
+      # 다른 브랜치가 먼저 이어 올린 릴리스가 없고 package.json 버전이 직전 릴리스보다 커야 올린다.
+      # 이 검사는 이 파일이 든 브랜치에서만 돈다 — 검사 없이 옛 브랜치에서 올라간 릴리스는 경고로 알린다
+      - name: Check release
+        id: check
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          gh release list --repo "$GITHUB_REPOSITORY" --exclude-drafts --limit 1000 --json tagName,name,isDraft > releases.json
+          previous=$(node scripts/release.mjs check releases.json)
+          echo "previous=${previous}" >> "$GITHUB_OUTPUT"
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PREVIOUS: ${{ steps.check.outputs.previous }}
+        run: |
           version=$(node -p "require('./package.json').version")
           apk="NAIP-${version}-b${NAIP_BUILD_NUMBER}.apk"
-          cp android/app/build/outputs/apk/debug/app-debug.apk "$apk"
-          git log -1 --pretty=%B | sed '/^Co-Authored-By:/d;/^Claude-Session:/d' > notes.md
+          cp app-debug.apk "$apk"
+          # 직전 릴리스 다음 버전부터 이번 버전까지의 CHANGELOG 절 (건너뛴 버전도 업데이트 안내에 보이게).
+          # CHANGELOG에 이번 버전 절이 없으면 커밋 메시지
+          if ! node scripts/release.mjs notes "$PREVIOUS" > notes.md; then
+            git log -1 --pretty=%B | sed '/^Co-Authored-By:/d;/^Claude-Session:/d' > notes.md
+          fi
           gh release create "build-${NAIP_BUILD_NUMBER}" "$apk" \
+            --repo "$GITHUB_REPOSITORY" \
             --title "NAIP ${version} (build ${NAIP_BUILD_NUMBER})" \
             --notes-file notes.md \
-            --target "$GITHUB_SHA"
+            --target "$GITHUB_SHA" \
+            --latest

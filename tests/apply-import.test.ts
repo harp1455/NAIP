@@ -1,6 +1,6 @@
 /// <reference types="node" />
 /**
- * 설정 적용(설정 불러오기) — 0.14 점검에서 나온 것들:
+ * 설정 적용(설정 불러오기):
  * 출연 슬롯을 지우지 않기(그때 슬롯 설정 되살리기·라이브러리 캐릭터 다시 쓰기·되돌리기), 씬 그림의 씬 프롬프트·해상도,
  * 보내지 않은 배경 투명, 저장하지 않은 내용 경고, 고친 지금 프리셋을 다시 누르면 늘 묻기.
  * 네트워크는 흉내 낸다 — 실제 NovelAI API는 부르지 않는다.
@@ -470,7 +470,7 @@ describe('설정 적용 and the cast slots', () => {
   })
 
   it('되돌리기 brings back the slots and their sequence positions (and can be redone)', () => {
-    // 순서 자리는 순차 슬롯만 쓴다 (무작위 슬롯의 자리는 되돌려도 되살리지 않는다 — tests/characters-apply-v014d.test.ts)
+    // 순서 자리는 순차 슬롯만 쓴다 (무작위 슬롯의 자리는 되돌려도 되살리지 않는다 — tests/characters-apply.test.ts)
     const SEQ_SLOT: CastSlot = { ...RANDOM_SLOT, mode: 'sequential' }
     useCharacters.setState({ slots: [SEQ_SLOT], cursors: { 'slot:900': 4, 'var:1:50': 2 } })
     const data = drawnImage()

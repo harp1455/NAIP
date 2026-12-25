@@ -5,10 +5,12 @@ import { copyTextWithToast } from '../lib/share'
 import { countPromptTokens, type TokenCounts } from '../lib/tokens'
 import { cx } from '../lib/util'
 import { MODELS } from '../nai/constants'
+import { unresolvedFragments } from '../nai/fragments'
 import { isMediumEffortModel, promptTokenLimit } from '../nai/models'
 import { useCharacters } from '../stores/characters'
 import { useFragments } from '../stores/fragments'
-import { previewNextSend, promptTextsOf } from '../stores/generation'
+import { previewNextSend, promptTextsOf, useGeneration } from '../stores/generation'
+import { useFragmentSeq } from '../stores/fragmentSeq'
 import { usePrompt } from '../stores/prompt'
 import { useSource } from '../stores/source'
 import { answerTokenWarn, registerTokenWarnHost, useTokenWarn } from '../stores/tokenWarn'
@@ -59,11 +61,14 @@ export function SendPreviewSheet(props: { onClose: () => void }): ReactNode {
   const cast = useCharacters()
   const source = useSource()
   const fragments = useFragments((f) => f.fragments)
+  const fragmentNext = useFragmentSeq((f) => f.next)
   const warnOff = useTokenWarn((s) => s.off)
+  // 생성 중이거나 대기열이 있으면 지금 누른 배치는 그 배치들이 끝난 뒤에 돈다 — 순차 자리가 그만큼 넘어가 있다
+  const busy = useGeneration((s) => s.running || s.queue.length > 0)
   const [roll, setRoll] = useState(0)
   const preview = useMemo(
     () => previewNextSend(Math.random),
-    [prompt, cast, source, fragments, roll] // eslint-disable-line react-hooks/exhaustive-deps
+    [prompt, cast, source, fragments, fragmentNext, roll] // eslint-disable-line react-hooks/exhaustive-deps
   )
   const ready = typeof preview !== 'string'
   const model = ready ? preview.model : prompt.params.model
@@ -75,6 +80,9 @@ export function SendPreviewSheet(props: { onClose: () => void }): ReactNode {
         (c) => c.char_caption
       )
     : []
+
+  // 없는(또는 빈) 조각 — 이름이 글자 그대로 보내진다
+  const missing = ready ? unresolvedFragments([...positive, negative, ...charNegatives]) : []
 
   // 토큰 수 (보낼 문장 그대로 센다) — 메인 + 캐릭터 프롬프트 합이 한도와 비교된다
   const [pos, setPos] = useState<TokenCounts | null>(null)
@@ -124,6 +132,12 @@ export function SendPreviewSheet(props: { onClose: () => void }): ReactNode {
           <p className="rounded-md bg-raised px-2.5 py-1.5 text-xs">
             조각·무작위 슬롯은 한 번 뽑은 예시입니다. 실제로는 장마다 새로 뽑습니다. 주석(#) 줄과 꺼 둔 부분은 빼고 보냅니다.
           </p>
+          {busy && (
+            <p className="rounded-md bg-accent/10 px-2.5 py-1.5 text-xs text-accent">
+              생성 중·대기 중인 배치가 있습니다 — 지금 누르면 그 배치들이 끝난 뒤에 돌아, 순차 슬롯·변형·조각은 그만큼 넘어간 자리에서 뽑습니다.
+              여기 보이는 것과 다를 수 있습니다.
+            </p>
+          )}
           {preview.notes.map((n) => (
             <p key={n} className="text-xs text-danger">
               {n}
@@ -132,6 +146,11 @@ export function SendPreviewSheet(props: { onClose: () => void }): ReactNode {
           {pos && pos.total > limit && (
             <p role="alert" className="rounded-md bg-danger/15 px-2.5 py-1.5 text-xs text-danger">
               토큰 한도({limit})를 넘어 뒷부분이 잘립니다 — 지금 {pos.total}
+            </p>
+          )}
+          {missing.length > 0 && (
+            <p role="alert" className="rounded-md bg-danger/15 px-2.5 py-1.5 text-xs text-danger">
+              없는 조각 {missing.length}개: {missing.map((m) => `<${m}>`).join(', ')} — 이름이 글자 그대로 보내집니다
             </p>
           )}
 

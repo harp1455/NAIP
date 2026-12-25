@@ -170,6 +170,7 @@ export function WarnChip(props: { children: ReactNode }): ReactNode {
  * - summary: 접었을 때 제목 옆 한 줄 요약 / hint: 펼쳤을 때 제목 옆 짧은 설명
  * - warn: 접었을 때 머리에 띄울 경고 (펼친 내용 안에서 보이는 경고와 같은 것)
  * - card: 테두리 카드 모양 (아이콘·큰 머리)
+ * - onToggle: 머리를 눌러 접거나 편 뒤 (편 칸에 커서를 두거나, 접은 칸에 있던 도구 줄을 옮길 때)
  */
 export function Section(props: {
   title: ReactNode
@@ -181,9 +182,14 @@ export function Section(props: {
   card?: boolean
   defaultOpen?: boolean
   persistKey?: string
+  onToggle?: (open: boolean) => void
   children: ReactNode
 }): ReactNode {
   const [open, setOpen] = useSectionOpen(props.persistKey, props.defaultOpen ?? true)
+  const toggle = (): void => {
+    setOpen(!open)
+    props.onToggle?.(!open)
+  }
   const side = open ? props.hint : props.summary
   const chevron = open ? <ChevronUp size={14} className="shrink-0" /> : <ChevronDown size={14} className="shrink-0" />
   if (props.card) {
@@ -193,7 +199,7 @@ export function Section(props: {
           <button
             type="button"
             aria-expanded={open}
-            onClick={() => setOpen(!open)}
+            onClick={toggle}
             className={cx('flex min-h-11 min-w-0 flex-1 items-center gap-2 text-left text-sm', props.right ? 'pl-3' : 'px-3')}
           >
             {props.icon}
@@ -210,12 +216,13 @@ export function Section(props: {
   }
   return (
     <section>
-      <div className="flex min-h-8 items-center gap-2">
+      {/* 머리는 40px, 펼치면 아래 칸과 4px 띄운다 — 칸 윗부분을 누르려다 머리를 눌러 접히지 않게 (접힘은 기억된다) */}
+      <div className={cx('flex min-h-10 items-center gap-2', open && 'mb-1')}>
         <button
           type="button"
           aria-expanded={open}
-          onClick={() => setOpen(!open)}
-          className="flex min-h-8 min-w-0 flex-1 items-center gap-1 text-left text-xs text-dim"
+          onClick={toggle}
+          className="flex min-h-10 min-w-0 flex-1 items-center gap-1 text-left text-xs text-dim"
         >
           <span className="shrink-0">{props.title}</span>
           {chevron}
@@ -381,6 +388,23 @@ export function Select<T extends string | number>(props: {
   )
 }
 
+/**
+ * 숫자 칸에 치는 동안 바로 반영할 값 (null = 아직 반영하지 않는다). 치는 동안은 칸을 비울 수 있다 — 지우자마자 최솟값으로
+ * 돌아가 뒤에 친 숫자가 붙던 때는 장수 "1"을 지우고 "20"을 치면 120장이 됐다. 최솟값보다 작으면 칸을 떠날 때 맞춘다
+ */
+export function stepperTyped(text: string, min: number, max: number): number | null {
+  const digits = text.replace(/\D/g, '')
+  if (!digits) return null
+  const v = Number(digits)
+  return v < min ? null : clamp(v, min, max)
+}
+
+/** 칸을 떠날 때(또는 Enter) 반영할 값 — 비웠으면 지금 값 그대로, 범위 밖이면 맞춘다 */
+export function stepperCommit(text: string, current: number, min: number, max: number): number {
+  const digits = text.replace(/\D/g, '')
+  return digits ? clamp(Number(digits), min, max) : current
+}
+
 export function Stepper(props: {
   label: string
   value: number
@@ -390,9 +414,19 @@ export function Stepper(props: {
   /** 바꿀 수 없는 값(모델이 고정하는 등) — 흐리게 보이고 누르거나 입력해도 바뀌지 않는다 */
   disabled?: boolean
 }): ReactNode {
+  /** 치는 중인 글 (null = 치고 있지 않다 — 값을 그대로 보인다) */
+  const [draft, setDraft] = useState<string | null>(null)
   const set = (v: number): void => {
     if (props.disabled) return
+    setDraft(null)
     props.onChange(clamp(Math.round(v) || props.min, props.min, props.max))
+  }
+  const commit = (): void => {
+    if (draft === null) return
+    setDraft(null)
+    if (props.disabled) return
+    const v = stepperCommit(draft, props.value, props.min, props.max)
+    if (v !== props.value) props.onChange(v)
   }
   const step = 'flex h-full w-10 items-center justify-center text-dim active:text-fg disabled:opacity-40 disabled:active:text-dim'
   return (
@@ -410,9 +444,19 @@ export function Stepper(props: {
         aria-label={props.label}
         inputMode="numeric"
         disabled={props.disabled}
-        className="w-10 bg-transparent text-center font-mono text-sm tabular-nums outline-none disabled:text-dim"
-        value={props.value}
-        onChange={(e) => set(Number(e.target.value.replace(/\D/g, '')))}
+        className="h-full w-10 bg-transparent text-center font-mono text-sm tabular-nums outline-none disabled:text-dim"
+        value={draft ?? props.value}
+        onChange={(e) => {
+          if (props.disabled) return
+          const text = e.target.value.replace(/\D/g, '')
+          setDraft(text)
+          const v = stepperTyped(text, props.min, props.max)
+          if (v !== null && v !== props.value) props.onChange(v)
+        }}
+        onBlur={commit}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') e.currentTarget.blur()
+        }}
       />
       <button
         type="button"

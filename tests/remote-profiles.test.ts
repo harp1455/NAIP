@@ -23,8 +23,11 @@ import {
   cleanPrefix,
   cleanPublicBase,
   forgetKeyCache,
+  keysProblem,
   profileProblem,
   readR2Keys,
+  testedValues,
+  typedKeys,
   useR2,
   writeR2Keys,
   type R2Profile
@@ -156,6 +159,27 @@ describe('connection test', () => {
     expect(r[2].message).toMatch(/공개 접근/)
     expect(r[3].ok).toBe(true)
     expect(sent.some((x) => x.method === 'DELETE')).toBe(true)
+  })
+
+  it('signs with the pasted keys trimmed, as saving stores them', async () => {
+    const { t, sent } = transportOf(() => ({ status: 403, headers: {}, body: '<Error><Code>InvalidAccessKeyId</Code></Error>' }))
+    const typed = typedKeys('AKIDEXAMPLE123 ', ' SK-very-secret\n')!
+    expect(typed).toEqual({ accessKeyId: 'AKIDEXAMPLE123', secretAccessKey: 'SK-very-secret' })
+    await runConnectionTest(profile, t, undefined, typed)
+    expect(sent[0].headers.authorization).toMatch(/Credential=AKIDEXAMPLE123\/\d{8}\/auto\/s3\//)
+    expect(typedKeys(' ', '')).toBeNull()
+    // 하나만 적었거나 가운데 빈칸이면 테스트 전에 막는다 (저장할 때와 같은 말)
+    expect(keysProblem({ accessKeyId: 'AK', secretAccessKey: ' ' })).toMatch(/둘 다/)
+    expect(keysProblem({ accessKeyId: 'AK ID', secretAccessKey: 'SK' })).toMatch(/빈칸/)
+    expect(keysProblem(typed)).toBeNull()
+  })
+
+  it('knows when a test result belongs to the saved connection', () => {
+    const base = testedValues(profile, keys)
+    // 이름·캐시·동시 개수는 테스트와 상관없고, 앞뒤 빈칸도 저장할 때 지워진다
+    expect(testedValues({ ...profile, name: '다른 이름', concurrency: 1, prefix: '/cast' }, { accessKeyId: ' AK', secretAccessKey: 'SK-very-secret ' })).toBe(base)
+    expect(testedValues({ ...profile, bucket: 'other' }, keys)).not.toBe(base)
+    expect(testedValues(profile, { ...keys, secretAccessKey: 'other' })).not.toBe(base)
   })
 
   it('stops after a bad key without uploading', async () => {

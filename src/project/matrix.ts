@@ -147,7 +147,20 @@ export interface MatrixSelection {
 }
 
 export interface PlanWarning {
-  code: 'combos' | 'images' | 'anlas' | 'time' | 'hardLimit' | 'emptyAxis' | 'noAxes' | 'unreviewed' | 'references' | 'characters'
+  code:
+    | 'combos'
+    | 'images'
+    | 'anlas'
+    | 'time'
+    | 'hardLimit'
+    | 'emptyAxis'
+    | 'noAxes'
+    | 'unreviewed'
+    | 'references'
+    | 'characters'
+    | 'existing'
+    | 'tagless'
+    | 'style'
   level: 'info' | 'warn' | 'error'
   message: string
 }
@@ -166,6 +179,8 @@ export interface MatrixResult {
 
 /**
  * 조합을 펼친다. 선택(select)으로 축별 값이나 조합 키를 좁힐 수 있고, 꺼 둔 값·값이 없는 축은 빠진다.
+ * 선택한 값이 모두 꺼졌거나 지워졌으면 그 축을 빼지 않고 조합 0개다 — 빼고 펼치면 행렬에 없는 조합(표정 태그 없는 그림,
+ * 캐릭터 없는 그림)을 생성하게 된다.
  * 곱이 limits.hardLimit을 넘으면 펼치지 않고 오류 경고만 돌려준다 (화면이 멈추지 않게)
  */
 export function expandMatrix(project: Project, select: MatrixSelection = {}): MatrixResult {
@@ -176,6 +191,14 @@ export function expandMatrix(project: Project, select: MatrixSelection = {}): Ma
     let values = enabledValues(axis)
     const want = select.values?.[axis.id]
     if (want) values = values.filter((v) => want.includes(v.id))
+    if (want && !values.length) {
+      warnings.push({
+        code: 'emptyAxis',
+        level: 'error',
+        message: `"${axis.name}" 축에서 고른 값이 꺼져 있거나 없어 생성할 조합이 없습니다. 행렬 거르기를 바꾸거나 "행렬에서 거른 조합만"을 꺼 주세요`
+      })
+      return { axes: [], combos: [], total: 0, excluded: 0, tooMany: false, warnings }
+    }
     if (!values.length) {
       warnings.push({
         code: 'emptyAxis',
@@ -320,7 +343,7 @@ export function buildJob(project: Project, combo: Combination, count = combo.cou
   }
 }
 
-// ── 계획 (전체 / 부족분만 / 실패만) ─────────────────────────────────────────
+// ── 계획 (전체 / 부족한 것만 / 재생성 필요만) ─────────────────────────────────────────
 
 export type PlanMode = 'all' | 'missing' | 'failed'
 
@@ -348,7 +371,7 @@ export function planCount(project: Project, combo: Combination, mode: PlanMode, 
     const per = Math.max(1, Math.floor(opts.perMissing ?? 1))
     return missingFor(item, combo.target, opts.countUnreviewed) * per
   }
-  // 실패만: 재생성 필요 상태인 조합 — 실패한 장수와 부족한 장수 중 큰 쪽 (최소 1)
+  // 재생성 필요만: 재생성 필요 상태인 조합 — 실패한 장수와 부족한 장수 중 큰 쪽 (최소 1)
   if (itemStatus(item, combo.target) !== 'redo') return 0
   return Math.max(1, item?.failed ?? 0, missingFor(item, combo.target))
 }
@@ -359,19 +382,53 @@ export interface ProjectPlan {
   jobs: GenerationJob[]
   /** missing 계획에서 아직 선별하지 않은 그림 수 (먼저 고르면 덜 생성해도 된다) */
   unreviewed: number
+  /** all 계획에서 이미 그림이 있는 조합 수 · 그 그림 수 (그 조합도 정한 장수만큼 다시 생성한다) */
+  existing?: { combos: number; images: number }
+  /** 축 값의 태그가 빈 조합 수 · 그 값 이름 ("기본 복장" — 그 축 태그 없이 그려진다) */
+  tagless?: { combos: number; labels: string[] }
+  /** 화풍 프롬프트가 비었다 */
+  noStyle?: boolean
+}
+
+/** 이 조합에서 태그가 빈 축 값 (캐릭터 축 빼고 — 캐릭터 전용 태그가 있으면 그것으로 본다, buildJob과 같은 기준) */
+function taglessPicks(combo: Combination): string[] {
+  const ch = combo.character
+  return combo.picks
+    .filter(({ axis, value }) => axis.id !== CHARACTER_AXIS && !((ch && value.perCharacter?.[ch.id]) ?? value.prompt ?? '').trim())
+    .map(({ value }) => value.label)
 }
 
 export function planJobs(project: Project, mode: PlanMode, opts: PlanOptions = {}): ProjectPlan {
   const matrix = expandMatrix(project, opts.select)
   const jobs: GenerationJob[] = []
   let unreviewed = 0
+  const existing = { combos: 0, images: 0 }
+  const tagless = { combos: 0, labels: [] as string[] }
   for (const combo of matrix.combos) {
     const n = planCount(project, combo, mode, opts)
     if (n <= 0) continue
     if (mode === 'missing') unreviewed += curationCounts(project.items[combo.key]).unreviewed
+    const have = project.items[combo.key]?.images.length ?? 0
+    if (mode === 'all' && have) {
+      existing.combos++
+      existing.images += have
+    }
+    const empty = taglessPicks(combo)
+    if (empty.length) {
+      tagless.combos++
+      for (const l of empty) if (!tagless.labels.includes(l)) tagless.labels.push(l)
+    }
     jobs.push(buildJob(project, combo, n))
   }
-  return { mode, matrix, jobs, unreviewed }
+  return {
+    mode,
+    matrix,
+    jobs,
+    unreviewed,
+    ...(existing.combos ? { existing } : {}),
+    ...(tagless.combos ? { tagless } : {}),
+    ...(jobs.length && !removeComments(project.stylePrompt ?? '').trim() ? { noStyle: true } : {})
+  }
 }
 
 // ── 예상 (장수 · Anlas · 시간) ──────────────────────────────────────────────
@@ -523,6 +580,26 @@ export function planWarnings(plan: ProjectPlan, estimate: PlanEstimate, limits: 
       message: `아직 고르지 않은 그림이 ${fmt(plan.unreviewed)}장 있습니다. 먼저 고르면 덜 생성해도 됩니다`
     })
   }
+  // "전체"는 이미 그림이 있는 조합도 다시 생성한다 (선별 단계에서 같은 조합을 또 다 만들지 않게 — 시작할 때 묻는다)
+  if (plan.existing) {
+    out.push({
+      code: 'existing',
+      level: 'warn',
+      message: `이미 그림이 있는 조합 ${fmt(plan.existing.combos)}개(그림 ${fmt(plan.existing.images)}장)도 다시 생성합니다. 모자란 것만 만들려면 "부족한 것만"`
+    })
+  }
+  if (plan.noStyle) {
+    // 노란 줄로 보이되 시작할 때 묻지는 않는다 (화풍 없이 쓰는 프로젝트도 있다)
+    out.push({ code: 'style', level: 'warn', message: '화풍 프롬프트가 비어 있어 캐릭터·축 태그만으로 그립니다 (설정 → 화풍 · 네거티브)' })
+  }
+  if (plan.tagless) {
+    const names = plan.tagless.labels.slice(0, 3).join('·') + (plan.tagless.labels.length > 3 ? ` 외 ${plan.tagless.labels.length - 3}개` : '')
+    out.push({
+      code: 'tagless',
+      level: 'info',
+      message: `태그가 빈 값(${names})이 든 조합 ${fmt(plan.tagless.combos)}개는 그 축 태그 없이 그려집니다`
+    })
+  }
   return out
 }
 
@@ -541,7 +618,8 @@ export interface MatrixTotals {
   byStatus: Record<AssetStatus, number>
 }
 
-export function matrixTotals(project: Project, matrix: MatrixResult): MatrixTotals {
+/** device: 저장할 곳이 휴대폰 갤러리 — 내보내기 완료를 갤러리 기록으로만 센다 (curation.itemStatus) */
+export function matrixTotals(project: Project, matrix: MatrixResult, device = false): MatrixTotals {
   const byStatus: Record<AssetStatus, number> = {
     pending: 0,
     queued: 0,
@@ -559,7 +637,7 @@ export function matrixTotals(project: Project, matrix: MatrixResult): MatrixTota
     images += combo.count
     target += combo.target
     adopted += Math.min(combo.target, curationCounts(item).adopted)
-    byStatus[itemStatus(item, combo.target)]++
+    byStatus[itemStatus(item, combo.target, device)]++
   }
   return {
     combos: matrix.combos.length,

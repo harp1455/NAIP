@@ -38,13 +38,17 @@ export const VARIATION_KINDS: readonly { value: VariationKind; label: string }[]
   { value: 'custom', label: '사용자 정의' }
 ]
 
-/** fixed = 정한 항목 하나, random = 가중치 무작위, sequential = 차례로, off = 쓰지 않음 */
-export type VariationMode = 'fixed' | 'random' | 'sequential' | 'off'
+/**
+ * fixed = 정한 항목 하나, random = 가중치 무작위, sequential = 차례로, off = 쓰지 않음,
+ * combo = 같은 캐릭터의 조합 그룹끼리 모든 조합을 한 번씩 차례로 (복장 4 × 표정 4 = 16장이면 빠짐없이)
+ */
+export type VariationMode = 'fixed' | 'random' | 'sequential' | 'combo' | 'off'
 
 export const VARIATION_MODES: readonly { value: VariationMode; label: string }[] = [
   { value: 'fixed', label: '고정' },
   { value: 'random', label: '무작위' },
   { value: 'sequential', label: '순차' },
+  { value: 'combo', label: '조합' },
   { value: 'off', label: '미사용' }
 ]
 
@@ -177,8 +181,43 @@ export function liveCursorKeys(
 ): Set<string> {
   const keys = new Set<string>()
   for (const s of slots) if (slotCarriesOver(s, options)) keys.add(`slot:${s.id}`)
-  for (const c of characters) for (const g of c.variations) if (g.mode === 'sequential') keys.add(`var:${c.id}:${g.id}`)
+  for (const c of characters) {
+    for (const g of c.variations) if (g.mode === 'sequential') keys.add(`var:${c.id}:${g.id}`)
+    if (comboGroups(c).length) keys.add(comboCursorKey(c.id))
+  }
   return keys
+}
+
+/** 캐릭터의 조합 그룹들이 함께 쓰는 순서 자리 열쇠 (그룹 id는 숫자라 겹치지 않는다) */
+export function comboCursorKey(charId: number): string {
+  return `var:${charId}:combo`
+}
+
+/** 조합으로 둔 그룹 중 항목이 있는 것 (목록 순서 — 앞 그룹이 천천히, 마지막 그룹이 가장 빨리 바뀐다) */
+export function comboGroups(c: Pick<CastCharacter, 'variations'>): VariationGroup[] {
+  return c.variations.filter((g) => g.mode === 'combo' && g.items.length > 0)
+}
+
+/** 조합 수 — 조합 그룹 항목 수의 곱 (조합 그룹이 없으면 0) */
+export function comboCount(c: Pick<CastCharacter, 'variations'>): number {
+  const groups = comboGroups(c)
+  return groups.length ? groups.reduce((n, g) => n * g.items.length, 1) : 0
+}
+
+/**
+ * n번째 조합에서 그룹마다 쓸 항목 위치 — 곱 순서(앞 그룹이 바깥 고리): 정장+평상시, 정장+미소, …, 작업복+평상시 …
+ * 모든 조합을 지나면 처음 조합으로 돌아간다
+ */
+export function comboIndices(sizes: readonly number[], n: number): number[] {
+  const total = sizes.reduce((a, b) => a * b, 1)
+  let rest = total > 0 ? ((Math.floor(n) % total) + total) % total : 0
+  const out = sizes.map(() => 0)
+  for (let i = sizes.length - 1; i >= 0; i--) {
+    if (sizes[i] <= 0) continue
+    out[i] = rest % sizes[i]
+    rest = Math.floor(rest / sizes[i])
+  }
+  return out
 }
 
 /** 저장소·백업에서 읽은 자리를 믿을 수 있는 것만 남긴다 (0 이상 정수, 아는 열쇠만) */
@@ -217,7 +256,7 @@ export function advanceCursors(cursors: CastCursors, advance: CastCursors | unde
 
 /** 배치(또는 씬) 하나 동안 이어지는 뽑기 상태 */
 export interface DrawState {
-  /** 순차 카운터 — `slot:<슬롯 id>`, `var:<캐릭터 id>:<그룹 id>` */
+  /** 순차 카운터 — `slot:<슬롯 id>`, `var:<캐릭터 id>:<그룹 id>`, 조합 그룹은 `var:<캐릭터 id>:combo` */
   seq: Record<string, number>
   /** "배치에 한 번" 뽑은 슬롯 결과 (캐릭터 id, null = 이번 배치엔 안 나옴) */
   slots: Record<string, number | null>
@@ -430,9 +469,9 @@ function drawSlot(
     // 배치의 첫 뽑기는 지난 배치들이 넘긴 자리에서 시작한다 (배치에 한 번이면 배치마다 한 번만 여기에 온다).
     // 장마다 + 한 바퀴만은 배치마다 첫 후보부터
     const n = state.seq[key] ?? (slotCarriesOver(slot, plan.options) ? cursorAt(state.cursors, key) : 0)
-    if (!slot.wrap && n >= list.length) {
+    const ended = (): null => {
       // 끝난 자리에 머문다 — 넘기면 나중에 더한 후보를 비운 배치 수만큼 건너뛴다
-      state.seq[key] = n
+      state.seq[key] = Math.max(n, list.length)
       note(
         plan.options.scope === 'batch'
           ? `${label}: 순서가 끝나 비웠습니다 (뽑기 설정 → 순서 처음부터)`
@@ -440,11 +479,17 @@ function drawSlot(
       )
       return null
     }
+    if (!slot.wrap && n >= list.length) return ended()
     state.seq[key] = n + 1
-    // 차례인 캐릭터가 다른 슬롯에 나와 있으면 그다음 사람으로
+    // 차례인 캐릭터가 다른 슬롯에 나와 있으면 그다음 사람으로 — 건너뛴 만큼 차례도 넘긴다 (다음 장이 같은 사람을 또 쓰지 않게).
+    // 한 바퀴만이면 끝을 넘어 첫 후보로 돌아가지 않는다
     for (let k = 0; k < list.length; k++) {
+      if (!slot.wrap && n + k >= list.length) return ended()
       const c = list[(n + k) % list.length]
-      if (!blocked(c)) return c
+      if (!blocked(c)) {
+        state.seq[key] = n + k + 1
+        return c
+      }
     }
     note(`${label}: 후보가 모두 다른 슬롯에 나와 비웠습니다`)
     return null
@@ -473,12 +518,27 @@ function drawSlot(
 
 function drawVariations(c: CastCharacter, state: DrawState, rng: Rng, advance: CastCursors): ResolvedVariation[] {
   const out: ResolvedVariation[] = []
+  // 조합 그룹은 한 장에 한 조합 — 열쇠 하나를 함께 넘기고, 그 차례를 곱 순서로 풀어 그룹마다 항목을 정한다
+  const combos = comboGroups(c)
+  let comboAt: number[] = []
+  if (combos.length) {
+    const key = comboCursorKey(c.id)
+    const n = state.seq[key] ?? cursorAt(state.cursors, key)
+    state.seq[key] = n + 1
+    advance[key] = n + 1
+    comboAt = comboIndices(
+      combos.map((g) => g.items.length),
+      n
+    )
+  }
   for (const g of c.variations) {
     if (g.mode === 'off' || !g.items.length) continue
     const key = `var:${c.id}:${g.id}`
     let item: VariationItem | undefined
     if (g.mode === 'fixed') {
       item = g.items.find((x) => x.id === g.fixedId) ?? g.items[0]
+    } else if (g.mode === 'combo') {
+      item = g.items[comboAt[combos.indexOf(g)] ?? 0]
     } else if (g.perBatch && key in state.vars) {
       const id = state.vars[key]
       item = id === null ? undefined : g.items.find((x) => x.id === id)
@@ -822,13 +882,23 @@ const SEX_WORDS: Record<Sex, string[]> = {
   other: ['other', '1other']
 }
 
-/** 캐릭터 캡션에 적힌 성별 (girl·boy·other 태그). 알 수 없으면 null */
+/** 태그 안의 낱말로 짐작하는 성별 — muscular male·old man·cat boy·magical girl·bara·yuri … */
+const SEX_HINTS: Partial<Record<Sex, RegExp>> = {
+  girl: /\b(?:girls?|wom[ae]n|females?|yuri|milf|loli|bishoujo|gyaru)\b/,
+  boy: /\b(?:boys?|m[ae]n|males?|yaoi|bara|dilf|shota|bishounen|ikemen|femboy)\b/
+}
+
+/**
+ * 캐릭터 캡션에 적힌 성별 (girl·boy·other 태그). 그런 태그가 없으면 태그 안의 낱말(muscular male·old man 등)로 짐작하고,
+ * 낱말이 두 성별을 다 가리키거나 없으면 null
+ */
 export function sexOfCaption(caption: string): Sex | null {
-  for (const raw of tagsOf(caption)) {
-    const t = bareTag(raw)
+  const tags = tagsOf(caption).map(bareTag)
+  for (const t of tags) {
     for (const sex of SEXES) if (SEX_WORDS[sex].includes(t)) return sex
   }
-  return null
+  const hinted = SEXES.filter((sex) => tags.some((t) => SEX_HINTS[sex]?.test(t)))
+  return hinted.length === 1 ? hinted[0] : null
 }
 
 function countTag(sex: Sex, n: number): string {
@@ -838,7 +908,8 @@ function countTag(sex: Sex, n: number): string {
 
 /**
  * 인원 태그를 실제 캐릭터에 맞게 고친 프롬프트. 고칠 필요가 없으면(충돌 없음·태그 없음) null.
- * 성별은 캐릭터 캡션의 girl/boy/other 태그로 판단하고, 알 수 없으면 원래 프롬프트에 가장 많이 적힌 성별로 친다.
+ * 성별은 캐릭터 캡션의 girl/boy/other 태그(없으면 낱말)로 판단하고, 알 수 없으면 원래 프롬프트에 가장 많이 적힌 성별,
+ * 그것도 없으면 메인 프롬프트의 낱말(male focus·yaoi 등)로 친다. 끝내 모르면 고치지 않는다(null — 부르는 쪽이 충돌만 알린다).
  * 처음 나온 인원 태그 자리에 새 태그를 넣고 나머지 인원 태그는 지운다 (주석 줄은 건드리지 않음).
  * 태그를 감싼 가중치·괄호는 그대로 둔다 — 새 태그는 그 안에 넣고, 지운 태그가 열거나 닫던 문법은 이웃 태그로 옮겨 짝을 맞춘다.
  */
@@ -854,9 +925,14 @@ export function fixPeopleCount(
     const t = parseCountTag(raw)
     if (t?.sex) written.set(t.sex, (written.get(t.sex) ?? 0) + (t.n ?? t.atLeast ?? 1))
   }
-  const fallback: Sex = [...written.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ?? 'girl'
+  const fallback: Sex | null = [...written.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ?? sexOfCaption(prompt)
   const counts: Record<Sex, number> = { girl: 0, boy: 0, other: 0 }
-  for (const c of chars) counts[sexOfCaption(c.prompt) ?? fallback]++
+  for (const c of chars) {
+    const sex = sexOfCaption(c.prompt) ?? fallback
+    // 성별을 모르는 캐릭터를 아무 성별로 치면 남캐 둘이 2girls가 된다
+    if (!sex) return null
+    counts[sex]++
+  }
   const next: string[] = SEXES.filter((s) => counts[s] > 0).map((s) => countTag(s, counts[s]))
   const total = chars.length
   const hadSolo = check.tags.some((t) => parseCountTag(t)?.solo)

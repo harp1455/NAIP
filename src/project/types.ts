@@ -205,8 +205,8 @@ export interface AssetImage {
   supersededBy?: number
   /** 사용자 설명 (채팅 프롬프트용 목록의 {description}) */
   description?: string
-  /** 마지막으로 내보낸 경로·시각·크기 */
-  exported?: { path: string; at: number; bytes?: number }
+  /** 마지막으로 내보낸 경로·시각·크기. zip: ZIP으로만 받았다 (기기에 이 경로의 파일이 없음 — 내보내기 완료로 치지 않는다) */
+  exported?: { path: string; at: number; bytes?: number; zip?: true }
 }
 
 /** 조합 하나 = 에셋 항목 하나 */
@@ -400,6 +400,18 @@ export interface SortCodeSettings {
 
 export const DEFAULT_SORT_CODES: SortCodeSettings = { pattern: '{n:02}', start: 1 }
 
+/**
+ * 프로젝트에서 지웠거나 다른 캐릭터로 옮긴 그림이 쓰던 이미지 코드 — 올린 주소가 다른 그림을 가리키지 않게
+ * 다른 그림에는 주지 않고, 같은 그림(id)이 그 캐릭터로 돌아오면 되찾는다. "번호 다시 매기기"가 비운다
+ */
+export interface RetiredCode {
+  /** 코드를 받았던 캐릭터 이름 */
+  character: string
+  code: string
+  /** 그 코드를 쓰던 그림 (히스토리 id) */
+  id: number
+}
+
 /** 외부 저장소(R2)에 올릴 때의 경로 */
 export interface SortRemoteSettings {
   /**
@@ -421,6 +433,12 @@ export interface ProjectRemoteSettings {
   prefix?: string
   /** 원격에 내 기록과 다른 파일이 있을 때 */
   policy: 'overwrite' | 'skip'
+  /**
+   * 생성해서 고르기의 주소 — code(새 프로젝트): {프로젝트}/{캐릭터 파일 이름}/{이미지 코드} (채택을 바꿔도 그대로, 채팅용 글이 짧다),
+   * export: 내보내기 이름 규칙의 경로 그대로 (예전 방식). 없으면 export — 0.18.0까지 만든 프로젝트라 R2 화면이 정한다
+   * (remote-plan.genPathsOf·legacyGenPaths)
+   */
+  genPaths?: 'code' | 'export'
 }
 
 // ── 프로젝트 ──────────────────────────────────────────────────────────────────
@@ -469,12 +487,20 @@ export interface Project {
   picks?: PickedImage[]
   /** sort 방식에서 내보낼 폴더 이름 (비우면 프로젝트 이름) */
   sortFolder?: string
+  /** sort 방식 갤러리·ZIP 내보내기의 변환 프리셋 (없으면 원본 형식 그대로) — R2 올리기의 convertPresetId와 따로 */
+  sortExportPresetId?: string | null
   /** sort 방식 이미지 코드 규칙 (없으면 DEFAULT_SORT_CODES) */
   sortCodes?: SortCodeSettings
+  /** sort 방식에서 비워 둔 이미지 코드 (sort.assignPickCodes) */
+  retiredCodes?: RetiredCode[]
+  /** sort 방식: 결과·히스토리·크게 보기에서 골라 넣은 그림을 남김으로 시작 (없으면 켬, false면 미선별) */
+  sortAddKept?: boolean
   /** sort 방식 외부 저장소 경로 (없으면 DEFAULT_SORT_REMOTE) */
   sortRemote?: SortRemoteSettings
   /** 외부 저장소(R2) 선택 — 두 방식 공통 */
   remote?: ProjectRemoteSettings
+  /** 내보내기에서 마지막으로 고른 저장할 곳 — 두 방식 공통 (없거나 이 기기에서 못 쓰면 휴대폰 갤러리 · 브라우저 ZIP) */
+  exportTarget?: 'gallery' | 'zip' | 'r2'
   /** 채팅용 이미지 프로토콜 설정 (없으면 DEFAULT_PROTOCOL) */
   protocol?: ProtocolSettings
 }
@@ -508,6 +534,8 @@ export interface PlatformPreset {
   quality?: number
   /** 목표 크기를 맞출 때 내려갈 수 있는 품질 하한 */
   minQuality?: number
+  /** 최대 용량을 품질로 못 맞추면(PNG는 늘) 해상도를 줄여서라도 맞춘다 (convert.allowDownscale) */
+  allowDownscale?: boolean
   /** JPEG로 바꿀 때 투명 부분을 채울 색 */
   background?: string
   note?: string

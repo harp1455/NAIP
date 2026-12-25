@@ -1,16 +1,12 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { ImagePlus } from 'lucide-react'
 import { directorCost, UPSCALE_ANLAS_COST } from '../nai/anlas'
-import { augmentImage, upscaleImage, type DirectorMethod } from '../nai/client'
-import { blobToBase64, loadImage, makeThumb, pickImageFiles, toPngBase64 } from '../lib/image'
-import { cx, uid } from '../lib/util'
-import { useDirector } from '../stores/director'
+import { loadImage, pickImageFiles, toPngBase64 } from '../lib/image'
+import { cx } from '../lib/util'
+import { useDirector, type DirectorTool as Tool } from '../stores/director'
 import { useGeneration } from '../stores/generation'
-import { useHistory } from '../stores/history'
 import { useSettings } from '../stores/settings'
 import { Button, Select, Sheet, SliderRow, TextInput } from './ui'
-
-type Tool = DirectorMethod | 'upscale'
 
 const TOOLS: { id: Tool; label: string; hint: string }[] = [
   { id: 'upscale', label: '업스케일', hint: '해상도를 2배로 키웁니다 (V5 Curated 업스케일러)' },
@@ -31,19 +27,17 @@ const EMOTIONS = [
 ].map(([value, label]) => ({ value, label: `${label} (${value})` }))
 
 export function DirectorSheet(): ReactNode {
-  const { image, setImage, close } = useDirector()
+  // 요청은 스토어에서 돈다 — 시트를 닫아도(뒤로 가기·X·끌어내리기) 끊지 않고 받아 히스토리에 넣는다
+  const { image, setImage, close, busy, note, setNote, run, cancel } = useDirector()
   const sub = useSettings((s) => s.subscription)
-  const token = useSettings((s) => s.token)
   const generating = useGeneration((s) => s.running)
   const [tool, setTool] = useState<Tool>('upscale')
   const [url, setUrl] = useState<string | null>(null)
-  const [dims, setDims] = useState({ w: 0, h: 0 })
+  // 크기는 어느 그림의 것인지와 함께 — 그림을 바꾼 직후 옛 크기·'무료'로 보이지 않게
+  const [dims, setDims] = useState<{ of: Blob | null; w: number; h: number }>({ of: null, w: 0, h: 0 })
   const [prompt, setPrompt] = useState('')
   const [defry, setDefry] = useState(0)
   const [emotion, setEmotion] = useState('happy')
-  const [busy, setBusy] = useState(false)
-  const [note, setNote] = useState<{ error: boolean; text: string } | null>(null)
-  const abort = useRef<AbortController | null>(null)
 
   useEffect(() => {
     if (!image) {
@@ -52,12 +46,13 @@ export function DirectorSheet(): ReactNode {
     }
     const u = URL.createObjectURL(image)
     setUrl(u)
-    void loadImage(u).then((img) => setDims({ w: img.naturalWidth, h: img.naturalHeight }))
+    void loadImage(u).then((img) => setDims({ of: image, w: img.naturalWidth, h: img.naturalHeight }))
     return () => URL.revokeObjectURL(u)
   }, [image])
-  useEffect(() => () => abort.current?.abort(), [])
 
   const info = TOOLS.find((t) => t.id === tool)!
+  // 업스케일은 크기와 관계없이 같은 값. 나머지는 이 그림의 크기를 읽은 뒤에 비용을 보이고 실행한다
+  const sized = tool === 'upscale' ? !!image : !!image && dims.of === image
   const cost =
     tool === 'upscale' ? UPSCALE_ANLAS_COST : directorCost(tool, dims.w, dims.h, sub?.tier === 'opus')
 
@@ -68,63 +63,6 @@ export function DirectorSheet(): ReactNode {
       setImage(await (await fetch(`data:image/png;base64,${base64}`)).blob())
       setNote(null)
     })
-  }
-
-  const run = async (): Promise<void> => {
-    if (!image) return
-    if (!token) return setNote({ error: true, text: 'API 토큰을 먼저 설정해 주세요' })
-    setBusy(true)
-    setNote(null)
-    abort.current = new AbortController()
-    try {
-      let result: Blob
-      if (tool === 'upscale') {
-        result = await upscaleImage(token, image, abort.current.signal)
-      } else {
-        const withPrompt = tool === 'colorize' || tool === 'emotion'
-        result = await augmentImage(
-          token,
-          {
-            method: tool,
-            imageBase64: await blobToBase64(image),
-            width: dims.w,
-            height: dims.h,
-            ...(withPrompt
-              ? { prompt: tool === 'emotion' ? `${emotion};;${prompt}` : prompt, defry }
-              : {})
-          },
-          abort.current.signal
-        )
-      }
-      const out = await loadImage(result)
-      const id = uid()
-      await useHistory.getState().add(
-        {
-          id,
-          ts: Date.now(),
-          thumb: await makeThumb(result),
-          width: out.naturalWidth,
-          height: out.naturalHeight,
-          seed: 0,
-          model: tool === 'upscale' ? 'upscale' : `director:${tool}`,
-          kind: tool === 'upscale' ? 'upscale' : 'director',
-          prompt: tool === 'emotion' ? `${emotion};;${prompt}` : tool === 'colorize' ? prompt : '',
-          negative: '',
-          mime: 'image/png'
-        },
-        result
-      )
-      useGeneration.getState().setLatest(id)
-      // 결과를 작업 이미지로 올려 이어서 다른 도구를 쓸 수 있게 한다
-      setImage(result)
-      setNote({ error: false, text: `${info.label} 완료 — 히스토리에 저장했습니다` })
-      void useSettings.getState().refreshSubscription()
-    } catch (e) {
-      if (!(e instanceof DOMException && e.name === 'AbortError'))
-        setNote({ error: true, text: (e as Error).message })
-    } finally {
-      setBusy(false)
-    }
   }
 
   return (
@@ -138,12 +76,17 @@ export function DirectorSheet(): ReactNode {
             {image ? '변경' : '이미지 선택'}
           </Button>
           {busy ? (
-            <Button className="flex-1" onClick={() => abort.current?.abort()}>
+            <Button className="flex-1" onClick={cancel}>
               취소 · 처리 중…
             </Button>
           ) : (
-            <Button variant="primary" className="flex-1" disabled={!image || generating} onClick={() => void run()}>
-              {info.label} 실행 · {cost > 0 ? `${cost} Anlas` : '무료'}
+            <Button
+              variant="primary"
+              className="flex-1"
+              disabled={!sized || generating}
+              onClick={() => void run({ tool, label: info.label, prompt, emotion, defry })}
+            >
+              {info.label} 실행 · {!sized && tool !== 'upscale' ? '…' : cost > 0 ? `${cost} Anlas` : '무료'}
             </Button>
           )}
         </>
@@ -158,11 +101,14 @@ export function DirectorSheet(): ReactNode {
           이미지를 고르거나, 히스토리의 이미지 화면에서 "도구"를 누르세요.
         </p>
       )}
-      {url && (
+      {url && dims.of === image && (
         <p className="mb-2 text-center font-mono text-xs text-dim">
           {dims.w}×{dims.h}
           {tool === 'upscale' && dims.w ? ` → ${dims.w * 2}×${dims.h * 2}` : ''}
         </p>
+      )}
+      {busy && (
+        <p className="mb-2 text-xs text-dim">처리 중 — 창을 닫아도 끝까지 받아 히스토리에 저장합니다. 취소해도 Anlas는 나갈 수 있습니다.</p>
       )}
       {note && (
         <p role="status" className={cx('mb-2 rounded-md px-2.5 py-1.5 text-xs', note.error ? 'bg-danger/15 text-danger' : 'bg-raised text-fg')}>

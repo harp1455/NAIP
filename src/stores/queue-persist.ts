@@ -3,7 +3,8 @@ import type { QueueBatchRow, QueueItemRow } from '../storage/queue-repo'
 import { fragmentSourceFrom, type FragmentLibrary } from './fragments'
 import type { Batch, DrawSnapshot, PlanItem } from './generation'
 import { useScenes } from './scenes'
-import { adoptCutoff, adoptTaggedImages, projectItemsQueued, releaseProjectItems } from '../project/queue' // ── Phase 5
+import { adoptCutoff, adoptTaggedImages, projectItemsQueued, releaseProjectItems } from '../project/queue'
+import { toast } from './toast'
 
 /**
  * 생성 대기열을 앱이 죽어도 남게 한다.
@@ -34,7 +35,23 @@ export function deserializeBatch(data: string): Batch {
   return { ...raw, fragmentLib: lib, fragments: fragmentSourceFrom(lib) } as Batch
 }
 
-const warn = (e: unknown): void => console.warn('대기열 기록 실패', e)
+let lastWarned = 0
+/** 대기열 기록 실패 — 화면에도 1분에 한 번 알린다 (콘솔은 배포본에서 아무도 보지 못한다) */
+const warn = (e: unknown): void => {
+  console.warn('대기열 기록 실패', e)
+  const now = Date.now()
+  if (now - lastWarned < 60_000) return
+  lastWarned = now
+  toast('생성 진행 기록을 저장하지 못했습니다 — 저장 공간을 확인하세요 (앱이 꺼지면 이어서 생성이 정확하지 않을 수 있습니다)', true)
+}
+
+/** "보냄"을 남기지 못해 그 장을 보내지 않고 멈췄다 — 기록 없이 보내면 앱이 꺼졌을 때 보내지 않은 장으로 보고 다시 보낸다 */
+export class QueueRecordError extends Error {
+  constructor(cause: unknown) {
+    super(`진행 기록을 저장하지 못해 보내기 전에 멈췄습니다 — 저장 공간을 확인하세요 (${cause instanceof Error ? cause.message : String(cause)})`)
+    this.name = 'QueueRecordError'
+  }
+}
 /** 배치 내용을 쓰는 중인 것 — 그 배치의 첫 "보냄" 기록과 지우기(drop)는 이것이 끝난 뒤에 한다 */
 const saving = new Map<number, Promise<void>>()
 /**
@@ -44,7 +61,7 @@ const saving = new Map<number, Promise<void>>()
  */
 const live = new Set<number>()
 /**
- * ── Phase 5: 지난 실행에서 남아 이어서 할지 물었는데 아직 고르지 않은 배치 (시트를 X로 닫으면 다음 실행까지 남는다).
+ * 프로젝트: 지난 실행에서 남아 이어서 할지 물었는데 아직 고르지 않은 배치 (시트를 X로 닫으면 다음 실행까지 남는다).
  * 그 프로젝트를 지우며 대기·생성 중인 장도 취소하면 여기서 찾아 버린다 (cancelSavedProject)
  */
 const offered = new Map<number, ResumeEntry>()
@@ -53,7 +70,7 @@ const cancelledSaved = new Set<number>()
 /** 버린 저장 배치를 지우는 중 — 다시 읽기(loadResume)는 이것이 끝난 뒤에 읽는다 */
 const cancelling = new Set<Promise<void>>()
 
-/** 대기열 기록 — 기록이 실패해도 생성은 멈추지 않는다 (sending만 기다린다) */
+/** 대기열 기록 — 기록이 실패해도 생성은 멈추지 않는다. sending만 기다리고, 그것을 남기지 못하면 보내지 않는다 (QueueRecordError) */
 export const queueStore = {
   save(batch: Batch): Promise<void> {
     live.add(batch.id)
@@ -66,13 +83,23 @@ export const queueStore = {
   },
   /**
    * 요청을 보내기 직전 — 이 기록이 디스크에 닿은 뒤에 보낸다.
-   * 배치 내용(수 MB일 수 있다)을 다 쓰기 전이면 기다린다: 진행 기록만 있고 배치가 없으면 이어서 할 수 없다
+   * 배치 내용(수 MB일 수 있다)을 다 쓰기 전이면 기다린다: 진행 기록만 있고 배치가 없으면 이어서 할 수 없다.
+   * 쓰지 못하면 한 번 더 써 보고, 그래도 못 쓰면 QueueRecordError를 던진다 — 부르는 쪽은 그 장을 보내지 않는다
    */
   async sending(batchId: number, key: number, reqId: string, seed: number, draw?: DrawRecord): Promise<void> {
     await saving.get(batchId)
-    return getStorage()
-      .then((s) => s.queue.mark(batchId, key, 'sending', reqId, { seed, ...(draw ? { draw: JSON.stringify(draw) } : {}) }))
-      .catch(warn)
+    const mark = async (): Promise<void> =>
+      (await getStorage()).queue.mark(batchId, key, 'sending', reqId, { seed, ...(draw ? { draw: JSON.stringify(draw) } : {}) })
+    try {
+      await mark()
+    } catch {
+      try {
+        await mark()
+      } catch (e) {
+        console.warn('대기열 기록 실패', e)
+        throw new QueueRecordError(e)
+      }
+    }
   },
   done(batchId: number, key: number, reqId: string, imageId: number): void {
     void getStorage()
@@ -218,7 +245,7 @@ export async function loadResume(): Promise<ResumeEntry[]> {
   // 읽기 전에 이 실행의 배치를 적어 둔다 — 읽는 사이에 지워진(drop) 배치도 지난 실행의 것으로 착각하지 않게
   const own = new Set(live)
   const { queue, history } = await getStorage()
-  // ── Phase 5: 히스토리에는 분류 표시와 함께 들어갔는데 프로젝트 기록(localStorage — 늦게 디스크에 쓰인다)이
+  // 프로젝트: 히스토리에는 분류 표시와 함께 들어갔는데 프로젝트 기록(localStorage — 늦게 디스크에 쓰인다)이
   // 저장되기 전에 앱이 죽어 빠진 그림을 다시 넣는다. 대기열 기록이 이미 끝났거나 지워진 장도 있어 대기열과 따로 찾는다.
   // 지금 도는 배치의 그림을 프로젝트 기록 직전에 먼저 넣어도 projectItemLanded가 그 장의 생성 중 장수를 돌려준다
   const cutoff = adoptCutoff()
@@ -256,10 +283,10 @@ export async function loadResume(): Promise<ResumeEntry[]> {
   const draws = await queue.draws().catch(() => new Map<number, string>())
   const { entries, resolved, dropped } = planResume(batches, items, found, draws)
   for (const r of resolved) await queue.mark(r.batchId, r.idx, 'done', r.reqId, { imageId: r.imageId })
-  // ── Phase 5: 히스토리에는 들어갔는데 프로젝트 기록 전에 죽은 장 — 분류 표시로 프로젝트에 넣는다
+  // 히스토리에는 들어갔는데 프로젝트 기록 전에 죽은 장 — 분류 표시로 프로젝트에 넣는다
   if (resolved.length) adoptTaggedImages(await (await getStorage()).history.getMany(resolved.map((r) => r.imageId)))
   for (const id of dropped) await queue.dropBatch(id)
-  // ── Phase 5: 보내지 않은 프로젝트 장은 저장된 대기열에 그대로 있다 — 앱을 열면 0이 된 대기 장수를 다시 센다.
+  // 보내지 않은 프로젝트 장은 저장된 대기열에 그대로 있다 — 앱을 열면 0이 된 대기 장수를 다시 센다.
   // 세지 않으면 "부족분만" 계획이 같은 장을 또 넣고, 나중에 이어서 생성하면 두 번 생성(과금)된다
   projectItemsQueued(entries.flatMap((e) => e.remaining))
   for (const e of entries) offered.set(e.batch.id, e)
@@ -267,7 +294,7 @@ export async function loadResume(): Promise<ResumeEntry[]> {
 }
 
 /**
- * ── Phase 5: 지난 실행에서 남은(이어서 할지 아직 고르지 않은) 배치 중 이 프로젝트의 것을 버린다 — 프로젝트를 지우며
+ * 지난 실행에서 남은(이어서 할지 아직 고르지 않은) 배치 중 이 프로젝트의 것을 버린다 — 프로젝트를 지우며
  * 대기·생성 중인 장도 취소한 경우. 앱을 열 때 대기로 센 장을 돌려주고 저장된 배치를 지운다 (다음 실행에 다시 묻지 않게).
  * 프로젝트 배치에는 그 프로젝트의 장만 든다 (stores/generation.ts cancelProject와 같이 배치째 버린다). 버린 장수를 돌려준다
  */
@@ -305,7 +332,7 @@ export async function discardResume(entries: ResumeEntry[]): Promise<void> {
     for (const item of e.remaining) {
       if (item.scene?.reserved && scenes.has(item.scene.id)) useScenes.getState().bumpReserve([item.scene.id], 1)
     }
-    releaseProjectItems(e.remaining) // ── Phase 5: 읽을 때 대기로 센 프로젝트 장을 돌려준다
+    releaseProjectItems(e.remaining) // 읽을 때 대기로 센 프로젝트 장을 돌려준다
     await queue.dropBatch(e.batch.id)
   }
 }

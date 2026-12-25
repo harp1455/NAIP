@@ -97,7 +97,7 @@ const item = (batchId: number, idx: number, state: QueueItemRow['state'], reqId 
 
 describe('batch snapshot serialization', () => {
   it('drops the fragment closure, keeps every other field and rebuilds the source', () => {
-    // 출연 슬롯(Phase 2)처럼 나중에 붙은 필드도 따로 손대지 않고 함께 저장된다
+    // 출연 슬롯처럼 나중에 붙은 필드도 따로 손대지 않고 함께 저장된다
     const cast = {
       slots: [{ id: 1, enabled: true, mode: 'random' as const, charId: null, candidates: [{ kind: 'char' as const, id: 5, weight: 2 }], chance: 1, wrap: false, center: { x: 0.3, y: 0.5 } }],
       options: { allowDuplicates: false, scope: 'image' as const, perScene: false, autoCountTags: true },

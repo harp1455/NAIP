@@ -27,7 +27,7 @@ export class NetworkError extends Error {
   /** 원인 종류 (UnknownHostException 등 — 주소를 못 찾았는지 가리는 데 쓴다) */
   readonly cause_: string
   constructor(cause: string) {
-    super(cause === 'UnknownHostException' ? '주소를 찾을 수 없습니다 (도메인 확인)' : cause === 'Timeout' ? '응답이 없어 시간이 다 됐습니다' : '네트워크 연결이 끊겼습니다')
+    super(cause === 'UnknownHostException' ? '주소를 찾을 수 없습니다 (도메인 확인)' : cause === 'Timeout' ? '응답이 없어 시간이 다 됐습니다' : cause === 'InvalidUrl' ? 'https:// 주소만 쓸 수 있습니다' : '네트워크 연결이 끊겼습니다')
     this.name = 'NetworkError'
     this.cause_ = cause
   }
@@ -46,6 +46,14 @@ export function bytesToBase64(bytes: Uint8Array): string {
   return btoa(s)
 }
 
+/** 네이티브가 한도(2MB)를 넘은 본문을 잘라 돌려줬다 — 반쪽 응답(목록 XML 등)을 온전한 것으로 쓰지 않는다. 다시 해도 같다 */
+export class ResponseTooLargeError extends Error {
+  constructor() {
+    super('응답이 너무 커서(2MB 넘음) 다 받지 못했습니다')
+    this.name = 'ResponseTooLargeError'
+  }
+}
+
 export const nativeTransport: Transport = async (req) => {
   try {
     const r = await nativeHttpRequest({
@@ -55,8 +63,10 @@ export const nativeTransport: Transport = async (req) => {
       ...(req.body ? { bodyBase64: bytesToBase64(req.body) } : {}),
       timeoutMs: req.timeoutMs ?? 60000
     })
+    if ((r as { truncated?: boolean }).truncated) throw new ResponseTooLargeError()
     return { status: r.status, headers: lower(r.headers ?? {}), body: r.body ?? '' }
   } catch (e) {
+    if (e instanceof ResponseTooLargeError) throw e
     const code = (e as { code?: string })?.code
     throw new NetworkError(code && code !== 'NETWORK' ? code : 'Network')
   }

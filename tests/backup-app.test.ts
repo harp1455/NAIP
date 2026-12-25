@@ -1,6 +1,6 @@
 /// <reference types="node" />
 /**
- * Phase 4 UI 연결 시험 — 히스토리 포트(Phase 3 SQLite + 파일), Phase 2 캐릭터 id 다시 매기기,
+ * 백업·복원 화면 연결 시험 — 히스토리 포트(SQLite + 파일 저장소), 출연 슬롯의 캐릭터 id 다시 매기기,
  * 에셋 프로젝트 섹션, 예전 형식 캐릭터 백업, 토큰이 백업 어디에도 없는지, 자동 백업, 대기열 제외.
  */
 import 'fake-indexeddb/auto'
@@ -122,7 +122,7 @@ const stripThumb = (m: HistoryMeta | null): Record<string, unknown> => {
   return rest
 }
 
-describe('history ports on the Phase 3 storage', () => {
+describe('history ports on the SQLite + file storage', () => {
   it('round-trips every HistoryMeta field, thumbnails and originals', async () => {
     const src = await seeded()
     // 원본은 한 번에 한 장만 읽는다
@@ -337,7 +337,7 @@ describe('history ports on the Phase 3 storage', () => {
   })
 })
 
-describe('Phase 2 character ids in restore plans', () => {
+describe('cast slot character ids in restore plans', () => {
   const char = (id: number, name: string, folderId: number | null, extra: Record<string, unknown> = {}) => ({
     id,
     name,
@@ -427,7 +427,7 @@ describe('Phase 2 character ids in restore plans', () => {
     expect(plan.sections.characters!.stats.dangling).toBe(3)
   })
 
-  it('migrates pre-Phase 2 characters (prompt + cast) from an old JSON backup through the same path', async () => {
+  it('migrates old one-field characters (prompt + cast) from an old JSON backup through the same path', async () => {
     const old = {
       app: 'naip',
       version: 2,
@@ -1051,7 +1051,7 @@ describe('app data collection waits for IndexedDB stores', () => {
   })
 })
 
-describe('app restore flow (stores + Phase 3 storage)', () => {
+describe('app restore flow (stores + SQLite history storage)', () => {
   it('opens, previews, applies with a safety backup, replaces history and rolls back', async () => {
     const { setStorageForTests } = await import('../src/storage')
     const app = await import('../src/backup/app')

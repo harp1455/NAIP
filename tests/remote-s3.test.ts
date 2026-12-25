@@ -36,6 +36,13 @@ describe('s3 client', () => {
     expect(sent[0].headers.host).toBeUndefined()
   })
 
+  it('lists pages up to the limit and asks only for what is left on the last page', async () => {
+    const { s3, sent } = fake(() => ({ status: 200, headers: {}, body: LIST }))
+    const all = await s3.listAll('cast/', 3)
+    expect(all).toHaveLength(3)
+    expect(sent.map((r) => new URL(r.url).searchParams.get('max-keys'))).toEqual(['3', '1'])
+  })
+
   it('puts with signed content type, cache control, metadata and no-overwrite', async () => {
     const { s3, sent } = fake(() => ({ status: 200, headers: { etag: '"e1"' }, body: '' }))
     const r = await s3.put('cast/도윤/01.webp', new Uint8Array([1, 2, 3]), {
@@ -82,6 +89,25 @@ describe('s3 client', () => {
     expect(await s3.head('a.webp')).toMatchObject({ size: 412, etag: 'x', contentType: 'image/webp', meta: { sha256: 'aa' } })
   })
 
+  it('asks again with a 1-byte GET when HEAD is refused, to tell clock, secret and permission apart', async () => {
+    const refused = (body: string, date?: string) =>
+      fake((req): HttpResponse => (req.method === 'HEAD' ? { status: 403, headers: date ? { date } : {}, body: '' } : { status: 403, headers: {}, body }))
+    const sig = refused('<Error><Code>SignatureDoesNotMatch</Code><Message>bad</Message></Error>')
+    const e = await sig.s3.head('cast/GM/01.webp').catch((x: unknown) => x)
+    expect((e as S3Error).code).toBe('SignatureDoesNotMatch')
+    expect(isAuthError(e)).toBe(true)
+    expect(sig.sent.map((r) => [r.method, r.headers.range])).toEqual([
+      ['HEAD', undefined],
+      ['GET', 'bytes=0-0']
+    ])
+    // 본문으로도 모르면 서버 시계와 견준다 (기기 시계가 20분 틀림)
+    const clock = refused('', new Date(fixedNow().getTime() + 20 * 60_000).toUTCString())
+    expect(describeS3Error(await clock.s3.head('a').catch((x: unknown) => x))).toMatch(/시계/)
+    // 그것도 아니면 권한
+    const plain = refused('', fixedNow().toUTCString())
+    expect(describeS3Error(await plain.s3.head('a').catch((x: unknown) => x))).toMatch(/^권한이 없습니다/)
+  })
+
   it('copies with an encoded source and treats an <Error> body as failure', async () => {
     let n = 0
     const { s3, sent } = fake(() =>
@@ -93,6 +119,30 @@ describe('s3 client', () => {
     expect(sent[0].headers['x-amz-copy-source']).toBe('/naip-assets/cast/%EB%8F%84%EC%9C%A4/01.webp')
     expect(sent[0].headers['x-amz-copy-source-if-match']).toBe('"c0"')
     await expect(s3.copy('a', 'b')).rejects.toMatchObject({ code: 'InternalError' })
+  })
+
+  it('never sends a key with . or .. segments, which the URL would turn into another file', async () => {
+    const { s3, sent } = fake(() => ({ status: 204, headers: {}, body: '' }))
+    // 주소 /b/old/../GM/01.webp 는 /b/GM/01.webp 로 풀려 GM/01.webp가 지워진다
+    for (const run of [
+      () => s3.remove('old/../GM/01.webp'),
+      () => s3.head('./a.webp'),
+      () => s3.put('a/../b.png', new Uint8Array([1]), { contentType: 'image/png' }),
+      () => s3.copy('old/../GM/01.webp', 'safe.webp'),
+      () => s3.copy('a.webp', 'x/../GM/01.webp')
+    ]) {
+      const e = await run().then(
+        () => null,
+        (x: unknown) => x
+      )
+      expect(e).toMatchObject({ code: 'DotSegmentKey' })
+      expect(isRetryable(e) || isAuthError(e)).toBe(false)
+      expect(describeS3Error(e)).toMatch(/다룰 수 없습니다/)
+    }
+    expect(sent).toEqual([])
+    // .naip-check 같은 점으로 시작하는 이름은 괜찮다
+    await s3.remove('cast/.naip-check/a.png')
+    expect(sent[0].url).toBe('https://acc123.r2.cloudflarestorage.com/naip-assets/cast/.naip-check/a.png')
   })
 
   it('classifies retryable failures', () => {

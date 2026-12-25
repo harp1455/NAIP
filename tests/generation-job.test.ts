@@ -37,11 +37,11 @@ describe.skipIf(!hasJdk)('생성 서비스의 시작·끝 순서 (GenerationJob 
     expect(scenario('stopBeforeStartCommand')).toBe('ok')
   })
 
-  it('C17 (a): 시간 한도 뒤 앱을 열어 다시 띄우는 사이에 생성이 끝나도 앱이 죽지 않고 서비스가 남지 않는다', () => {
+  it('시간 한도 뒤 앱을 열어 다시 띄우는 사이에 생성이 끝나도 앱이 죽지 않고 서비스가 남지 않는다', () => {
     expect(scenario('stopRacesRestartOnResume')).toBe('ok')
   })
 
-  it('C17 (b): 먼저 끝난 생성은 앱을 열어도 다시 띄우지 않는다 (지울 수 없는 진행 알림·wake lock이 남지 않는다)', () => {
+  it('먼저 끝난 생성은 앱을 열어도 다시 띄우지 않는다 (지울 수 없는 진행 알림·wake lock이 남지 않는다)', () => {
     expect(scenario('stopBeforeResumeDoesNotRestart')).toBe('ok')
   })
 

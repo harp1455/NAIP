@@ -71,6 +71,13 @@ export async function deleteObjects(deps: OpsDeps, keys: readonly string[], onPr
   return r
 }
 
+/** 빈 폴더 표시 파일(끝이 / 인 키) 옮기기 — 복사할 내용이 없으니 새 자리에 만들고 옛것을 지운다 */
+async function moveMarker(deps: OpsDeps, from: string, to: string): Promise<string> {
+  const dst = await makeFolder(deps, to)
+  if (dst !== from) await deps.s3.remove(from)
+  return dst
+}
+
 /** 여러 파일을 한 폴더로 (이름은 그대로) */
 export async function moveObjects(
   deps: OpsDeps,
@@ -81,6 +88,11 @@ export async function moveObjects(
   const r: BatchResult = { ok: [], failed: [] }
   for (const key of keys) {
     try {
+      if (key.endsWith('/')) {
+        const to = joinKey(toFolder, baseName(key), '')
+        r.ok.push(opts.copy ? await makeFolder(deps, to) : await moveMarker(deps, key, to))
+        continue
+      }
       const to = joinKey(toFolder, baseName(key))
       r.ok.push(opts.copy ? await copyObject(deps, key, to, opts) : await moveObject(deps, key, to, opts))
     } catch (e) {
@@ -108,12 +120,9 @@ export async function moveFolder(deps: OpsDeps, from: string, to: string, onProg
   for (const key of keys) {
     try {
       const rest = key.slice(src.length)
-      if (!rest) {
-        // 빈 폴더 표시 파일 — 새 자리에 만들고 지운다
-        await makeFolder(deps, dst)
-        await deps.s3.remove(key)
-        r.ok.push(dst)
-      } else r.ok.push(await moveObject(deps, key, dst + rest))
+      // 빈 폴더 표시 파일(이 폴더나 하위 폴더의 "폴더/") — 새 자리에 만들고 지운다
+      if (!rest || key.endsWith('/')) r.ok.push(await moveMarker(deps, key, dst + rest))
+      else r.ok.push(await moveObject(deps, key, dst + rest))
     } catch (e) {
       r.failed.push({ key, error: e instanceof OpError ? e.message : describeS3Error(e) })
     }

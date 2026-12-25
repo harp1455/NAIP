@@ -23,16 +23,19 @@ import {
   useProjects,
   type AssetItem,
   type AssetStatus,
+  type Axis,
   type Combination,
   type MatrixSelection,
   type NextAction,
   type PlanMode,
   type Project
 } from '../../project'
+import { exportsToDevice } from '../../project/save'
 import { useSettings } from '../../stores/settings'
 import { Button, Empty, Select } from '../ui'
 import { ProgressBar, StatusBadge, STATUS_STYLE, Thumb, useKept, useKeptScroll, useMetas } from './common'
 import { CurationSheet, toastMarkUndo } from './CurationSheet'
+import { GroupNewsCard } from './AxisAddSheet'
 import { NextStepCard } from './Guide'
 import { PlanSheet } from './PlanSheet'
 import { ClassifySheet } from './ClassifySheet'
@@ -50,8 +53,10 @@ export function MatrixView(props: { project: Project; onEdit: () => void; onExpo
   // 행렬은 축·캐릭터·규칙·기본값만으로 정해진다 — 생성 중 그림이 들어올 때마다(항목만 바뀜) 다시 펼치지 않는다
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const matrix = useMemo(() => expandMatrix(p), [characters, projectAxisList, exclusions, overrides, defaults, limits, params])
-  const totals = useMemo(() => matrixTotals(p, matrix), [p, matrix])
-  const guide = useMemo(() => projectGuide(p, matrix), [p, matrix])
+  // 저장할 곳이 갤러리면 갤러리에 저장한 것만 내보내기 완료로 (ZIP·R2로 받는 프로젝트는 ZIP도 완료)
+  const device = exportsToDevice(p)
+  const totals = useMemo(() => matrixTotals(p, matrix, device), [p, matrix, device])
+  const guide = useMemo(() => projectGuide(p, matrix, device), [p, matrix, device])
   const orphans = useMemo(() => orphanItems(p, matrix), [p, matrix])
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const axes = useMemo(() => projectAxes(p), [characters, projectAxisList])
@@ -60,11 +65,8 @@ export function MatrixView(props: { project: Project; onEdit: () => void; onExpo
   const [status, setStatus] = useKept<AssetStatus | ''>(`project:${p.id}:status`, '')
   const [grid, setGrid] = useKept(`project:${p.id}:grid`, true)
   const scrollRef = useKeptScroll(`project:${p.id}:matrix`)
-  // 그 사이 지운 축·값으로 거른 것은 뺀다 (남겨 두면 아무 조합도 안 보인다)
-  const filter = useMemo(
-    () => Object.fromEntries(Object.entries(keptFilter).filter(([a, v]) => !v || axes.some((x) => x.id === a && x.values.some((y) => y.id === v)))),
-    [keptFilter, axes]
-  )
+  // 그 사이 지웠거나 끈 축·값으로 거른 것은 뺀다 (남겨 두면 아무 조합도 안 보이고, 드롭다운은 "모든 …"으로 보인다)
+  const filter = useMemo(() => liveFilter(keptFilter, axes), [keptFilter, axes])
   /** 연 조합 — review: 열자마자 한 장씩 고르기 (선별하기·다음 조합) */
   const [open, setOpen] = useState<{ key: string; review: boolean } | null>(null)
   /**
@@ -82,7 +84,7 @@ export function MatrixView(props: { project: Project; onEdit: () => void; onExpo
   const shown = matrix.combos.filter(
     (c) =>
       Object.entries(filter).every(([a, v]) => !v || c.coords[a] === v) &&
-      (!status || itemStatus(p.items[c.key], c.target) === status)
+      (!status || itemStatus(p.items[c.key], c.target, device) === status)
   )
   const visible = shown.length > limit ? shown.slice(0, limit) : shown
   const reps = visible.map((c) => representativeOf(p.items[c.key])?.id).filter((id): id is number => id !== undefined)
@@ -124,6 +126,9 @@ export function MatrixView(props: { project: Project; onEdit: () => void; onExpo
     }
   }
 
+  // 아래 줄 "생성 계획"은 지금 할 일에 맞는 계획으로 — 그림이 이미 있으면 "부족한 것만"(선별 단계에서 같은 조합을 다시 다 만들지 않게).
+  // 다음에 할 일이 생성이 아니면(선별·내보내기) 보조 모양으로
+  const bottom = bottomPlan(guide.actions)
   if (!matrix.combos.length && !matrix.tooMany) {
     return (
       <div className="scroll-thin min-h-0 flex-1 overflow-y-auto">
@@ -199,6 +204,8 @@ export function MatrixView(props: { project: Project; onEdit: () => void; onExpo
                 ))}
             </div>
           </NextStepCard>
+          {/* 가져온 변형 그룹에 새 항목이 생겼으면 한 줄 (넣기) */}
+          <GroupNewsCard project={p} />
         </div>
 
         {/* 축 값으로 거르기 · 보기 — 내려도 위에 남는다. 축이 많으면 거르기 칸이 다음 줄로 (옆으로 숨지 않게) */}
@@ -300,6 +307,7 @@ export function MatrixView(props: { project: Project; onEdit: () => void; onExpo
                           // 묶음 머리에 첫 축 값이 있으니 칸에는 나머지만
                           name={groupAxis ? c.picks.slice(1).map((x) => x.value.label).join(' · ') : c.label}
                           meta={metas.get(representativeOf(p.items[c.key])?.id ?? -1)}
+                          device={device}
                           onOpen={openCell}
                         />
                       ))}
@@ -341,7 +349,7 @@ export function MatrixView(props: { project: Project; onEdit: () => void; onExpo
           <Tags size={16} />
           분류
         </Button>
-        <Button variant="primary" className="flex-1" onClick={() => setPlanning({ mode: 'all' })}>
+        <Button variant={bottom.main ? 'primary' : 'default'} className="flex-1" onClick={() => setPlanning(bottom.plan)}>
           <Play size={16} />
           생성 계획
         </Button>
@@ -372,6 +380,21 @@ export function MatrixView(props: { project: Project; onEdit: () => void; onExpo
   )
 }
 
+/** 아래 줄 "생성 계획"이 열 계획 — 아직 아무것도 안 만들었으면 전체, 재생성 필요 조합만 남았으면 재생성 필요만, 그 밖에는 부족한 것만 */
+export function bottomPlan(actions: readonly NextAction[]): { plan: { mode: PlanMode; fill?: boolean }; main: boolean } {
+  const gen = actions.find((a) => a.kind === 'generate' || a.kind === 'missing' || a.kind === 'redo')
+  const plan: { mode: PlanMode; fill?: boolean } =
+    gen?.kind === 'generate' ? { mode: 'all' } : gen?.kind === 'redo' ? { mode: 'failed' } : { mode: 'missing', fill: true }
+  return { plan, main: !!gen && actions[0] === gen }
+}
+
+/** 거르기 중 지금 있는 켠 값만 (끈 값은 드롭다운에 없다 — 남겨 두면 생성 계획이 그 축을 잘못 거른다) */
+export function liveFilter(filter: Readonly<Record<string, string>>, axes: readonly Axis[]): Record<string, string> {
+  return Object.fromEntries(
+    Object.entries(filter).filter(([a, v]) => !v || axes.some((x) => x.id === a && x.values.some((y) => y.id === v && y.enabled !== false)))
+  )
+}
+
 function comboLabel(p: Project, combos: readonly Combination[], key: string): string {
   return combos.find((c) => c.key === key)?.label ?? orphanLabel(p, key)
 }
@@ -393,15 +416,18 @@ const ComboCell = memo(function ComboCell(props: {
   /** 칸에 쓸 이름 (묶음 머리에 있는 값은 뺀 것) */
   name: string
   meta: ReturnType<ReturnType<typeof useMetas>['get']>
+  /** 저장할 곳이 갤러리 (내보내기 완료를 갤러리 기록으로만) */
+  device: boolean
   onOpen: (key: string) => void
 }): ReactNode {
   const { combo, item } = props
   const onOpen = (): void => props.onOpen(combo.key)
-  const status = itemStatus(item, combo.target)
+  const status = itemStatus(item, combo.target, props.device)
   const c = curationCounts(item)
   const inFlight = (item?.queued ?? 0) + (item?.generating ?? 0)
   const hasRep = !!representativeOf(item)
-  const label = `${combo.label}, ${ASSET_STATUS_LABEL[status]}, 채택 ${Math.min(c.adopted, combo.target)}/${combo.target}`
+  const over = c.adopted > Math.max(1, combo.target)
+  const label = `${combo.label}, ${ASSET_STATUS_LABEL[status]}, 채택 ${Math.min(c.adopted, combo.target)}/${combo.target}${over ? `, 목표 초과 ${c.adopted}장` : ''}`
   const name = props.name || combo.label
   if (!props.grid) {
     return (
@@ -411,7 +437,8 @@ const ComboCell = memo(function ComboCell(props: {
           <div className="min-w-0 flex-1">
             <div className="truncate text-sm">{name}</div>
             <div className="text-[11px] text-dim">
-              채택 {c.adopted}/{combo.target} · 그림 {c.total}
+              채택 {c.adopted}/{combo.target}
+              {over ? ' (목표 초과)' : ''} · 그림 {c.total}
               {c.unreviewed ? ` · 미선별 ${c.unreviewed}` : ''}
               {inFlight ? ` · 대기 ${inFlight}` : ''}
               {item?.failed ? ` · 실패 ${item.failed}` : ''}
@@ -439,8 +466,9 @@ const ComboCell = memo(function ComboCell(props: {
           {c.unreviewed > 0 && status === 'review' && (
             <span className="absolute bottom-1 left-1 rounded-full bg-black/70 px-1.5 text-[10px] text-tag-meta">미선별 {c.unreviewed}</span>
           )}
-          <span className="absolute bottom-1 right-1 rounded-full bg-black/70 px-1.5 font-mono text-[10px] text-white">
+          <span className={cx('absolute bottom-1 right-1 rounded-full bg-black/70 px-1.5 font-mono text-[10px]', over ? 'text-tag-meta' : 'text-white')}>
             {c.adopted}/{combo.target}
+            {over ? ' 초과' : ''}
           </span>
         </div>
         <div className="truncate px-1.5 py-1 text-xs">{name}</div>

@@ -3,7 +3,9 @@
  * - 이 앱이 보낸 요청을 연결마다 이번 달 몫으로 센다 (Class A = 올리기·복사·목록, Class B = 받기·HEAD, 지우기는 무료).
  *   채팅에서 그림을 볼 때 생기는 읽기나 다른 도구·기기가 보낸 요청은 셀 수 없다 — 정확한 값은 Cloudflare 대시보드.
  * - 버킷(또는 폴더) 크기는 목록을 한 번 읽어 더한다 (목록 읽기도 Class A 요청이다).
- * - 요금은 2026-12 Cloudflare 문서 기준. 무료 한도는 계정 전체(모든 버킷 합계)에 한 번 적용된다.
+ * - 공개 주소로 열어 보는 확인(올린 뒤 검사·연결 테스트·둘러보기의 공개 주소 확인)도 Class B로 센다 (캐시에서 나가면 청구되지 않지만 알 수 없다).
+ * - 401·403(인증 실패)은 청구되지 않으니 세지 않는다.
+ * - 요금은 2026-12 Cloudflare 문서 기준. 무료 한도는 계정 전체(모든 버킷 합계)에 한 번 적용된다 — 같은 Account ID의 연결을 더해 본다.
  */
 import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
@@ -63,7 +65,12 @@ interface UsageState {
   usage: Record<string, MonthUsage>
   note: (profileId: string, cls: RequestClass, now?: number) => void
   reset: (profileId: string) => void
+  /** 저장하기 전 연결(테스트)의 요청을 저장한 연결 몫으로 옮긴다 */
+  move: (from: string, to: string, now?: number) => void
 }
+
+/** 저장하기 전의 새 연결 (연결 추가 창의 테스트·버킷 목록) */
+export const DRAFT_USAGE_ID = 'draft'
 
 export const useR2Usage = create<UsageState>()(
   persist(
@@ -82,6 +89,18 @@ export const useR2Usage = create<UsageState>()(
         set((s) => {
           const usage = { ...s.usage }
           delete usage[profileId]
+          return { usage }
+        }),
+      move: (from, to, now = Date.now()) =>
+        set((s) => {
+          const usage = { ...s.usage }
+          const src = usage[from]
+          delete usage[from]
+          const month = monthOf(now)
+          if (src && src.month === month && from !== to) {
+            const cur = usage[to] && usage[to].month === month ? usage[to] : { month, a: 0, b: 0 }
+            usage[to] = { month, a: cur.a + src.a, b: cur.b + src.b }
+          }
           return { usage }
         })
     }),
@@ -111,12 +130,33 @@ export function usageThisMonth(usage: Record<string, MonthUsage>, profileId: str
   return u && u.month === month ? u : { month, a: 0, b: 0 }
 }
 
-/** 응답을 받은 요청마다 센다 (연결이 안 된 요청은 청구되지 않으니 세지 않는다) */
-export function countingTransport(profileId: string, inner: Transport): Transport {
+/** 이 계정(같은 Account ID의 연결 모두)의 이번 달 요청 — 무료 한도는 계정에 한 번이라 더해서 뺀다 */
+export function accountUsageThisMonth(
+  usage: Record<string, MonthUsage>,
+  profiles: readonly { id: string; accountId: string }[],
+  accountId: string,
+  now = Date.now()
+): MonthUsage & { profiles: number } {
+  const mine = profiles.filter((x) => x.accountId === accountId)
+  let a = 0
+  let b = 0
+  for (const x of mine) {
+    const u = usageThisMonth(usage, x.id, now)
+    a += u.a
+    b += u.b
+  }
+  return { month: monthOf(now), a, b, profiles: mine.length }
+}
+
+/**
+ * 응답을 받은 요청마다 센다 — 연결이 안 된 요청과 401·403(인증 실패)은 청구되지 않으니 세지 않는다.
+ * classOf: 공개 주소 확인처럼 S3 주소가 아닌 요청의 등급
+ */
+export function countingTransport(profileId: string, inner: Transport, classOf: (req: HttpRequest) => RequestClass = requestClass): Transport {
   return async (req) => {
     const res = await inner(req)
     try {
-      useR2Usage.getState().note(profileId, requestClass(req))
+      if (res.status !== 401 && res.status !== 403) useR2Usage.getState().note(profileId, classOf(req))
     } catch {
       // 세기 실패가 요청을 깨지 않게
     }
@@ -156,7 +196,7 @@ export interface CostEstimate {
   storagePrice: number
 }
 
-/** 한 달 예상 요금 — 이 계정에 다른 사용이 없다고 보고 무료 한도를 뺀다 */
+/** 예상 요금 (요청은 이번 달 지금까지) — 이 앱이 센 것 말고 다른 사용이 없다고 보고 무료 한도를 뺀다 */
 export function estimateMonthlyCost(x: CostInput, opts: { now?: number; applyFree?: boolean } = {}): CostEstimate {
   const P = R2_PRICING
   const now = opts.now ?? Date.now()

@@ -35,6 +35,8 @@ export function SaveSheet(): ReactNode {
   const gone = useRef(new Set<number>())
   /** 원본 파일이 없어 저장할 수 없는 장 */
   const missing = useRef(new Set<number>())
+  /** 같은 이름이 있어 기기가 이름을 바꿔 저장한 장 */
+  const renamed = useRef(new Set<number>())
   const [, setTick] = useState(0)
   // 저장을 시작할 때 정한 이름 — 다시 누를 때도 그대로 쓴다 (설정을 바꾸면 남은 장의 이름을 새로 정한다)
   const plan = useRef<{ key: string; plan: NamePlan } | null>(null)
@@ -122,6 +124,7 @@ export function SaveSheet(): ReactNode {
           return rest.length ? [...have, ...(await db.getMetas(rest))] : have
         },
         onSaved: () => setProgress(done.current.size - before),
+        onRenamed: (id) => renamed.current.add(id),
         onGone: (id) => gone.current.add(id),
         onMissing: (id) => missing.current.add(id)
       })
@@ -141,11 +144,13 @@ export function SaveSheet(): ReactNode {
       missing.current.size && `원본 파일이 없는 ${missing.current.size}장`,
       gone.current.size && `히스토리에서 지워진 ${gone.current.size}장`
     ].filter(Boolean)
+    // 같은 이름이 있어 기기가 "이름 (1)"처럼 바꿔 저장한 장 — 바란 이름과 다르니 알린다
+    const renamedNote = renamed.current.size ? ` — ${renamed.current.size}장은 같은 이름이 있어 이름을 바꿔 저장했습니다` : ''
     if (failure) toast(failure.message, true)
     else if (unsaved.length)
       toast(`${done.current.size ? `${done.current.size}장 저장 — ` : ''}${unsaved.join(', ')}은 저장하지 못했습니다`, true)
-    else if (count > 1) toast(`${done.current.size}장을 저장했습니다`)
-    else if (done.current.size) toast(`저장했습니다: ${[...done.current.values()][0]}`)
+    else if (count > 1) toast(`${done.current.size}장을 저장했습니다${renamedNote}`)
+    else if (done.current.size) toast(`저장했습니다: ${[...done.current.values()][0]}${renamedNote ? ' (같은 이름이 있어 이름을 바꿈)' : ''}`)
     onDone?.()
     close()
   }

@@ -101,6 +101,8 @@ describe('export run (zip)', () => {
 
     const after = project(id)
     expect(after.items[k1].images[0].exported?.path).toBe('봄_이벤트/민지/민지_smile_01.png')
+    // ZIP으로만 받은 기록 — 기기 파일이 아니라 내보내기 완료로 치지 않는다
+    expect(after.items[k1].images[0].exported?.zip).toBe(true)
     expect(after.items[k2].codes).toEqual({ 1: 'A002', 2: 'A003' })
     // 원본(히스토리)은 그대로
     expect((await history.readOriginal(101, 'image/png'))?.size).toBe(7)

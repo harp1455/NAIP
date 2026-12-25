@@ -55,7 +55,7 @@ export const useMasks = create<MasksState>()(
     }),
     {
       name: 'naip-masks',
-      storage: debouncedIdbStorage<Pick<MasksState, 'masks'>>(400, { canWrite: () => loaded }),
+      storage: debouncedIdbStorage<Pick<MasksState, 'masks'>>(400, { canWrite: () => loaded, label: '보관한 마스크' }),
       // 불러온 목록이 지금 목록을 바꾼다 — 불러오는 중에 더한 마스크만 그 앞에 남긴다
       merge: (persisted, current) => {
         const merged = { ...current, ...(persisted as Partial<MasksState> | undefined) }

@@ -27,7 +27,7 @@ export const SECTION_IDS = [
   'saveFolders',
   'collections',
   'exportTemplates',
-  // ── Phase 4 UI: 에셋 프로젝트 (naip-projects). 생성 대기열(queue)은 섹션에서 뺐다 — 배치에 i2i 원본·레퍼런스
+  // 에셋 프로젝트 (naip-projects). 생성 대기열(queue)은 섹션에서 뺐다 — 배치에 i2i 원본·레퍼런스
   // base64 가 들어 있고, 되살리면 유료 생성이 다시 돌 수 있다. 예전 백업의 'queue' 는 모르는 섹션으로 건너뛴다.
   'projects',
   'history',
@@ -82,7 +82,7 @@ export interface BackupItem {
 
 /**
  * 섹션별 데이터 모양 (현재 스토어의 persist 상태와 같다). 적힌 필드 밖의 것도 그대로 통과하므로
- * Phase 2 캐릭터 변형·슬롯처럼 나중에 생긴 필드도 백업·복원된다.
+ * 캐릭터 변형·출연 슬롯처럼 나중에 생긴 필드도 백업·복원된다.
  * 복원할 때는 스토어에 setState(부분 병합)로 넣는 것을 전제로 한다.
  */
 export interface SectionPayloads {

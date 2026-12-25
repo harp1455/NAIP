@@ -14,7 +14,8 @@ export interface RestoreHistoryOptions {
 /**
  * replace: 포트를 비우고 백업 기록을 모두 넣는다 — 먼저 지우므로 앱은 restoreHistorySafely(ports.ts)를 거친다
  *          (그쪽은 비우기를 미루고, 백업을 다 넣은 뒤 문제가 없을 때만 백업에 없던 기록을 지운다).
- * merge: 이미 있는 id 는 건너뛴다 (히스토리 id 는 만든 시각이라 같은 id = 같은 그림).
+ * merge: 이미 있는 id 는 건너뛴다 (히스토리 id 는 만든 시각이라 같은 id = 같은 그림). 다만 지금 원본 파일이 없는 기록이면
+ *        (원본을 빼고 백업·복원했거나 예전 옮기기에서 건너뛴 장) 백업의 원본만 채운다 — 기록(즐겨찾기·저장 표시 등)은 그대로.
  * 손상된 원본은 기록만 넣고 problems 에 남긴다.
  */
 export async function restoreHistory(
@@ -23,7 +24,7 @@ export async function restoreHistory(
   opts: RestoreHistoryOptions
 ): Promise<HistoryRestoreResult & { problems: EntryProblem[] }> {
   const problems: EntryProblem[] = []
-  const result: HistoryRestoreResult = { added: 0, skippedExisting: 0, missingOriginals: 0, failed: 0 }
+  const result: HistoryRestoreResult = { added: 0, skippedExisting: 0, filledOriginals: 0, missingOriginals: 0, failed: 0 }
   const total = reader.manifest.counts.history ?? null
   let done = 0
   let bytes = 0
@@ -31,10 +32,26 @@ export async function restoreHistory(
   for await (const page of reader.historyPages((p) => problems.push(p))) {
     throwIfAborted(opts.signal)
     const existing = opts.mode === 'merge' ? await port.existingIds(page.map((l) => l.record.id)) : new Set<number>()
+    // 이미 있는 기록 중 원본이 없는 것 — 백업에 원본이 있으면 채운다
+    const fillable = page.filter((l) => existing.has(l.record.id) && l.original).map((l) => l.record.id)
+    const lacking = opts.originals && fillable.length && port.withoutOriginals && port.fillOriginal ? await port.withoutOriginals(fillable) : new Set<number>()
     for (const line of page) {
       throwIfAborted(opts.signal)
       done++
       if (existing.has(line.record.id)) {
+        if (lacking.has(line.record.id) && line.original && port.fillOriginal) {
+          try {
+            const original = await reader.readOriginal(line.original)
+            bytes += original.byteLength
+            await port.fillOriginal(line.record.id, original)
+            result.filledOriginals++
+          } catch (error) {
+            if (error instanceof BackupError && error.code === 'aborted') throw error
+            problems.push({ path: line.original, kind: 'corrupt', detail: `원본을 채우지 못했습니다 (기록은 그대로): ${(error as Error).message}` })
+          }
+          opts.onProgress?.({ phase: 'restore', done, total, bytes, current: String(line.record.id) })
+          continue
+        }
         result.skippedExisting++
         continue
       }

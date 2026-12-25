@@ -3,7 +3,7 @@ import type { HistoryMeta } from './db'
 import { generatedTransparent } from './alpha'
 import { copyImageToClipboard, copyText, fileNameFor, haptic, isNative, shareImages } from './native'
 import { copyStoredImage, shareStoredImages } from '../storage/export'
-import { stripMetadata } from './strip'
+import { outputRule, prepareOutput } from './output'
 import { useSettings } from '../stores/settings'
 import { toast } from '../stores/toast'
 
@@ -11,7 +11,7 @@ import { toast } from '../stores/toast'
 async function exportBlob(meta: HistoryMeta): Promise<Blob> {
   const blob = await db.getBlob(meta.id, meta.mime)
   if (!blob) throw new Error('원본을 찾을 수 없습니다')
-  return useSettings.getState().shareStripMeta ? stripMetadata(blob) : blob
+  return (await prepareOutput(blob, blob.type, outputRule(null, useSettings.getState().shareStripMeta))).blob
 }
 
 /** 이미지 한 장을 클립보드로 — 결과·히스토리에서 꾹 누르거나 복사 버튼을 눌렀을 때 */
@@ -40,7 +40,11 @@ export async function shareHistoryImages(metas: HistoryMeta[]): Promise<void> {
       return
     }
     const files = []
-    for (const m of metas) files.push({ blob: await exportBlob(m), fileName: fileNameFor(m.id, m.seed, m.mime) })
+    // 메타데이터를 지우면 PNG로 다시 만들어지므로 이름은 내보내는 그림의 형식으로 정한다
+    for (const m of metas) {
+      const blob = await exportBlob(m)
+      files.push({ blob, fileName: fileNameFor(m.id, m.seed, blob.type || m.mime) })
+    }
     await shareImages(files)
   } catch (e) {
     // 사용자가 공유 창을 그냥 닫은 경우는 알리지 않는다

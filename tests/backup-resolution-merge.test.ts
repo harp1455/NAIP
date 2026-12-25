@@ -1,6 +1,6 @@
 /// <reference types="node" />
 /**
- * 0.14 C4 — 앱 설정을 "합치기"로 복원할 때 해상도 목록(내 해상도·숨긴 기본 해상도)을 짝으로 합친다.
+ * 앱 설정을 "합치기"로 복원할 때 해상도 목록(내 해상도·숨긴 기본 해상도)을 짝으로 합친다.
  * 예전에는 지금 내 해상도는 그대로 두고(백업의 크기는 버리고) 비어 있던 숨김만 백업 것(기본 11개 모두)으로 채워,
  * 고르는 칸이 지금 내 해상도 하나로 줄었다. 백업 파일을 실제로 쓰고 다시 읽는 길(writeNaipBackup → openNaipBackup →
  * normalizeBackupData → planRestore → applyRestorePlan)로 확인한다.
@@ -58,7 +58,7 @@ beforeEach(() => {
   useSettings.setState({ resolutions: [], hiddenResolutions: [] })
 })
 
-describe('합치기: 해상도 목록은 줄지 않는다 (C4)', () => {
+describe('합치기: 해상도 목록은 줄지 않는다', () => {
   it('백업 휴대폰이 기본 11개를 모두 숨겼어도 지금 보이는 크기는 그대로, 백업의 내 해상도는 더한다', async () => {
     const incoming = await backupOf({ resolutions: [{ name: 'phone', width: 768, height: 1344 }], hidden: ALL })
     expect((incoming.settings as { hiddenResolutions: string[] }).hiddenResolutions).toHaveLength(ALL.length)
@@ -142,7 +142,7 @@ describe('합치기: 해상도 목록은 줄지 않는다 (C4)', () => {
   })
 })
 
-describe('합치기: 바로 저장 이름(saveBase)은 이 기기 것 그대로 (C4)', () => {
+describe('합치기: 바로 저장 이름(saveBase)은 이 기기 것 그대로', () => {
   /** 다른 휴대폰: 저장 창에서 'otherphone' 이름으로 저장한 적이 있다 */
   async function otherPhone(): Promise<BackupData> {
     useSettings.setState({ saveBase: 'otherphone', saveFolder: '', stripMeta: true })

@@ -118,8 +118,13 @@ describe('내보내기 이름', () => {
     const withUnreviewed = addPicks(p, [{ id: 5, source: 'history' }]).project
     const plan = planSortExport(withUnreviewed)
     expect(plan.folder).toBe('봄 세트')
-    expect(plan.entries.map((e) => e.path)).toEqual(['봄 세트/유나_웃음.png', '봄 세트/미나_교실.png'])
-    expect(plan.entries.map((e) => e.convert)).toEqual([false, true])
+    // 변환 프리셋이 없으면 원본 형식 그대로 (JPG는 .jpg), 메타데이터 지우기·PNG 프리셋이면 모두 .png
+    expect(plan.entries.map((e) => e.path)).toEqual(['봄 세트/유나_웃음.png', '봄 세트/미나_교실.jpg'])
+    expect(plan.entries.map((e) => e.convert)).toEqual([false, false])
+    expect(planSortExport(withUnreviewed, { ext: 'png' }).entries.map((e) => [e.path, e.convert])).toEqual([
+      ['봄 세트/유나_웃음.png', false],
+      ['봄 세트/미나_교실.png', true]
+    ])
     expect(plan.skipped).toEqual({ unreviewed: 1, dropped: 1, missing: 1 })
   })
 
