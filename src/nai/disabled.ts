@@ -184,73 +184,93 @@ export interface ToggleResult {
 interface Mark {
   at: number
   len: number
-  /** 여는 것과 닫는 것의 짝 — '{' '[' '(' 'n'(N::) */
-  type: string
 }
-const CLOSERS: Record<string, string> = { '}': '{', ']': '[', ')': '(' }
+/** 짝이 맞는 묶음 문법의 한쪽과 그 짝 */
+interface SyntaxMark extends Mark {
+  partner: Mark
+}
+
+/** `N::` — 바로 앞이 글자·숫자·점이면 다른 단어의 일부로 본다 (강조·가중치 하이라이트와 같다) */
+const WEIGHT_OPEN = /^-?\d+(?:\.\d+)?::/
 
 /**
- * [start, end) 안에서 짝이 없는 묶음 문법 — 여는 것(`N::` `{` `[` `(`)과 닫는 것(`::` `}` `]` `)`).
- * 가중치 하이라이트·강조와 같이 `::`는 가장 안쪽 숫자 묶음을 닫는다
+ * 글 전체에서 짝이 맞는 묶음 문법 — `N::`+`::`(가장 안쪽 숫자 묶음을 닫는다), `{`+`}`, `[`+`]`,
+ * 그리고 조각 치환기가 와일드카드로 읽는 `(a/b)`. 짝이 없는 닫는 것은 글자다 — `;)`·`:)`·`:]` 같은 이모티콘 태그의 `)`·`]`.
+ * 닫지 않은 `(`도 글자(`>:(`). 보내지 않는 # 줄과 꺼 둔 곳은 빈칸으로 보고 센다
  */
-function unpaired(text: string, start: number, end: number): { open: Mark[]; close: Mark[] } {
-  const stack: Mark[] = []
-  const close: Mark[] = []
-  let i = start
-  while (i < end) {
-    const ch = text[i]
-    const weight = /[\w.]/.test(text[i - 1] ?? '') ? null : /^-?\d+(?:\.\d+)?::/.exec(text.slice(i, Math.min(end, i + 24)))
-    if (weight) {
-      stack.push({ at: i, len: weight[0].length, type: 'n' })
-      i += weight[0].length
-    } else if (text.startsWith('::', i) && i + 2 <= end) {
-      const n = stack.map((m) => m.type).lastIndexOf('n')
-      if (n >= 0) stack.splice(n)
-      else close.push({ at: i, len: 2, type: 'n' })
-      i += 2
-    } else if (ch === '{' || ch === '[' || ch === '(') {
-      stack.push({ at: i, len: 1, type: ch })
-      i++
-    } else if (CLOSERS[ch]) {
-      const n = stack.map((m) => m.type).lastIndexOf(CLOSERS[ch])
-      if (n >= 0) stack.splice(n)
-      else close.push({ at: i, len: 1, type: CLOSERS[ch] })
-      i++
-    } else i++
+function syntaxMarks(text: string): SyntaxMark[] {
+  const chars = text.split('')
+  let offset = 0
+  for (const line of text.split('\n')) {
+    if (isHashLine(line)) chars.fill(' ', offset, offset + line.length)
+    offset += line.length + 1
   }
-  return { open: stack, close }
+  for (const s of disabledSpans(text)) for (let i = s.start; i < s.end; i++) if (chars[i] !== '\n') chars[i] = ' '
+  const src = chars.join('')
+  const marks: SyntaxMark[] = []
+  const pair = (open: Mark, close: Mark): void => {
+    marks.push({ ...open, partner: close }, { ...close, partner: open })
+  }
+  const numeric: Mark[] = []
+  const brace: Mark[] = []
+  const bracket: Mark[] = []
+  let i = 0
+  while (i < src.length) {
+    const ch = src[i]
+    const weight = /[\w.]/.test(src[i - 1] ?? '') ? null : WEIGHT_OPEN.exec(src.slice(i, i + 24))
+    if (weight) {
+      numeric.push({ at: i, len: weight[0].length })
+      i += weight[0].length
+    } else if (src.startsWith('::', i) && numeric.length) {
+      pair(numeric.pop()!, { at: i, len: 2 })
+      i += 2
+    } else {
+      if (ch === '{') brace.push({ at: i, len: 1 })
+      else if (ch === '[') bracket.push({ at: i, len: 1 })
+      else if (ch === '}' && brace.length) pair(brace.pop()!, { at: i, len: 1 })
+      else if (ch === ']' && bracket.length) pair(bracket.pop()!, { at: i, len: 1 })
+      i++
+    }
+  }
+  // 닫지 않은 `N::`·`{`·`[`는 글 끝까지 가중치를 바꾼다 — 글 끝에서 닫힌 것으로 본다 (그 앞까지만 끄면 뒤 태그의 가중치가 바뀐다)
+  for (const open of [...numeric, ...brace, ...bracket]) pair(open, { at: src.length, len: 0 })
+  for (const m of src.matchAll(/\(([^()]+\/[^()]+)\)/g)) pair({ at: m.index, len: 1 }, { at: m.index + m[0].length - 1, len: 1 })
+  return marks
 }
 
 /**
- * 범위 앞뒤의 짝 없는 묶음 문법(앞의 `N::` `{` `[` `(`, 뒤의 `::` `}` `]` `)`)을 뺀다 —
- * 감싸 끄면 묶음이 닫히지 않거나("1.2::a, /*b::*\/" → 뒤가 모두 1.2배) 엉뚱하게 닫힌다. 남는 것이 없으면 null
+ * [start, end)를 끌 조각들 — 범위 밖의 짝과 이어진 묶음 문법(앞의 `N::`·`{`, 뒤의 `::`·`}` 등)은 감싸지 않고 그 자리에서 나눈다.
+ * 감싸 끄면 묶음이 닫히지 않거나("1.2::a, /*b::*\/" → 뒤가 모두 1.2배) 엉뚱하게 닫힌다 ("1.2::a, b::, c"의 "b::, c" → "b"와 "c").
+ * 짝 없는 `)`·`]`는 태그의 글자로 둔다 (`;)`는 통째로). 나눈 자리 옆의 빈칸·쉼표는 뺀다.
+ * 범위 끝이 문법 한가운데(`1.4::`의 `1.4`)면 그 문법 전체로 넓혀 본다
  */
-export function withoutUnpairedSyntax(text: string, start: number, end: number): Span | null {
-  const { open, close } = unpaired(text, start, end)
+function offPieces(text: string, start: number, end: number, marks = syntaxMarks(text)): Span[] {
   let s = start
   let e = end
-  for (;;) {
-    let t = s
-    while (t < e && /\s/.test(text[t])) t++
-    const m = open.find((x) => x.at === t)
-    if (!m) break
-    s = t + m.len
+  for (const m of marks) {
+    if (m.at < s && s < m.at + m.len) s = m.at
+    if (m.at < e && e < m.at + m.len) e = m.at + m.len
   }
-  for (;;) {
-    let t = e
-    while (t > s && /\s/.test(text[t - 1])) t--
-    const m = close.find((x) => x.at + x.len === t)
-    if (!m) break
-    e = t - m.len
+  const inside = (m: Mark): boolean => s <= m.at && m.at + m.len <= e
+  // 글 끝에서 닫힌 것으로 본 자리(len 0)는 나누는 곳이 아니다
+  const cuts = marks.filter((m) => m.len && inside(m) && !inside(m.partner)).sort((x, y) => x.at - y.at)
+  const pieces: Span[] = []
+  let from = s
+  for (let i = 0; i <= cuts.length; i++) {
+    let a = from
+    let b = i < cuts.length ? cuts[i].at : e
+    if (i > 0) while (a < b && /[\s,]/.test(text[a])) a++
+    if (i < cuts.length) while (b > a && /[\s,]/.test(text[b - 1])) b--
+    if (text.slice(a, b).trim()) pieces.push({ start: a, end: b })
+    if (i < cuts.length) from = cuts[i].at + cuts[i].len
   }
-  if (s !== start) while (s < e && /\s/.test(text[s])) s++
-  if (e !== end) while (e > s && /\s/.test(text[e - 1])) e--
-  return s < e ? { start: s, end: e } : null
+  // 나눈 자리를 사이에 둔 짝(`1.2:::[::`의 `1.2::`와 `::`)은 조각마다 다시 본다
+  return cuts.length ? pieces.flatMap((p) => offPieces(text, p.start, p.end, marks)) : pieces
 }
 
 /**
- * 커서가 있는 쉼표 칸(태그 하나) — 앞뒤 빈칸과 짝 없는 묶음 문법을 뺀 위치. # 줄이거나 빈 칸이면 null.
- * 쉼표 바로 뒤의 커서는 뒤 태그, 쉼표 바로 앞의 커서는 앞 태그
+ * 커서가 있는 쉼표 칸(태그 하나) — 앞뒤 빈칸과, 칸 밖의 짝과 이어진 묶음 문법을 뺀 위치. # 줄이거나 빈 칸이면 null.
+ * 쉼표 바로 뒤의 커서는 뒤 태그, 쉼표 바로 앞의 커서는 앞 태그. 칸 가운데의 `::`로 나뉘면(`a::b`) 커서 쪽
  */
 export function tagAt(text: string, caret: number): Span | null {
   const lineStart = text.lastIndexOf('\n', caret - 1) + 1
@@ -263,7 +283,18 @@ export function tagAt(text: string, caret: number): Span | null {
   if (end < 0 || end > lineEnd) end = lineEnd
   while (start < end && /\s/.test(text[start])) start++
   while (end > start && /\s/.test(text[end - 1])) end--
-  return end > start ? withoutUnpairedSyntax(text, start, end) : null
+  if (end <= start) return null
+  // 커서가 있는 조각, 문법 위면 가장 가까운 것 (같으면 앞 것)
+  let best: Span | null = null
+  let dist = Infinity
+  for (const p of offPieces(text, start, end)) {
+    const d = caret < p.start ? p.start - caret : caret > p.end ? caret - p.end : 0
+    if (d < dist) {
+      best = p
+      dist = d
+    }
+  }
+  return best
 }
 
 /**
@@ -291,17 +322,23 @@ export function toggleDisabled(text: string, selStart: number, selEnd: number): 
       disabled: false
     }
   }
-  // 고른 범위도 앞뒤의 짝 없는 묶음 문법은 빼고 감싼다 ("1.2::a, b::"의 "b::"를 골라도 "b"만)
-  const range = a === b ? tagAt(text, a) : withoutUnpairedSyntax(text, a, b)
-  if (!range) return null
-  // 표시가 # 줄에 들어가면 표시로 읽지 않아 다시 켤 수 없다 (# 줄은 이미 보내지 않는다)
-  if (onHashLine(text, range.start) || onHashLine(text, range.end)) return null
-  const inner = text.slice(range.start, range.end)
-  if (!inner.trim() || inner.includes(CLOSE)) return null
+  // 고른 범위도 범위 밖과 짝을 이루는 묶음 문법은 빼고 감싼다 ("1.2::a, b::, "를 골라도 "b"만, "b::, c"는 "b"와 "c" 따로)
+  const pieces = a === b ? [tagAt(text, a)].filter((p) => p !== null) : offPieces(text, a, b)
+  if (!pieces.length) return null
+  for (const p of pieces) {
+    // 표시가 # 줄에 들어가면 표시로 읽지 않아 다시 켤 수 없다 (# 줄은 이미 보내지 않는다)
+    if (onHashLine(text, p.start) || onHashLine(text, p.end)) return null
+    if (text.slice(p.start, p.end).includes(CLOSE)) return null
+  }
+  let out = text
+  for (let i = pieces.length - 1; i >= 0; i--) {
+    const p = pieces[i]
+    out = out.slice(0, p.start) + OPEN + out.slice(p.start, p.end) + CLOSE + out.slice(p.end)
+  }
   return {
-    text: text.slice(0, range.start) + OPEN + inner + CLOSE + text.slice(range.end),
-    start: range.start,
-    end: range.end + OPEN.length + CLOSE.length,
+    text: out,
+    start: pieces[0].start,
+    end: pieces[pieces.length - 1].end + (OPEN.length + CLOSE.length) * pieces.length,
     disabled: true
   }
 }

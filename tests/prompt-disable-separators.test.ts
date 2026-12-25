@@ -236,6 +236,79 @@ describe('끄기와 묶음 문법 — 닫는 ::·} 를 함께 가져가지 않�
     const r = tagAt(t, t.length)!
     expect(t.slice(r.start, r.end)).toBe('b')
   })
+
+  it('emoticon tags keep their unpaired ) or ] (nothing before opened a group) and go off whole', () => {
+    for (const emo of [';)', ':)', '>:)', '^)', ':]', '>:(', ':(']) {
+      const t = `1girl, ${emo}, blush`
+      for (let c = 7; c <= 7 + emo.length; c++) {
+        const r = toggleDisabled(t, c, c)!
+        expect(r.text, `${emo} @${c}`).toBe(`1girl, /*${emo}*/, blush`)
+        expect(removeComments(r.text)).toBe('1girl, blush')
+      }
+      expect(tagAt(t, 8)).toEqual({ start: 7, end: 7 + emo.length })
+      // 맨 끝·맨 앞이어도
+      expect(removeComments(off(`a, ${emo}`, emo.slice(0, 1)))).toBe('a')
+      expect(removeComments(toggleDisabled(`${emo}, a`, 0, 0)!.text)).toBe('a')
+    }
+    // 앞에서 연 것을 닫는 ]는 문법이다 — "[a, :]"의 ]는 [를 닫는다 (보낼 때도 그렇게 읽힌다)
+    expect(removeComments(off('[a, :], b', ':'))).toBe('[a], b')
+  })
+
+  it('an unclosed N::, { or [ weighs to the end, so it stays when its first tag goes off', () => {
+    const t = '1.2::a, b, c'
+    expect(off(t, 'a')).toBe('1.2::/*a*/, b, c')
+    const sent = removeComments(off(t, 'a'))
+    expect(sent).toBe('1.2::b, c')
+    expect(weightOf(sent, 'c')).toBeCloseTo(1.2)
+    expect(removeComments(off('{a, b', 'a'))).toBe('{b')
+    // 그 묶음의 마지막 태그는 통째로 꺼도 된다 (뒤에 다른 태그가 없다)
+    expect(off('x, {a', 'a')).toBe('x, /*{a*/')
+  })
+
+  it('a selection that takes the comma next to a closer or opener still leaves it out', () => {
+    const t = '1.2::a, b::, c'
+    const b = t.indexOf('b')
+    const one = toggleDisabled(t, b, b + 'b::, '.length)!.text
+    expect(one).toBe('1.2::a, /*b*/::, c')
+    expect(removeComments(one)).toBe('1.2::a::, c')
+    const m = '1.1::muscular male, large pectorals::, smile, gym'
+    const at = m.indexOf('large')
+    const sent = removeComments(toggleDisabled(m, at, at + 'large pectorals::, '.length)!.text)
+    expect(sent).toBe('1.1::muscular male::, smile, gym')
+    expect(weightOf(sent, 'smile')).toBe(1)
+    expect(weightOf(sent, 'gym')).toBe(1)
+    // 여는 것 앞의 쉼표부터 골라도
+    const u = 'a, 1.2::b, c::'
+    expect(toggleDisabled(u, 1, u.indexOf('b') + 1)!.text).toBe('a, 1.2::/*b*/, c::')
+  })
+
+  it('a selection with a closer or opener in the middle is turned off in pieces around it', () => {
+    const t = 'x, 1.2::a, b::, c, d'
+    const r = toggleDisabled(t, t.indexOf('b'), t.indexOf('c') + 1)!
+    expect(r.text).toBe('x, 1.2::a, /*b*/::, /*c*/, d')
+    const sent = removeComments(r.text)
+    expect(sent).toBe('x, 1.2::a::, d')
+    expect(weightOf(sent, 'd')).toBe(1)
+    // 커서(끈 범위 안)에서 다시 누르면 마지막 조각부터, 모두 켜기는 한 번에
+    expect(enableAll(r.text)).toBe(t)
+    expect(toggleDisabled(r.text, r.end - 2, r.end - 2)!.text).toBe('x, 1.2::a, /*b*/::, c, d')
+  })
+
+  it('a selection on part of the weight syntax never leaves a broken group', () => {
+    const t = 'a, 1.4::b::'
+    const n = t.indexOf('1.4')
+    // "1.4"만 — 감싸면 "a::b::"가 보내졌다. 끌 태그가 없다
+    expect(toggleDisabled(t, n, n + 3)).toBeNull()
+    expect(toggleDisabled(t, n, n + 5)).toBeNull()
+    // ":" 하나만이어도
+    expect(toggleDisabled(t, n + 3, n + 4)).toBeNull()
+    // 숫자 가운데부터 태그까지 — 그 묶음의 태그만
+    const r = toggleDisabled(t, n + 1, t.indexOf('b') + 1)!
+    expect(r.text).toBe('a, 1.4::/*b*/::')
+    expect(removeComments(r.text)).toBe('a')
+    // 숫자 가운데부터 묶음 끝까지 — 묶음 통째
+    expect(toggleDisabled(t, n + 1, t.length)!.text).toBe('a, /*1.4::b::*/')
+  })
 })
 
 describe('끄기 — 무작위 배치 (결정적)', () => {
@@ -280,6 +353,48 @@ describe('끄기 — 무작위 배치 (결정적)', () => {
       }
       expect(back).toBe(text)
       expect(enableAll(cur)).toBe(text)
+    }
+  })
+
+  it('turning something off never changes the weight of a tag that is still sent', () => {
+    let seed = 11
+    const rnd = (): number => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648
+    const pick = <T,>(a: readonly T[]): T => a[Math.floor(rnd() * a.length)]
+    // 숫자가 없는 태그 이름 (t4:: 는 가중치 4로 읽힌다)
+    const name = (i: number): string => `q${String.fromCharCode(97 + (i % 26))}${i >= 26 ? String.fromCharCode(97 + Math.floor(i / 26)) : ''}`
+    const EMOTICONS = [';)', ':)', '>:)', ':]', '>:(', ':[', 'x/y']
+    const weights = (sent: string): Map<string, number> => {
+      const segs = parseWeights(sent)
+      return new Map([...sent.matchAll(/\bq[a-z]+\b/g)].map((m) => [m[0], segs.find((g) => g.start <= m.index && m.index < g.end)?.weight ?? 1]))
+    }
+    for (let n = 0; n < 400; n++) {
+      let k = 0
+      const list = (depth: number): string =>
+        Array.from({ length: 1 + Math.floor(rnd() * 3) }, () => {
+          const r = rnd()
+          if (depth < 2 && r < 0.25) {
+            const inner = list(depth + 1)
+            return pick([`1.2::${inner}::`, `0.8::${inner}::`, `{${inner}}`, `[${inner}]`, `(${inner}/${name(k++)})`])
+          }
+          return r < 0.4 ? pick(EMOTICONS) : name(k++)
+        }).join(pick([', ', ',', ' , ']))
+      const text = Array.from({ length: 1 + Math.floor(rnd() * 2) }, () => list(0)).join(pick([',\n', '\n']))
+      const before = weights(removeComments(text))
+      const tries: [number, number][] = Array.from({ length: text.length + 1 }, (_, c) => [c, c])
+      for (let i = 0; i < 10; i++) {
+        const a = Math.floor(rnd() * (text.length + 1))
+        const b = Math.floor(rnd() * (text.length + 1))
+        tries.push([Math.min(a, b), Math.max(a, b)])
+      }
+      for (const [a, b] of tries) {
+        const r = toggleDisabled(text, a, b)
+        if (!r) continue
+        for (const [tag, w] of weights(removeComments(r.text))) {
+          // 고른 범위가 단어 가운데서 끝나 새로 붙은 낱말(q/*b, *\/qc → qqc)은 빼고
+          if (before.has(tag)) expect(w, `${JSON.stringify(text)} ${a}-${b} → ${r.text}: ${tag}`).toBeCloseTo(before.get(tag)!, 9)
+        }
+        expect(enableAll(r.text)).toBe(text)
+      }
     }
   })
 
