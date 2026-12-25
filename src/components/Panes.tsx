@@ -126,7 +126,7 @@ export function PreviewPane(): ReactNode {
         </button>
         )}
         {meta && !streamFrame && (total > 1 || missing) && (
-          <div className="pointer-events-none absolute inset-x-2 bottom-2 flex items-end gap-1.5">
+          <div className="pointer-events-none absolute bottom-2 left-2 right-14 flex items-end gap-1.5">
             {total > 1 && (
               <span className="shrink-0 rounded-full bg-black/60 px-2 py-0.5 font-mono text-[11px] text-white">
                 {index + 1}/{Math.max(total, recent.length)}
@@ -144,8 +144,9 @@ export function PreviewPane(): ReactNode {
             다음 장 생성 중…
           </span>
         )}
+        {/* 단추는 오른쪽 아래 끝에 세로로 — 위에 가로로 두면 세로 그림의 머리·머리장식을 가렸다 (★·저장이 손에 가까운 아래) */}
         {meta && !streamFrame && (
-        <div className="absolute right-2 top-2 flex gap-1.5">
+        <div className="absolute bottom-2 right-2 flex flex-col-reverse gap-1.5" data-testid="result-actions">
           <button
             type="button"
             aria-label={meta.fav ? '즐겨찾기에서 빼기' : '즐겨찾기에 넣기'}

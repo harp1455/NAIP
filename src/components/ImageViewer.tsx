@@ -5,6 +5,7 @@ import {
   Copy,
   Dices,
   Download,
+  Ellipsis,
   FolderPlus,
   ImageUp,
   ScanFace,
@@ -25,6 +26,8 @@ import { useBackClose } from '../lib/back'
 import { useLongPress } from '../lib/longpress'
 import { readImageSettings } from '../lib/metadata'
 import { fileNameFor } from '../lib/native'
+import { neighborsToPreload, usePreloadImages } from '../lib/preload'
+import { regenerateAnlas, regenerateCostLabel, regenerateQuestion } from '../lib/regenerateCost'
 import { quickSaveOrOpen, useQuickSaveReady } from '../lib/save'
 import { copyImage, copyTextWithToast, describeImage, shareHistoryImages } from '../lib/share'
 import { cx } from '../lib/util'
@@ -51,6 +54,8 @@ function Action(props: {
   /** 화면 읽기 프로그램용 이름 (기본은 label) */
   ariaLabel?: string
   disabled?: boolean
+  /** 이름 아래 작은 글 (예: 예상 Anlas) */
+  hint?: string
 }): ReactNode {
   const press = useLongPress(() => props.onLongPress?.())
   return (
@@ -68,7 +73,41 @@ function Action(props: {
     >
       {props.children}
       <span>{props.label}</span>
+      {props.hint && <span className="-mt-1 text-[10px] text-dim">{props.hint}</span>}
     </button>
+  )
+}
+
+/**
+ * 크게 보기의 "더보기" — 아래에서 올라오는 판에 자주 쓰지 않는 단추를 성격별로 모은다
+ * (아래 줄에는 즐겨찾기·저장·프로젝트에·삭제만). 뒤로가기·바깥 누르기는 판만 닫는다
+ */
+function MorePanel(props: { onClose: () => void; children: ReactNode }): ReactNode {
+  useBackClose(props.onClose)
+  return (
+    <div
+      className="sheet-overlay fixed inset-0 z-[55] flex items-end justify-center bg-black/50"
+      onClick={(e) => e.target === e.currentTarget && props.onClose()}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="더보기"
+        className="sheet-in safe-bottom w-full max-w-xl rounded-t-2xl border-t border-line bg-panel px-2 pb-2 pt-1"
+      >
+        <span className="mx-auto mb-1 block h-1 w-10 rounded-full bg-line" />
+        {props.children}
+      </div>
+    </div>
+  )
+}
+
+function MoreGroup(props: { title: string; children: ReactNode }): ReactNode {
+  return (
+    <section className="mt-1">
+      <h3 className="px-2 text-[11px] text-dim">{props.title}</h3>
+      <div className="grid grid-cols-4">{props.children}</div>
+    </section>
   )
 }
 
@@ -116,6 +155,8 @@ export function ImageViewer(props: { onUseSource: () => void }): ReactNode {
   const loadMore = fromRecent ? history.loadMoreRecent : history.loadMore
   const index = items.findIndex((m) => m.id === viewing)
   const meta = items[index]
+  /** 넘겨 볼 수 있는 장수 (머리 줄의 3/24) — 아직 읽지 않은 페이지까지 */
+  const count = Math.max(fromRecent ? history.total : (history.matchCount ?? history.total), items.length)
   /** undefined = 읽는 중, null = 원본 파일이 없다 */
   const [url, setUrl] = useState<string | null | undefined>(undefined)
   /** 원본 주소는 있는데 그림을 읽지 못했다 (휴대폰에서 원본 파일이 없는 기록) */
@@ -127,12 +168,18 @@ export function ImageViewer(props: { onUseSource: () => void }): ReactNode {
   const [note, setNote] = useState<string | null>(null)
   const [refPicker, setRefPicker] = useState(false)
   const [projectOpen, setProjectOpen] = useState(false)
+  const [more, setMore] = useState(false)
+  /** 원본을 다 그렸나 — 그때까지 흐린 썸네일을 뒤에 깔아 둔다 (넘길 때 빈 화면이 보이지 않게) */
+  const [loaded, setLoaded] = useState(false)
   useBackClose(() => view(null))
+  // 앞뒤 장의 원본을 미리 읽어 둔다 — 넘기면 바로 선명하게
+  usePreloadImages(neighborsToPreload(items, index), imageUrl)
 
   useEffect(() => {
     setUrl(undefined)
     setBroken(false)
     setZoomed(false)
+    setLoaded(false)
     if (!meta) return
     let live = true
     void imageUrl(meta.id, meta.mime).then((u) => live && setUrl(u))
@@ -168,6 +215,17 @@ export function ImageViewer(props: { onUseSource: () => void }): ReactNode {
     const next = items[index + d]
     if (next) view(next.id)
   }
+  /** 다시 생성은 새 요청(과금)이라 Anlas가 들면 한 번 묻는다 */
+  const cost = meta.kind === 't2i' && meta.snap ? regenerateAnlas(meta) : 0
+  const regenerate = (redraw: boolean): void => {
+    const busy = regenerateBusyNote()
+    setMore(false)
+    if (busy) return setNote(busy)
+    const ask = regenerateQuestion(redraw, cost)
+    if (ask && !window.confirm(ask)) return
+    void useGeneration.getState().start(redraw ? { regenerate: meta, redraw: true } : { regenerate: meta })
+    setNote(redraw ? '같은 슬롯·변형 설정으로 다시 뽑아 한 장 더 생성합니다' : '같은 설정, 새 시드로 한 장 더 생성합니다')
+  }
 
   return (
     <div className="safe-top fixed inset-0 z-50 flex flex-col bg-black">
@@ -175,6 +233,11 @@ export function ImageViewer(props: { onUseSource: () => void }): ReactNode {
         <button type="button" aria-label="닫기" className="flex h-10 w-10 items-center justify-center" onClick={() => view(null)}>
           <X size={22} />
         </button>
+        {count > 1 && (
+          <span className="shrink-0 font-mono text-[11px] text-dim" aria-label={`${count}장 중 ${index + 1}번째`}>
+            {`${index + 1}/${count}`}
+          </span>
+        )}
         <button
           type="button"
           title="시드 복사"
@@ -206,17 +269,23 @@ export function ImageViewer(props: { onUseSource: () => void }): ReactNode {
 
       <div className="relative min-h-0 flex-1 overflow-hidden">
         {url && !broken ? (
-          // key로 이미지가 바뀔 때마다 확대 상태를 처음으로 되돌린다
-          <ZoomImage
-            key={meta.id}
-            src={url}
-            alt={`생성 이미지 seed ${meta.seed}`}
-            onSwipe={go}
-            onZoomChange={setZoomed}
-            onLongPress={() => void copyImage(meta, { haptic: true })}
-            onError={() => setBroken(true)}
-            imgStyle={hasAlphaBackground(meta) ? checkerStyle(meta.width, meta.height) : undefined}
-          />
+          <>
+            {!loaded && meta.thumb && (
+              <img src={meta.thumb} alt="" className="pointer-events-none absolute inset-0 h-full w-full object-contain opacity-60 blur-sm" />
+            )}
+            {/* key로 이미지가 바뀔 때마다 확대 상태를 처음으로 되돌린다 */}
+            <ZoomImage
+              key={meta.id}
+              src={url}
+              alt={`생성 이미지 seed ${meta.seed}`}
+              onSwipe={go}
+              onZoomChange={setZoomed}
+              onLongPress={() => void copyImage(meta, { haptic: true })}
+              onError={() => setBroken(true)}
+              onLoad={() => setLoaded(true)}
+              imgStyle={hasAlphaBackground(meta) ? checkerStyle(meta.width, meta.height) : undefined}
+            />
+          </>
         ) : url === undefined ? (
           meta.thumb && <img src={meta.thumb} alt="" className="h-full w-full object-contain opacity-60 blur-sm" />
         ) : (
@@ -316,8 +385,9 @@ export function ImageViewer(props: { onUseSource: () => void }): ReactNode {
         </div>
       )}
 
+      {/* 아래 줄은 자주 쓰는 것만 한 화면에 (밀지 않아도 삭제가 보인다). 나머지는 더보기에서 성격별로 */}
       <footer className="safe-bottom shrink-0 border-t border-line bg-panel">
-        <div className="scroll-thin flex overflow-x-auto">
+        <div className="flex">
           <Action label="즐겨찾기" pressed={!!meta.fav} onClick={() => void toggleFavNoted(meta.id, setNote)}>
             <Star size={19} className={meta.fav ? 'fill-accent text-accent' : ''} />
           </Action>
@@ -334,94 +404,8 @@ export function ImageViewer(props: { onUseSource: () => void }): ReactNode {
           >
             <Download size={19} className={meta.saved ? 'text-ok' : ''} />
           </Action>
-          <Action label="복사" onClick={() => void copyImage(meta)}>
-            <Copy size={19} />
-          </Action>
-          <Action label="공유" onClick={() => void shareHistoryImages([meta])}>
-            <Share2 size={19} />
-          </Action>
           <Action label="프로젝트에" onClick={() => setProjectOpen(true)}>
             <FolderPlus size={19} />
-          </Action>
-          <Action
-            label="i2i·인페인트"
-            onClick={() =>
-              void withBlob(async (blob) => {
-                // 인페인트 결과를 다시 고칠 때는 같은 크기면 쓰던 마스크를 그대로 둔다
-                await useSource.getState().setImage(blob, { originId: meta.id, keepMask: true })
-                view(null)
-                props.onUseSource()
-              })
-            }
-          >
-            <ImageUp size={19} />
-          </Action>
-          <Action label="레퍼런스로" onClick={() => setRefPicker(true)}>
-            <ScanFace size={19} />
-          </Action>
-          <Action
-            label="도구"
-            onClick={() =>
-              void withBlob(async (blob) => {
-                view(null)
-                useDirector.getState().show(blob)
-              })
-            }
-          >
-            <Wand2 size={19} />
-          </Action>
-          <Action
-            label="설정 적용"
-            onClick={() => {
-              const origin = meta.sceneName ?? `seed ${meta.seed}`
-              if (meta.snap) {
-                view(null)
-                return useImporter.getState().open(fromSnapshot(meta.snap, meta.seed, meta), origin)
-              }
-              void withBlob(async (blob) => {
-                const m = await readImageSettings(blob)
-                if (!m) throw new Error('이 이미지에는 생성 정보가 없습니다')
-                view(null)
-                useImporter.getState().open(fromMetadata(m), origin)
-              })
-            }}
-          >
-            <SlidersHorizontal size={19} />
-          </Action>
-          {meta.kind === 't2i' && meta.snap && (
-            <Action
-              label="다시 생성"
-              onClick={() => {
-                const busy = regenerateBusyNote()
-                if (busy) return setNote(busy)
-                void useGeneration.getState().start({ regenerate: meta })
-                setNote('같은 설정, 새 시드로 한 장 더 생성합니다')
-              }}
-            >
-              <RefreshCw size={19} />
-            </Action>
-          )}
-          {meta.kind === 't2i' && meta.snap?.cast && (
-            <Action
-              label="재추첨 생성"
-              onClick={() => {
-                const busy = regenerateBusyNote()
-                if (busy) return setNote(busy)
-                void useGeneration.getState().start({ regenerate: meta, redraw: true })
-                setNote('같은 슬롯·변형 설정으로 다시 뽑아 한 장 더 생성합니다')
-              }}
-            >
-              <Dices size={19} />
-            </Action>
-          )}
-          <Action
-            label="시드 고정"
-            onClick={() => {
-              usePrompt.getState().set({ seed: String(meta.seed) })
-              setNote(`시드 ${meta.seed} 고정`)
-            }}
-          >
-            <Pin size={19} />
           </Action>
           <Action
             label="삭제"
@@ -434,8 +418,115 @@ export function ImageViewer(props: { onUseSource: () => void }): ReactNode {
           >
             <Trash2 size={19} />
           </Action>
+          <Action label="더보기" onClick={() => setMore(true)}>
+            <Ellipsis size={19} />
+          </Action>
         </div>
       </footer>
+      {more && (
+        <MorePanel onClose={() => setMore(false)}>
+          <MoreGroup title="보내기">
+            <Action
+              label="복사"
+              onClick={() => {
+                setMore(false)
+                void copyImage(meta)
+              }}
+            >
+              <Copy size={19} />
+            </Action>
+            <Action
+              label="공유"
+              onClick={() => {
+                setMore(false)
+                void shareHistoryImages([meta])
+              }}
+            >
+              <Share2 size={19} />
+            </Action>
+          </MoreGroup>
+          <MoreGroup title="이 그림으로">
+            <Action
+              label="i2i·인페인트"
+              onClick={() => {
+                setMore(false)
+                void withBlob(async (blob) => {
+                  // 인페인트 결과를 다시 고칠 때는 같은 크기면 쓰던 마스크를 그대로 둔다
+                  await useSource.getState().setImage(blob, { originId: meta.id, keepMask: true })
+                  view(null)
+                  props.onUseSource()
+                })
+              }}
+            >
+              <ImageUp size={19} />
+            </Action>
+            <Action
+              label="레퍼런스로"
+              onClick={() => {
+                setMore(false)
+                setRefPicker(true)
+              }}
+            >
+              <ScanFace size={19} />
+            </Action>
+            <Action
+              label="도구"
+              onClick={() => {
+                setMore(false)
+                void withBlob(async (blob) => {
+                  view(null)
+                  useDirector.getState().show(blob)
+                })
+              }}
+            >
+              <Wand2 size={19} />
+            </Action>
+          </MoreGroup>
+          <MoreGroup title="설정">
+            <Action
+              label="설정 적용"
+              onClick={() => {
+                setMore(false)
+                const origin = meta.sceneName ?? `seed ${meta.seed}`
+                if (meta.snap) {
+                  view(null)
+                  return useImporter.getState().open(fromSnapshot(meta.snap, meta.seed, meta), origin)
+                }
+                void withBlob(async (blob) => {
+                  const m = await readImageSettings(blob)
+                  if (!m) throw new Error('이 이미지에는 생성 정보가 없습니다')
+                  view(null)
+                  useImporter.getState().open(fromMetadata(m), origin)
+                })
+              }}
+            >
+              <SlidersHorizontal size={19} />
+            </Action>
+            <Action
+              label="시드 고정"
+              onClick={() => {
+                setMore(false)
+                usePrompt.getState().set({ seed: String(meta.seed) })
+                setNote(`시드 ${meta.seed} 고정`)
+              }}
+            >
+              <Pin size={19} />
+            </Action>
+          </MoreGroup>
+          {meta.kind === 't2i' && meta.snap && (
+            <MoreGroup title="생성 (새로 요청합니다)">
+              <Action label="다시 생성" hint={regenerateCostLabel(cost)} onClick={() => regenerate(false)}>
+                <RefreshCw size={19} />
+              </Action>
+              {meta.snap.cast && (
+                <Action label="재추첨 생성" hint={regenerateCostLabel(cost)} onClick={() => regenerate(true)}>
+                  <Dices size={19} />
+                </Action>
+              )}
+            </MoreGroup>
+          )}
+        </MorePanel>
+      )}
       {projectOpen && <AddToProjectSheet ids={[meta.id]} metas={[meta]} onClose={() => setProjectOpen(false)} />}
       {refPicker && (
         <Sheet top title="이 이미지를 레퍼런스로" onClose={() => setRefPicker(false)}>
