@@ -149,7 +149,8 @@ function remoteRecords(p: Partial<Project>): Partial<Pick<Project, 'sortCodes' |
     out.remote = {
       profileId: typeof m.profileId === 'string' ? m.profileId : null,
       ...(typeof m.prefix === 'string' ? { prefix: m.prefix } : {}),
-      policy: m.policy === 'skip' ? 'skip' : 'overwrite'
+      policy: m.policy === 'skip' ? 'skip' : 'overwrite',
+      ...(m.genPaths === 'code' || m.genPaths === 'export' ? { genPaths: m.genPaths } : {})
     }
   }
   // 모양이 틀린 값은 undefined로 덮어 ...p에서 온 원래 값을 지운다 (JSON에는 남지 않는다)

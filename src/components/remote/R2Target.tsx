@@ -9,7 +9,7 @@ import { AlertTriangle, Copy, MessageSquareText, RefreshCw, Trash2, UploadCloud 
 import { useProjects } from '../../project/store'
 import { describePreset } from '../../project/presets'
 import {
-  characterFolder,
+  characterKeyFolder,
   generateRemoteEntries,
   REMOTE_STATUS_HINT,
   REMOTE_STATUS_LABEL,
@@ -72,7 +72,12 @@ export function planForProject(p: Project, presets: Parameters<typeof sortRemote
 }
 
 function setRemote(p: Project, profile: R2Profile | null, patch: Partial<ProjectRemoteSettings>): void {
-  const cur: ProjectRemoteSettings = { profileId: p.remote?.profileId ?? profile?.id ?? null, policy: p.remote?.policy ?? 'skip', ...(p.remote?.prefix !== undefined ? { prefix: p.remote.prefix } : {}) }
+  const cur: ProjectRemoteSettings = {
+    profileId: p.remote?.profileId ?? profile?.id ?? null,
+    policy: p.remote?.policy ?? 'skip',
+    ...(p.remote?.prefix !== undefined ? { prefix: p.remote.prefix } : {}),
+    ...(p.remote?.genPaths ? { genPaths: p.remote.genPaths } : {})
+  }
   useProjects.getState().patch(p.id, { remote: { ...cur, ...patch } })
 }
 
@@ -404,6 +409,24 @@ export function R2ExportPane(props: { project: Project; header: ReactNode }): Re
                       ? '이 앱이 올린 파일은 새 그림으로 바꾸고, 다른 곳에서 올렸거나 밖에서 바뀐 파일은 그대로 둡니다.'
                       : '같은 주소에 있는 파일을 누가 올렸든 새 그림으로 바꿉니다.'}
                   </p>
+                  {!sortMode && (
+                    <>
+                      <Segmented<'code' | 'export'>
+                        label="주소 규칙"
+                        value={p.remote?.genPaths ?? 'code'}
+                        onChange={(genPaths) => setRemote(p, profile, { genPaths })}
+                        options={[
+                          { value: 'code', label: '캐릭터/코드' },
+                          { value: 'export', label: '내보내기 이름 그대로' }
+                        ]}
+                      />
+                      <p className="text-[11px] text-dim">
+                        {(p.remote?.genPaths ?? 'code') === 'code'
+                          ? '프로젝트/캐릭터 파일 이름/이미지 코드 (예: spring/minji/A001.webp) — 채택을 바꿔도 다른 그림의 주소는 그대로이고, 채팅용 글이 형식 줄 하나로 짧아집니다.'
+                          : '내보내기의 폴더·파일 이름 그대로 — 이름 규칙에 {index}가 있으면 채택을 바꿀 때 번호가 밀려 올린 주소가 다른 그림을 가리킬 수 있습니다.'}
+                      </p>
+                    </>
+                  )}
                   {sortMode && (
                     <>
                       <Field label="변환" hint="채팅용으로는 WebP·최대 크기를 정한 프리셋을 권합니다 (프리셋은 생성해서 고르기의 내보내기에서 만듭니다)">
@@ -499,7 +522,7 @@ export function R2ExportPane(props: { project: Project; header: ReactNode }): Re
                     {g.name && (
                       <div className="flex items-baseline gap-2 px-1 pb-1 pt-1.5 text-xs">
                         <span className="font-semibold">{g.name}</span>
-                        <span className="font-mono text-dim">{characterFolder(sortRemoteSettings(p), g.name)}/</span>
+                        <span className="font-mono text-dim">{characterKeyFolder(sortRemoteSettings(p), g.name)}/</span>
                       </div>
                     )}
                     <ul className="flex flex-col gap-1" aria-label={g.name ? `${g.name} 주소 미리보기` : '주소 미리보기'}>

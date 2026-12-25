@@ -13,7 +13,7 @@ import { FORMAT_EXT, FORMAT_MIME } from './convert'
 import { assetVars } from './export'
 import { buildExportPlan, exportPreset } from './save'
 import { codeEligible, projectPicks, sortCodeSettings } from './sort'
-import { renderTemplate } from './template'
+import { renderTemplate, sanitizeName } from './template'
 import { DEFAULT_SORT_REMOTE, type PlatformPreset, type Project, type SortRemoteSettings } from './types'
 
 export interface UploadEntry {
@@ -67,6 +67,15 @@ export function characterFolder(settings: SortRemoteSettings, name: string): str
   return hit?.[1]?.trim() || t
 }
 
+/**
+ * 주소에 실제로 들어가는 캐릭터 폴더 — 캐릭터 이름은 한 단계로 정리하고(keySegment, 이름 안의 /는 _),
+ * 폴더 이름 표에 적은 것은 /로 나눈 단계마다 정리한다 (일부러 적은 하위 폴더는 둔다)
+ */
+export function characterKeyFolder(settings: SortRemoteSettings, name: string): string {
+  const mapped = characterFolder(settings, name)
+  return mapped === name.trim() ? keySegment(mapped) : mapped.split('/').map(keySegment).filter(Boolean).join('/')
+}
+
 function outputOf(preset: PlatformPreset | null, strip: boolean, sourceMime: string): { mime: string; ext: string } {
   if (preset) return { mime: FORMAT_MIME[preset.format], ext: FORMAT_EXT[preset.format] }
   if (strip) return { mime: 'image/png', ext: 'png' }
@@ -76,6 +85,29 @@ function outputOf(preset: PlatformPreset | null, strip: boolean, sourceMime: str
 }
 
 const UNSAFE_URL = /[^A-Za-z0-9\-._~/]/
+const UNSAFE_URL_ALL = /[^A-Za-z0-9\-._~/]/gu
+
+/**
+ * 주소 한 단계에 넣을 이름 (캐릭터·상황·폴더 이름 …) — 파일 이름처럼 정리하고(/ → _ 등, 이름 안의 /가 폴더를 만들지 않게)
+ * 주소에서 뜻이 있는 ?#%&도 _로
+ */
+export function keySegment(v: string): string {
+  return sanitizeName(v).replace(/[?#%&]/g, '_')
+}
+
+/** %로 바뀌는 글자 종류 — "한글·공백·'(' 같은 글자" */
+function unsafeKinds(keys: readonly string[]): string {
+  const kinds = new Set<string>()
+  const other = new Set<string>()
+  for (const k of keys)
+    for (const ch of k.match(UNSAFE_URL_ALL) ?? []) {
+      if (/[\p{Script=Hangul}]/u.test(ch)) kinds.add('한글')
+      else if (/\s/.test(ch)) kinds.add('공백')
+      else if (/\p{Extended_Pictographic}/u.test(ch)) kinds.add('이모지')
+      else if (other.size < 4) other.add(`'${ch}'`)
+    }
+  return [...kinds, ...other].join('·')
+}
 
 /** 같은 주소·잘못된 주소를 찾고, 주소에서 바뀌는 글자를 알린다 */
 function finish(entries: UploadEntry[], errors: string[]): RemotePlan {
@@ -91,7 +123,7 @@ function finish(entries: UploadEntry[], errors: string[]): RemotePlan {
   const odd = entries.filter((e) => UNSAFE_URL.test(e.key))
   if (odd.length) {
     warnings.push(
-      `${odd.length}장의 주소에 한글·공백 같은 글자가 있어 %로 바뀝니다 (예: ${odd[0].key}). 채팅 플랫폼에 따라 깨질 수 있어 폴더 이름을 영문·숫자로 정하면 안전합니다.`
+      `${odd.length}장의 주소에 ${unsafeKinds(odd.map((e) => e.key))} 같은 글자가 있어 %로 바뀝니다 (예: ${odd[0].key}). 채팅 플랫폼에 따라 깨질 수 있어 폴더 이름을 영문·숫자로 정하면 안전합니다.`
     )
   }
   return { entries, errors, warnings }
@@ -122,12 +154,13 @@ export function sortRemoteEntries(p: Project, presets: readonly PlatformPreset[]
     const sourceMime = x.mime ?? 'image/png'
     const out = outputOf(preset, strip, sourceMime)
     const fileBase = (x.fileName ?? `${character}_${situation}`).replace(/\.[^.]+$/, '')
+    // 이름 안의 /·?#%& 는 _로 — 상황 "웃음/기쁨"이 폴더를 한 단계 더 만들지 않게 (코드는 그대로: 프로토콜이 주소에서 코드를 찾는다)
+    const folder = characterKeyFolder(settings, character)
     const path = renderTemplate(
       settings.pathTemplate,
-      { project: projectName, character: characterFolder(settings, character), situation, code: x.code.trim(), index: n, filename: fileBase },
+      { project: keySegment(projectName), character: folder, situation: keySegment(situation), code: x.code.trim(), index: n, filename: keySegment(fileBase) },
       { collapse: true, separators: '_- .' }
     ).text
-    const folder = characterFolder(settings, character)
     entries.push({
       key: normalizeKey(joinKey(prefix, `${path}.${out.ext}`)),
       imageId: x.id,
@@ -144,19 +177,28 @@ export function sortRemoteEntries(p: Project, presets: readonly PlatformPreset[]
   return finish(entries, errors)
 }
 
-/** 생성해서 고르기 → 올릴 목록 (지금 이름 규칙의 경로, 채택 전부) */
+/**
+ * 생성해서 고르기 → 올릴 목록 (채택 전부). 주소는 기본이 {프로젝트 파일 이름}/{캐릭터 파일 이름}/{이미지 코드} — 코드는 채택 칸마다
+ * 한 번 매기면 바뀌지 않아, 한 장을 탈락시키거나 바꿔도 다른 그림의 주소가 밀리지 않고(이름 규칙의 {index}는 지금 채택 순서로 다시
+ * 매겨진다) 채팅용 글이 형식 줄 하나로 묶인다. 코드는 프로젝트마다 A001부터라 프로젝트 폴더로 나눈다 (같은 캐릭터를 쓴 다른 프로젝트의
+ * 파일을 덮지 않게). remote.genPaths가 export면 예전처럼 내보내기 이름 규칙의 경로 그대로
+ */
 export function generateRemoteEntries(p: Project, presets: readonly PlatformPreset[], prefix: string): RemotePlan & { newCodes: { key: string; slot: number; code: string }[] } {
   const preset = exportPreset(p, presets)
   const strip = !preset && !!p.exportStripMeta
+  const byCode = p.remote?.genPaths !== 'export'
+  const root = keySegment(p.slug?.trim() || p.name)
   const plan = buildExportPlan(p, presets, { target: 'r2', onlyNotExported: false, renameExported: false }, [])
   const errors: string[] = []
   const entries: UploadEntry[] = []
   for (const e of plan.entries) {
-    if (e.path.status === 'error') {
+    const coded = byCode && !!e.code
+    // 코드 주소는 이름 규칙의 겹침(건너뛰기·오류)과 상관없다 — 같은 주소는 finish가 막는다
+    if (!coded && e.path.status === 'error') {
       errors.push(`${e.path.path}: 이름 규칙 오류`)
       continue
     }
-    if (e.path.status === 'skip') continue
+    if (!coded && e.path.status === 'skip') continue
     const sourceMime = e.candidate.image.mime ?? 'image/png'
     const out = outputOf(preset, strip, sourceMime)
     // 코드 목록(projectCodeList)과 같은 설명 — 그림 설명이 있으면 그것, 없으면 목록 파일의 설명 템플릿
@@ -164,17 +206,19 @@ export function generateRemoteEntries(p: Project, presets: readonly PlatformPres
     const situation =
       e.candidate.image.description?.trim() || renderTemplate(p.manifest.descriptionTemplate, labels, { collapse: true, separators: ' ' }).text
     const character = e.candidate.character?.name?.trim() ?? ''
+    const folder = coded ? keySegment(String(e.vars.character ?? '')) : String(e.vars.character ?? character)
+    const path = coded ? [root, folder, `${e.code}.${out.ext}`].filter(Boolean).join('/') : e.path.path
     entries.push({
-      key: normalizeKey(joinKey(prefix, e.path.path)),
+      key: normalizeKey(joinKey(prefix, path)),
       imageId: e.candidate.image.id,
       sourceMime,
       mime: out.mime,
       convert: preset,
       strip,
-      label: [e.code, e.path.fileName].filter(Boolean).join(' '),
+      label: [e.code, coded ? situation : e.path.fileName].filter(Boolean).join(' '),
       projectId: p.id,
       ref: `slot:${e.candidate.key}#${e.candidate.slot}`,
-      ...(e.code ? { info: { character, folder: String(e.vars.character ?? character), code: e.code, situation } } : {})
+      ...(e.code ? { info: { character, folder, code: e.code, situation } } : {})
     })
   }
   return { ...finish(entries, errors), newCodes: plan.newCodes }

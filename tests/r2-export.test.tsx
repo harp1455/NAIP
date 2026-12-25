@@ -36,6 +36,8 @@ import { exportTargets } from '../src/components/project/ExportView'
 import { planForProject, projectPrefix, projectProfile, R2ExportPane } from '../src/components/remote/R2Target'
 import { ProtocolSheet } from '../src/components/remote/ProtocolSheet'
 import { describeJob } from '../src/components/remote/UploadBar'
+import { addImage, emptyItem, setMarks } from '../src/project/curation'
+import { expandMatrix } from '../src/project/matrix'
 import { createProject } from '../src/project/model'
 import type { RemoteStatus, UploadEntry } from '../src/project/remote-plan'
 import { addPicks, assignPickCodes, patchPick } from '../src/project/sort'
@@ -82,6 +84,26 @@ describe('R2 export pane', () => {
     // 한글 폴더는 주소에서 %로 바뀐다고 알린다
     expect(html).toContain('%로 바뀝니다')
     expect(html).toContain('채팅용 이미지 프로토콜')
+  })
+
+  it('a generate project picks the address rule — project/character/code by default, the export naming on request', () => {
+    useR2.setState({ profiles: [profile], defaultId: 'r1' })
+    let p = createProject('봄', {}, 1)
+    p = { ...p, slug: 'spring', characters: [{ id: 'A', libraryId: null, name: '민지', slug: 'minji', vibeIds: [], refIds: [] }] }
+    p.axes = [{ id: 'e', kind: 'expression', name: '표정', target: 'character', values: [{ id: 's', label: '웃음', prompt: 'smile' }] }]
+    p.defaults = { count: 1, target: 1 }
+    const key = expandMatrix(p).combos[0].key
+    p.items = { [key]: setMarks(addImage(emptyItem(key), { id: 7, ts: 7, mime: 'image/png' }, { fromQueue: false }), [7], 'adopted') }
+    useProjects.setState({ projects: [p], presets: [] })
+    const html = renderToString(<R2ExportPane project={p} header={null} />)
+    expect(html).toContain('주소 규칙')
+    expect(html).toContain('cast/spring/minji/A001.png')
+    expect(html).toContain('채택을 바꿔도 다른 그림의 주소는 그대로')
+    const old = { ...p, remote: { profileId: null, policy: 'skip' as const, genPaths: 'export' as const } }
+    useProjects.setState({ projects: [old] })
+    const legacy = renderToString(<R2ExportPane project={old} header={null} />)
+    expect(legacy).toContain('cast/spring/minji/minji_웃음_01.png')
+    expect(legacy).toContain('번호가 밀려')
   })
 
   it('builds the chat protocol from the planned addresses, with a UTF-16 count', () => {
