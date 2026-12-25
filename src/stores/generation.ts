@@ -31,6 +31,7 @@ import type { FragmentSource } from '../nai/fragments'
 import { processWildcards, restoreSequentialCounters, sequentialCounterEntries } from '../nai/fragments'
 import { cleanFileName, fileNameFor, job, setKeepAwake, wait } from '../lib/native'
 import { saveHistoryImageToGallery } from '../storage/export'
+import { outputFormat, outputRule } from '../lib/output'
 import { randomSeed, uid } from '../lib/util'
 import { positionFor } from '../lib/position'
 import { isRestoring, RESTORING_NOTE } from '../lib/restoring'
@@ -1478,10 +1479,10 @@ export const useGeneration = create<GenerationState>()((set, get) => {
             const live = useSettings.getState()
             if (live.autoSave) {
               const folder = live.sceneFolders ? item.scene?.name || undefined : undefined
-              const strip = !!live.stripMeta
+              const rule = outputRule(null, live.stripMeta)
               // 메타데이터를 지우면 PNG로 다시 만든다 (WebP 원본이어도)
-              const fileName = fileNameFor(id, seed, strip ? 'image/png' : image.type)
-              void saveHistoryImageToGallery(id, image, fileName, folder, { strip })
+              const fileName = fileNameFor(id, seed, outputFormat(rule, image.type).mime)
+              void saveHistoryImageToGallery(id, image, fileName, folder, rule)
                 .then((saved) => useHistory.getState().markSaved(id, saved?.path ?? `${folder ? `${cleanFileName(folder)}/` : ''}${fileName}`))
                 .catch((e: Error) => set({ error: `갤러리 저장 실패: ${e.message}` }))
             }

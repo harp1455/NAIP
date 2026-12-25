@@ -3,7 +3,7 @@ import type { HistoryMeta } from './db'
 import { generatedTransparent } from './alpha'
 import { copyImageToClipboard, copyText, fileNameFor, haptic, isNative, shareImages } from './native'
 import { copyStoredImage, shareStoredImages } from '../storage/export'
-import { stripMetadata } from './strip'
+import { outputRule, prepareOutput } from './output'
 import { useSettings } from '../stores/settings'
 import { toast } from '../stores/toast'
 
@@ -11,7 +11,7 @@ import { toast } from '../stores/toast'
 async function exportBlob(meta: HistoryMeta): Promise<Blob> {
   const blob = await db.getBlob(meta.id, meta.mime)
   if (!blob) throw new Error('원본을 찾을 수 없습니다')
-  return useSettings.getState().shareStripMeta ? stripMetadata(blob) : blob
+  return (await prepareOutput(blob, blob.type, outputRule(null, useSettings.getState().shareStripMeta))).blob
 }
 
 /** 이미지 한 장을 클립보드로 — 결과·히스토리에서 꾹 누르거나 복사 버튼을 눌렀을 때 */

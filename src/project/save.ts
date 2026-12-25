@@ -11,12 +11,12 @@
  */
 import * as db from '../lib/db'
 import { isNative, listSavedImages, OverwriteDeniedError, saveImageAt, saveTextAt } from '../lib/native'
-import { stripMetadata } from '../lib/strip'
+import { keepsOriginal, outputFormat, outputRule, prepareOutput, withExt } from '../lib/output'
 import { createFile } from '../backup/files'
 import { saveStoredImageAt } from '../storage/export'
 import { BufferedSink } from '../backup/io'
 import { writeZip, type ZipEntryInput } from '../backup/zip/writer'
-import { FORMAT_EXT, convertInWorker, formatBytes, type ConvertResult } from './convert'
+import { formatBytes, type ConvertResult } from './convert'
 import {
   assetVars,
   characterCodes,
@@ -31,7 +31,6 @@ import {
   type ExportPlanEntry
 } from './export'
 import { buildManifest } from './manifest'
-import { presetToConvertOptions } from './presets'
 import { useProjects } from './store'
 import { pathKey, sanitizeName } from './template'
 import type { PlatformPreset, Project } from './types'
@@ -81,8 +80,8 @@ export function exportPreset(project: Project, presets: readonly PlatformPreset[
 
 /** 계획에 넘길 확장자 — 프리셋 형식, 메타데이터 제거면 PNG, 아니면 원본 그대로(그림마다) */
 export function exportExt(project: Project, preset: PlatformPreset | null): string | undefined {
-  if (preset) return FORMAT_EXT[preset.format]
-  return project.exportStripMeta ? 'png' : undefined
+  const rule = outputRule(preset, project.exportStripMeta)
+  return keepsOriginal(rule) ? undefined : outputFormat(rule, '').ext
 }
 
 /** 이 기기에 이미 있는 파일 (갤러리 저장일 때만 — 이 앱이 만든 것만 보인다) */
@@ -124,11 +123,6 @@ function sentPrompt(m: Pick<db.HistoryMeta, 'prompt' | 'sent'>): string {
   const sent = m.sent
   if (!sent) return m.prompt
   return [sent.prompt, ...sent.chars.map((c) => (c.name ? `${c.name}: ${c.prompt}` : c.prompt))].filter(Boolean).join(' | ')
-}
-
-function withExt(fileName: string, ext: string): string {
-  const dot = fileName.lastIndexOf('.')
-  return `${dot > 0 ? fileName.slice(0, dot) : fileName}.${ext}`
 }
 
 /**
@@ -254,7 +248,7 @@ export async function runExport(
   o: { signal: AbortSignal; onProgress: (done: number, total: number, label: string) => void }
 ): Promise<ExportSummary> {
   const preset = exportPreset(project, presets)
-  const strip = !preset && !!project.exportStripMeta
+  const rule = outputRule(preset, project.exportStripMeta)
   const existing = await existingPaths(s.target)
   const plan = buildExportPlan(project, presets, s, existing)
   const summary: ExportSummary = {
@@ -296,15 +290,11 @@ export async function runExport(
       summary.errors.push(`${entry.path.path}: 원본을 찾을 수 없습니다 (히스토리에서 지워짐)`)
       return null
     }
-    let fileName = entry.path.fileName
-    if (preset) {
-      const out = await convertInWorker(original, presetToConvertOptions(preset))
-      for (const w of out.warnings) warn.add(out.reachedTarget === false ? `${entry.path.fileName}: ${w}` : w)
-      if (out.format !== preset.format) fileName = withExt(fileName, FORMAT_EXT[out.format])
-      return { entry, blob: out.blob, fileName, out }
-    }
-    const blob = strip ? await stripMetadata(original) : original
-    return { entry, blob, fileName }
+    const { blob, ext, converted: out } = await prepareOutput(original, img.mime ?? meta?.mime ?? 'image/png', rule)
+    if (!out) return { entry, blob, fileName: entry.path.fileName }
+    for (const w of out.warnings) warn.add(out.reachedTarget === false ? `${entry.path.fileName}: ${w}` : w)
+    // 기기가 그 형식을 못 만들면 실제 형식의 확장자로
+    return { entry, blob, fileName: out.format !== rule.convert?.format ? withExt(entry.path.fileName, ext) : entry.path.fileName, out }
   }
 
   const record = (p: Pick<Prepared, 'entry' | 'out'>, path: string, bytes: number | undefined): void => {
@@ -436,7 +426,7 @@ export async function runExport(
     // 파일 이름에 코드가 들어갈 수 있으니 먼저 저장한다 (도중에 꺼져도 다음에 같은 코드)
     saveCodes()
     // 변환도 메타데이터 지우기도 없으면 휴대폰에서는 원본 파일을 그대로 복사한다
-    const direct = isNative && !preset && !strip
+    const direct = isNative && keepsOriginal(rule)
     let n = 0
     for (const entry of todo) {
       if (o.signal.aborted) {

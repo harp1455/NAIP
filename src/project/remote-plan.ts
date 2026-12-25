@@ -9,7 +9,7 @@
 import { joinKey, normalizeKey, validateKey } from '../remote/keys'
 import type { RemoteObject } from '../remote/s3'
 import type { RemoteRecord } from '../storage/remote-repo'
-import { FORMAT_EXT, FORMAT_MIME } from './convert'
+import { outputFormat, outputRule } from '../lib/output'
 import { assetVars } from './export'
 import { buildExportPlan, exportPreset } from './save'
 import { codeEligible, projectPicks, sortCodeSettings } from './sort'
@@ -74,14 +74,6 @@ export function characterFolder(settings: SortRemoteSettings, name: string): str
 export function characterKeyFolder(settings: SortRemoteSettings, name: string): string {
   const mapped = characterFolder(settings, name)
   return mapped === name.trim() ? keySegment(mapped) : mapped.split('/').map(keySegment).filter(Boolean).join('/')
-}
-
-function outputOf(preset: PlatformPreset | null, strip: boolean, sourceMime: string): { mime: string; ext: string } {
-  if (preset) return { mime: FORMAT_MIME[preset.format], ext: FORMAT_EXT[preset.format] }
-  if (strip) return { mime: 'image/png', ext: 'png' }
-  if (sourceMime === 'image/webp') return { mime: sourceMime, ext: 'webp' }
-  if (sourceMime === 'image/jpeg') return { mime: sourceMime, ext: 'jpg' }
-  return { mime: 'image/png', ext: 'png' }
 }
 
 const UNSAFE_URL = /[^A-Za-z0-9\-._~/]/
@@ -163,7 +155,7 @@ function finish(entries: UploadEntry[], errors: string[]): RemotePlan {
 export function sortRemoteEntries(p: Project, presets: readonly PlatformPreset[], prefix: string): RemotePlan {
   const settings = sortRemoteSettings(p)
   const preset = exportPreset(p, presets)
-  const strip = !preset && !!p.exportStripMeta
+  const { strip } = outputRule(preset, p.exportStripMeta)
   const errors: string[] = []
   const entries: UploadEntry[] = []
   const index = new Map<string, number>()
@@ -182,7 +174,7 @@ export function sortRemoteEntries(p: Project, presets: readonly PlatformPreset[]
     const n = (index.get(g) ?? 0) + 1
     index.set(g, n)
     const sourceMime = x.mime ?? 'image/png'
-    const out = outputOf(preset, strip, sourceMime)
+    const out = outputFormat({ convert: preset, strip }, sourceMime)
     const fileBase = (x.fileName ?? `${character}_${situation}`).replace(/\.[^.]+$/, '')
     // 이름 안의 /·?#%& 는 _로 — 상황 "웃음/기쁨"이 폴더를 한 단계 더 만들지 않게 (코드는 그대로: 프로토콜이 주소에서 코드를 찾는다)
     const folder = characterKeyFolder(settings, character)
@@ -215,7 +207,7 @@ export function sortRemoteEntries(p: Project, presets: readonly PlatformPreset[]
  */
 export function generateRemoteEntries(p: Project, presets: readonly PlatformPreset[], prefix: string): RemotePlan & { newCodes: { key: string; slot: number; code: string }[] } {
   const preset = exportPreset(p, presets)
-  const strip = !preset && !!p.exportStripMeta
+  const { strip } = outputRule(preset, p.exportStripMeta)
   const byCode = genPathsOf(p) === 'code'
   const root = codeSegment(p.slug?.trim() || p.name, p.naming)
   const plan = buildExportPlan(p, presets, { target: 'r2', onlyNotExported: false, renameExported: false }, [])
@@ -230,7 +222,7 @@ export function generateRemoteEntries(p: Project, presets: readonly PlatformPres
     }
     if (!coded && e.path.status === 'skip') continue
     const sourceMime = e.candidate.image.mime ?? 'image/png'
-    const out = outputOf(preset, strip, sourceMime)
+    const out = outputFormat({ convert: preset, strip }, sourceMime)
     // 코드 목록(projectCodeList)과 같은 설명 — 그림 설명이 있으면 그것, 없으면 목록 파일의 설명 템플릿
     const labels = assetVars(p, e.candidate, e.code, 'label')
     const situation =

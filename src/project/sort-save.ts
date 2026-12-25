@@ -11,9 +11,7 @@ import { deleteSavedImage, OverwriteDeniedError, saveImageAt } from '../lib/nati
 import { createFile } from '../backup/files'
 import { BufferedSink } from '../backup/io'
 import { writeZip, type ZipEntryInput } from '../backup/zip/writer'
-import { stripMetadata } from '../lib/strip'
-import { convertInWorker, FORMAT_EXT } from './convert'
-import { presetToConvertOptions } from './presets'
+import { keepsOriginal, outputRule, prepareOutput, withExt } from '../lib/output'
 import { existingPaths, exportExt, type ExportSummary, type ExportTarget } from './save'
 import { planSortExport, type SortExportEntry, type SortExportPlan } from './sort'
 import { pathKey } from './template'
@@ -21,11 +19,6 @@ import { useProjects } from './store'
 import type { PlatformPreset, Project } from './types'
 
 const EXT_MIME: Record<string, string> = { png: 'image/png', jpg: 'image/jpeg', webp: 'image/webp' }
-
-function withExt(fileName: string, ext: string): string {
-  const dot = fileName.lastIndexOf('.')
-  return `${dot > 0 ? fileName.slice(0, dot) : fileName}.${ext}`
-}
 
 /** 계획에서 빠진 그림을 결과에 적을 말 */
 export function skippedNotes(plan: SortExportPlan): string[] {
@@ -88,7 +81,7 @@ export async function runSortExport(
   if (renamed) summary.warnings.push(`같은 이름이 있어 ${renamed}장에 _2, _3 …을 붙였습니다`)
   const total = todo.length
   const done: { id: number; path: string; bytes?: number }[] = []
-  const strip = !preset && !!project.exportStripMeta
+  const rule = outputRule(preset, project.exportStripMeta)
   const warn = new Set<string>()
 
   /** 원본 → 변환 프리셋 / 메타데이터 지운 PNG / 원본 그대로. 원본이 없으면 null */
@@ -99,17 +92,15 @@ export async function runSortExport(
       summary.errors.push(`${e.fileName}: 원본을 찾을 수 없습니다 (히스토리에서 지워짐)`)
       return null
     }
-    if (preset) {
-      const out = await convertInWorker(original, presetToConvertOptions(preset))
+    const mime = EXT_MIME[e.ext] ?? 'image/png'
+    const { blob, ext, converted: out } = await prepareOutput(original, mime, rule)
+    if (out) {
       for (const w of out.warnings) warn.add(out.reachedTarget === false ? `${e.fileName}: ${w}` : w)
       // 기기가 그 형식을 못 만들면 실제 형식의 확장자로
-      return { blob: out.blob, fileName: out.format !== preset.format ? withExt(e.fileName, FORMAT_EXT[out.format]) : e.fileName }
+      return { blob, fileName: out.format !== rule.convert?.format ? withExt(e.fileName, ext) : e.fileName }
     }
-    // 메타데이터 지우기: 글 청크와 알파 채널의 숨은 정보를 지운 PNG로 다시 만든다 (형식이 무엇이든)
-    if (strip) return { blob: await stripMetadata(original), fileName: e.fileName }
-    // 원본 바이트·형식 그대로 (PNG는 프롬프트 등 메타데이터 유지)
-    const mime = EXT_MIME[e.ext] ?? 'image/png'
-    return { blob: original.type === mime ? original : new Blob([original], { type: mime }), fileName: e.fileName }
+    // 메타데이터 지우기면 지운 PNG. 원본 그대로면 원본 바이트를 계획한 형식으로 (PNG는 프롬프트 등 메타데이터 유지)
+    return { blob: keepsOriginal(rule) && blob.type !== mime ? new Blob([blob], { type: mime }) : blob, fileName: e.fileName }
   }
 
   if (s.target === 'gallery') {

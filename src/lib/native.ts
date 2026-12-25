@@ -1,6 +1,7 @@
 import { Capacitor, registerPlugin, type Plugin } from '@capacitor/core'
 import { blobToBase64 } from './image'
 import { setJobHeld, whenJobAllowed } from './jobHold'
+import { cleanNamePart, EXPORT_NAME_BYTES, FORBIDDEN_NAME_CHARS, NAME_EDGES, utf8Prefix } from './names'
 import { sleep } from './util'
 
 /** android/app/src/main/java/.../NaipNativePlugin.java 와 짝 */
@@ -86,13 +87,12 @@ export function fileNameFor(id: number, seed: number, mime: string): string {
 }
 
 /**
- * 파일·폴더 이름에 쓸 수 없는 문자를 걷어 낸다. 길이는 80글자이면서 UTF-8 200바이트까지 (글자를 반으로 쪼개지 않는다) —
- * 한글은 한 글자가 3바이트라 80자면 240바이트가 되고, 뒤에 붙는 _번호·확장자와 대기 중 파일의 ".pending-…-"까지 더하면
- * 안드로이드 파일 이름 한도(255바이트)를 넘어 저장이 실패한다. 바이트 한도는 내보내기(EXPORT_NAME_BYTES)와 같다
+ * 파일·폴더 이름에 쓸 수 없는 문자를 걷어 낸다 (lib/names.ts 규칙). 길이는 80글자이면서 UTF-8 200바이트까지 (글자를 반으로
+ * 쪼개지 않는다) — 한글은 한 글자가 3바이트라 80자면 240바이트가 되고, 뒤에 붙는 _번호·확장자와 대기 중 파일의 ".pending-…-"까지
+ * 더하면 안드로이드 파일 이름 한도(255바이트)를 넘어 저장이 실패한다. 바이트 한도는 내보내기와 같다
  */
 export function cleanFileName(name: string): string {
-  const s = name.replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_').replace(/^[.\s]+|[.\s]+$/g, '')
-  return utf8Prefix(s, EXPORT_NAME_BYTES, 80).replace(/^[.\s]+|[.\s]+$/g, '')
+  return cleanNamePart(name, undefined, 80)
 }
 
 /** 히스토리 그림을 갤러리에 저장한 결과 — 같은 이름이 있으면 기기(MediaStore)가 "이름 (1).png"처럼 바꾼다 */
@@ -425,35 +425,11 @@ export interface NativeSaved {
 export class OverwriteDeniedError extends Error {}
 
 /**
- * 내보내기 이름 한 단계의 한도 (UTF-8 바이트) — project/template.ts sanitizeName의 기본 한도와 같아서
- * 계획한 이름은 여기서 잘리지 않는다. 안드로이드 파일 이름 한도 255바이트에서 확장자와 MediaStore가
- * 대기 중 파일에 붙이는 ".pending-…-" 몫을 남긴 값. NaipNativePlugin.java NAME_BYTES와 같아야 한다
+ * 내보내기 폴더 한 단계 — cleanFileName과 같은 글자 정리, 길이는 바이트 한도로 (lib/names.ts EXPORT_NAME_BYTES —
+ * project/template.ts sanitizeName의 기본 한도와 같아서 계획한 이름은 여기서 잘리지 않는다)
  */
-const EXPORT_NAME_BYTES = 200
-
-/** 앞에서부터 UTF-8 maxBytes(와 maxChars 글자) 안에 드는 만큼 — 코드 포인트를 쪼개지 않는다 */
-function utf8Prefix(s: string, maxBytes: number, maxChars = Infinity): string {
-  let out = ''
-  let bytes = 0
-  let chars = 0
-  for (const ch of s) {
-    const c = ch.codePointAt(0)!
-    const b = c < 0x80 ? 1 : c < 0x800 ? 2 : c < 0x10000 ? 3 : 4
-    if (bytes + b > maxBytes || chars >= maxChars) break
-    out += ch
-    bytes += b
-    chars++
-  }
-  return out
-}
-
-const FORBIDDEN = /[\\/:*?"<>|\u0000-\u001f]/g
-const EDGES = /^[.\s]+|[.\s]+$/g
-
-/** 내보내기 폴더 한 단계 — cleanFileName과 같은 글자 정리, 길이는 바이트 한도로 */
 export function cleanExportSegment(name: string): string {
-  const s = name.replace(FORBIDDEN, '_').replace(EDGES, '')
-  return utf8Prefix(s, EXPORT_NAME_BYTES).replace(EDGES, '')
+  return cleanNamePart(name)
 }
 
 /**
@@ -461,10 +437,10 @@ export function cleanExportSegment(name: string): string {
  * "…_01.p"가 되고, 기기가 확장자를 다시 붙인 이름이 바란 이름과 달라 덮어쓰기가 늘 실패했다)
  */
 export function cleanExportFileName(name: string): string {
-  const s = name.replace(FORBIDDEN, '_').replace(EDGES, '')
+  const s = name.replace(FORBIDDEN_NAME_CHARS, '_').replace(NAME_EDGES, '')
   const ext = /\.[A-Za-z0-9]{1,6}$/.exec(s)
-  if (!ext || ext.index === 0) return utf8Prefix(s, EXPORT_NAME_BYTES).replace(EDGES, '')
-  return `${utf8Prefix(s.slice(0, ext.index), EXPORT_NAME_BYTES).replace(EDGES, '')}${ext[0]}`
+  if (!ext || ext.index === 0) return cleanNamePart(s)
+  return `${utf8Prefix(s.slice(0, ext.index), EXPORT_NAME_BYTES).replace(NAME_EDGES, '')}${ext[0]}`
 }
 
 /** "a/b" 하위 폴더를 단계마다 정리 (빈 단계·..는 뺀다) */

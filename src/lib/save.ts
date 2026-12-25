@@ -4,7 +4,8 @@
  */
 import * as db from './db'
 import type { HistoryMeta } from './db'
-import { STRIP_CONCURRENCY, stripMetadata } from './strip'
+import { STRIP_CONCURRENCY } from './strip'
+import { keepsOriginal, outputRule, prepareOutput } from './output'
 import { cleanFileName, imageExt, isNative, saveToGallery, type GallerySaved } from './native'
 import { assignName, bumpCounters, startPlan, type NameOptions, type NamePlan } from './saveNames'
 import { getStorage } from '../storage'
@@ -45,7 +46,8 @@ export function isMissingOriginalRejection(e: unknown): boolean {
 async function saveOne(m: HistoryMeta, name: string, opts: SaveOptions): Promise<GallerySaved> {
   let fileName: string
   let saved: GallerySaved | null | undefined
-  if (isNative && !opts.strip) {
+  const rule = outputRule(null, opts.strip)
+  if (isNative && keepsOriginal(rule)) {
     // 메타데이터를 남길 때는 원본 파일을 그대로 복사한다 (웹뷰로 읽어 오지 않는다)
     fileName = `${name}.${imageExt(m.mime)}`
     try {
@@ -56,9 +58,9 @@ async function saveOne(m: HistoryMeta, name: string, opts: SaveOptions): Promise
   } else {
     const original = await db.getBlob(m.id, m.mime)
     if (!original) throw new MissingOriginalError()
-    const blob = opts.strip ? await stripMetadata(original) : original
-    fileName = `${name}.${imageExt(blob.type)}`
-    saved = await saveToGallery(blob, fileName, opts.folder || undefined)
+    const out = await prepareOutput(original, original.type, rule)
+    fileName = `${name}.${out.ext}`
+    saved = await saveToGallery(out.blob, fileName, opts.folder || undefined)
   }
   return saved ?? { name: fileName, path: `${opts.folder ? `${opts.folder}/` : ''}${fileName}`, renamed: false }
 }

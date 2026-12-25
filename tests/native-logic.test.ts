@@ -55,7 +55,7 @@ const NAMES = [
 
 describe('이름 한도 상수', () => {
   it('JS EXPORT_NAME_BYTES와 Java NAME_BYTES가 같다', () => {
-    const js = /const EXPORT_NAME_BYTES = (\d+)/.exec(readFileSync(join(ROOT, 'src/lib/native.ts'), 'utf8'))?.[1]
+    const js = /const EXPORT_NAME_BYTES = (\d+)/.exec(readFileSync(join(ROOT, 'src/lib/names.ts'), 'utf8'))?.[1]
     const jv = /static final int NAME_BYTES = (\d+);/.exec(readFileSync(join(JAVA, 'NativeLogic.java'), 'utf8'))?.[1]
     expect(js).toBeDefined()
     expect(jv).toBe(js)

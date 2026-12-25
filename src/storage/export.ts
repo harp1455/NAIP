@@ -1,4 +1,4 @@
-import { stripMetadata } from '../lib/strip'
+import { outputRule, prepareOutput, withExt } from '../lib/output'
 import {
   cleanExportFileName,
   cleanFileName,
@@ -28,7 +28,10 @@ export async function saveHistoryImageToGallery(
   opts: { strip?: boolean } = {}
 ): Promise<GallerySaved | null> {
   // 메타데이터를 지울 때는 그림을 다시 만들어 저장한다 (원본 파일을 그대로 복사하면 프롬프트 등이 남는다)
-  if (opts.strip) return saveToGallery(await stripMetadata(image), fileName.replace(/\.[^.]+$/, '.png'), folder)
+  if (opts.strip) {
+    const out = await prepareOutput(image, image.type, outputRule(null, true))
+    return saveToGallery(out.blob, withExt(fileName, out.ext), folder)
+  }
   if (!isNative) return saveToGallery(image, fileName, folder)
   return saveStoredToGallery(id, image.type || 'image/png', fileName, folder)
 }
