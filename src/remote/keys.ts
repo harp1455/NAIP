@@ -8,12 +8,14 @@ import { uriEncode } from './sigv4'
 
 const enc = new TextEncoder()
 
-/** 제어 문자와 보이지 않는 방향 문자 (복사해 붙인 이름에 섞여 들어오는 것) */
-const INVISIBLE = /[\u0000-\u001f\u007f​-‏‪-‮⁦-⁩﻿]/g
+/** 제어 문자와 보이지 않는 방향 문자 (복사해 붙인 이름에 섞여 들어오는 것). ZWJ(U+200D)는 STRAY_ZWJ가 따로 */
+const INVISIBLE = /[\u0000-\u001f\u007f\u200b\u200c\u200e\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g
+/** 이모지 사이가 아닌 ZWJ — 합친 이모지(👨‍❤️‍👨, 🏳️‍🌈)를 잇는 ZWJ는 남겨야 쪼개지지 않는다 */
+const STRAY_ZWJ = /(?<![\p{Extended_Pictographic}\u{fe0f}\u{1f3fb}-\u{1f3ff}])\u200d|\u200d(?!\p{Extended_Pictographic})/gu
 
 /** 사람이 적은 경로를 키로 — NFC, 보이지 않는 글자 제거, \ → /, 앞 / 와 겹친 / 제거, 세그먼트 앞뒤 공백 제거. 끝의 / 는 남긴다 */
 export function normalizeKey(raw: string): string {
-  const s = raw.normalize('NFC').replace(INVISIBLE, '').replace(/\\/g, '/')
+  const s = raw.normalize('NFC').replace(INVISIBLE, '').replace(STRAY_ZWJ, '').replace(/\\/g, '/')
   const trailing = /\/\s*$/.test(s)
   const parts = s
     .split('/')

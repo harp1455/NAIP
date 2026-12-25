@@ -183,6 +183,8 @@ export function truncateName(s: string, maxLength: number, maxBytes: number): st
 }
 
 const TRIM_EDGES = /^[.\s]+|[.\s]+$/g
+/** 이모지 사이가 아닌 ZWJ (remote/keys.ts와 같은 규칙) */
+const STRAY_ZWJ = /(?<![\p{Extended_Pictographic}\u{fe0f}\u{1f3fb}-\u{1f3ff}])\u200d|\u200d(?!\p{Extended_Pictographic})/gu
 
 /** 파일·폴더 이름 한 단계를 안드로이드(와 PC)에서 안전하게 */
 export function sanitizeName(name: string, opts: SanitizeOptions = {}): string {
@@ -190,13 +192,15 @@ export function sanitizeName(name: string, opts: SanitizeOptions = {}): string {
   const maxBytes = Math.max(4, opts.maxBytes ?? 200)
   let s = name
     .normalize('NFC')
-    // 보이지 않는 폭 없는 문자·방향 제어 문자·BOM
-    .replace(/[\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g, '')
+    // 보이지 않는 폭 없는 문자·방향 제어 문자·BOM — 이모지 사이의 ZWJ(U+200D)는 남긴다 (👨‍❤️‍👨가 쪼개지지 않게)
+    .replace(/[\u200b\u200c\u200e\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g, '')
+    .replace(STRAY_ZWJ, '')
     // cleanFileName과 같은 금지 문자 (+ DEL)
     .replace(/[\\/:*?"<>|\u0000-\u001f\u007f]/g, '_')
     .replace(/\s+/g, ' ')
     .replace(TRIM_EDGES, '')
-  s = truncateName(s, maxLength, maxBytes).replace(TRIM_EDGES, '')
+  // 잘라서 끝에 남은 ZWJ도 걷는다
+  s = truncateName(s, maxLength, maxBytes).replace(STRAY_ZWJ, '').replace(TRIM_EDGES, '')
   if (RESERVED.test(s)) s = `${s}_`
   return s
 }
