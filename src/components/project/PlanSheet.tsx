@@ -64,7 +64,7 @@ export function PlanSheet(props: {
   const characters = new Set(plan.jobs.map((j) => j.character?.id ?? '')).size
 
   const go = (): void => {
-    const heavy = warnings.filter((w) => w.level === 'warn' && w.code !== 'emptyAxis').map((w) => w.message)
+    const heavy = warnings.filter((w) => w.level === 'warn' && w.code !== 'emptyAxis' && w.code !== 'style').map((w) => w.message)
     // "부족분만"은 대기·생성 중인 장을 이미 뺐다. 그 밖에는 같은 조합이 대기열에 있으면 겹쳐 더 생성(과금)되니 묻는다
     const busy = mode === 'missing' ? 0 : inFlightFor(p, plan.jobs)
     if (busy) heavy.push(`이 계획의 조합에 이미 대기·생성 중인 그림이 ${busy}장 있습니다 — 그만큼 겹쳐서 더 생성됩니다`)

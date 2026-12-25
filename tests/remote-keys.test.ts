@@ -17,6 +17,12 @@ describe('object keys', () => {
     expect(normalizeKey('가')).toBe('가')
   })
 
+  it('keeps joined emoji whole (ZWJ between emoji stays, stray ZWJ goes)', () => {
+    expect(normalizeKey('cast/👨\u200d❤️\u200d👨/🏳️\u200d🌈.png')).toBe('cast/👨\u200d❤️\u200d👨/🏳️\u200d🌈.png')
+    expect(normalizeKey('a\u200db/\u200d😀')).toBe('ab/😀')
+    expect(normalizeKey('a\u200cb\u200bc')).toBe('abc')
+  })
+
   it('rejects keys R2 or a browser would mangle', () => {
     expect(validateKey('')).toMatch(/비었/)
     expect(validateKey('a/../b')).toMatch(/\.\./)

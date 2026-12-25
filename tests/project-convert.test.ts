@@ -148,4 +148,16 @@ describe('platform presets', () => {
     expect(describePreset(p)).toBe('WebP · 최대 1024×1024 · 500KB 이하 · 품질 90%')
     expect(presetNotes({ name: 'png', format: 'png', maxBytes: 1024 * 1024 })[0]).toContain('PNG')
   })
+
+  it('a preset can allow downscaling to reach the size limit (the hint points at a switch that exists)', () => {
+    const png = { name: 'png', format: 'png' as const, maxBytes: 1024 * 1024 }
+    expect(presetToConvertOptions(png).allowDownscale).toBeUndefined()
+    expect(presetNotes(png)[0]).toContain('"용량을 못 맞추면 해상도 줄이기"를 켜거나')
+    const down = { ...png, allowDownscale: true }
+    expect(presetToConvertOptions(down)).toMatchObject({ targetBytes: 1024 * 1024, allowDownscale: true })
+    expect(presetNotes(down)[0]).toContain('해상도를 줄입니다')
+    expect(describePreset(down)).toBe('PNG · 1024KB 이하(해상도 줄임)')
+    // 용량 제한이 없으면 줄일 이유가 없다
+    expect(presetToConvertOptions({ name: 'x', format: 'webp', allowDownscale: true }).allowDownscale).toBeUndefined()
+  })
 })

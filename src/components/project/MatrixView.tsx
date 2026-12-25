@@ -23,6 +23,7 @@ import {
   useProjects,
   type AssetItem,
   type AssetStatus,
+  type Axis,
   type Combination,
   type MatrixSelection,
   type NextAction,
@@ -33,6 +34,7 @@ import { useSettings } from '../../stores/settings'
 import { Button, Empty, Select } from '../ui'
 import { ProgressBar, StatusBadge, STATUS_STYLE, Thumb, useKept, useKeptScroll, useMetas } from './common'
 import { CurationSheet, toastMarkUndo } from './CurationSheet'
+import { GroupNewsCard } from './AxisAddSheet'
 import { NextStepCard } from './Guide'
 import { PlanSheet } from './PlanSheet'
 import { ClassifySheet } from './ClassifySheet'
@@ -60,11 +62,8 @@ export function MatrixView(props: { project: Project; onEdit: () => void; onExpo
   const [status, setStatus] = useKept<AssetStatus | ''>(`project:${p.id}:status`, '')
   const [grid, setGrid] = useKept(`project:${p.id}:grid`, true)
   const scrollRef = useKeptScroll(`project:${p.id}:matrix`)
-  // 그 사이 지운 축·값으로 거른 것은 뺀다 (남겨 두면 아무 조합도 안 보인다)
-  const filter = useMemo(
-    () => Object.fromEntries(Object.entries(keptFilter).filter(([a, v]) => !v || axes.some((x) => x.id === a && x.values.some((y) => y.id === v)))),
-    [keptFilter, axes]
-  )
+  // 그 사이 지웠거나 끈 축·값으로 거른 것은 뺀다 (남겨 두면 아무 조합도 안 보이고, 드롭다운은 "모든 …"으로 보인다)
+  const filter = useMemo(() => liveFilter(keptFilter, axes), [keptFilter, axes])
   /** 연 조합 — review: 열자마자 한 장씩 고르기 (선별하기·다음 조합) */
   const [open, setOpen] = useState<{ key: string; review: boolean } | null>(null)
   /**
@@ -124,6 +123,9 @@ export function MatrixView(props: { project: Project; onEdit: () => void; onExpo
     }
   }
 
+  // 아래 줄 "생성 계획"은 지금 할 일에 맞는 계획으로 — 그림이 이미 있으면 "부족한 것만"(선별 단계에서 같은 조합을 다시 다 만들지 않게).
+  // 다음에 할 일이 생성이 아니면(선별·내보내기) 보조 모양으로
+  const bottom = bottomPlan(guide.actions)
   if (!matrix.combos.length && !matrix.tooMany) {
     return (
       <div className="scroll-thin min-h-0 flex-1 overflow-y-auto">
@@ -199,6 +201,8 @@ export function MatrixView(props: { project: Project; onEdit: () => void; onExpo
                 ))}
             </div>
           </NextStepCard>
+          {/* 가져온 변형 그룹에 새 항목이 생겼으면 한 줄 (넣기) */}
+          <GroupNewsCard project={p} />
         </div>
 
         {/* 축 값으로 거르기 · 보기 — 내려도 위에 남는다. 축이 많으면 거르기 칸이 다음 줄로 (옆으로 숨지 않게) */}
@@ -341,7 +345,7 @@ export function MatrixView(props: { project: Project; onEdit: () => void; onExpo
           <Tags size={16} />
           분류
         </Button>
-        <Button variant="primary" className="flex-1" onClick={() => setPlanning({ mode: 'all' })}>
+        <Button variant={bottom.main ? 'primary' : 'default'} className="flex-1" onClick={() => setPlanning(bottom.plan)}>
           <Play size={16} />
           생성 계획
         </Button>
@@ -369,6 +373,21 @@ export function MatrixView(props: { project: Project; onEdit: () => void; onExpo
       )}
       {classifying && <ClassifySheet project={p} onClose={() => setClassifying(false)} />}
     </div>
+  )
+}
+
+/** 아래 줄 "생성 계획"이 열 계획 — 아직 아무것도 안 만들었으면 전체, 실패만 남았으면 실패한 것만, 그 밖에는 부족한 것만 */
+export function bottomPlan(actions: readonly NextAction[]): { plan: { mode: PlanMode; fill?: boolean }; main: boolean } {
+  const gen = actions.find((a) => a.kind === 'generate' || a.kind === 'missing' || a.kind === 'redo')
+  const plan: { mode: PlanMode; fill?: boolean } =
+    gen?.kind === 'generate' ? { mode: 'all' } : gen?.kind === 'redo' ? { mode: 'failed' } : { mode: 'missing', fill: true }
+  return { plan, main: !!gen && actions[0] === gen }
+}
+
+/** 거르기 중 지금 있는 켠 값만 (끈 값은 드롭다운에 없다 — 남겨 두면 생성 계획이 그 축을 잘못 거른다) */
+export function liveFilter(filter: Readonly<Record<string, string>>, axes: readonly Axis[]): Record<string, string> {
+  return Object.fromEntries(
+    Object.entries(filter).filter(([a, v]) => !v || axes.some((x) => x.id === a && x.values.some((y) => y.id === v && y.enabled !== false)))
   )
 }
 

@@ -421,6 +421,11 @@ export interface ProjectRemoteSettings {
   prefix?: string
   /** 원격에 내 기록과 다른 파일이 있을 때 */
   policy: 'overwrite' | 'skip'
+  /**
+   * 생성해서 고르기의 주소 — code(기본): {프로젝트}/{캐릭터 파일 이름}/{이미지 코드} (채택을 바꿔도 그대로, 채팅용 글이 짧다),
+   * export: 내보내기 이름 규칙의 경로 그대로 (예전 방식)
+   */
+  genPaths?: 'code' | 'export'
 }
 
 // ── 프로젝트 ──────────────────────────────────────────────────────────────────
@@ -508,6 +513,8 @@ export interface PlatformPreset {
   quality?: number
   /** 목표 크기를 맞출 때 내려갈 수 있는 품질 하한 */
   minQuality?: number
+  /** 최대 용량을 품질로 못 맞추면(PNG는 늘) 해상도를 줄여서라도 맞춘다 (convert.allowDownscale) */
+  allowDownscale?: boolean
   /** JPEG로 바꿀 때 투명 부분을 채울 색 */
   background?: string
   note?: string

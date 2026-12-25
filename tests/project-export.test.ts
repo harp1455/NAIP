@@ -61,6 +61,16 @@ describe('name sanitization', () => {
     expect(sanitizeName('...')).toBe('')
   })
 
+  it('keeps the ZWJ inside joined emoji but drops stray ones', () => {
+    const joined = '프라이드🏳️\u200d🌈 👨\u200d❤️\u200d👨 👩🏽\u200d💻'
+    expect(sanitizeName(joined)).toBe(joined)
+    expect([...sanitizeName(joined)]).toHaveLength([...joined].length)
+    // 글자 사이·앞뒤의 ZWJ는 보이지 않는 글자라 지운다
+    expect(sanitizeName('민\u200d지\u200d😀\u200d')).toBe('민지😀')
+    // 잘라서 끝에 남은 ZWJ도
+    expect(sanitizeName('ab👨\u200d❤️', { maxLength: 3 })).toBe('ab👨')
+  })
+
   it('limits by characters and UTF-8 bytes without splitting characters', () => {
     const long = '가'.repeat(100)
     expect([...sanitizeName(long)].length).toBe(66) // 80자는 240바이트라 200바이트로 줄어든다

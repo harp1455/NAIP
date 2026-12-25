@@ -203,8 +203,9 @@ describe('2a. other characters × new group values', () => {
     // 하늘: 표정 기본·웃음·놀람·무표정(태그 없는 그룹 항목은 공용) × 새 축의 빈 값 "기본 액세서리"뿐
     expect(haneul.map(([k]) => k).sort()).toEqual(['하늘|기본|기본 액세서리', '하늘|놀람|기본 액세서리', '하늘|무표정|기본 액세서리', '하늘|웃음|기본 액세서리'].sort())
     expect(new Set(haneul.map(([, v]) => v)).size).toBe(haneul.length)
-    // 민지: 표정 7 × 액세서리 3 (기본 액세서리 · 안경 · 모자)
-    expect(Object.keys(s).filter((k) => k.startsWith('민지|'))).toHaveLength(7 * 3)
+    // 민지: 표정 7 × 액세서리 2 (안경 · 모자 — 자기 값이 있으니 태그 없는 "기본 액세서리"는 덤으로 만들지 않는다)
+    expect(Object.keys(s).filter((k) => k.startsWith('민지|'))).toHaveLength(7 * 2)
+    expect(s['민지|윙크|기본 액세서리']).toBeUndefined()
     expect(s['민지|윙크|안경']).toBe('one eye closed, glasses')
     expect(acc.othersBase).toBe(p.axes[1].values[2].id)
     expect(p.axes[1].values.map((v) => [v.label, v.prompt])).toEqual([
@@ -212,9 +213,11 @@ describe('2a. other characters × new group values', () => {
       ['모자', ''],
       ['기본 액세서리', '']
     ])
-    expect(p.exclusions).toHaveLength(2)
+    expect(p.exclusions).toHaveLength(3)
     expect(p.exclusions[0].when.character).toEqual(['c2'])
     expect(p.exclusions[0].note).toBe('민지 · 표정: 태그가 민지 전용이라 다른 캐릭터 조합은 뺌')
+    expect(acc.baseExcluded!.when).toEqual({ character: ['c1'], [p.axes[1].id]: [acc.othersBase] })
+    expect(acc.baseExcluded!.note).toBe('민지 · 액세서리: 민지 조합에서 태그 없는 "기본 액세서리" 뺌 (자기 값이 있음)')
   })
 
   it('without the choice nothing is excluded (the old behaviour, 하늘 combos stay tagless)', () => {
@@ -292,7 +295,7 @@ describe('2a. other characters × new group values', () => {
   it('a new axis with nothing to carry: the question says the others get one tagless "기본" value', () => {
     const p = probe()
     const html = renderToString(<OthersChoice project={p} template={minji(p, accessory())} onPick={() => {}} onCancel={() => {}} />).replace(/<!-- -->/g, '')
-    expect(buttonsOf(html)[0].text).toBe('민지 조합만 만들기 태그 없는 "기본 액세서리" 값을 더해 하늘 조합은 거기서 한 벌만 만듭니다 (민지도 "기본 액세서리" 한 벌 · 나머지는 제외 규칙)')
+    expect(buttonsOf(html)[0].text).toBe('민지 조합만 만들기 태그 없는 "기본 액세서리" 값을 더해 하늘 조합은 거기서 한 벌만 만듭니다 (민지 조합은 자기 값만 · 나머지는 제외 규칙)')
   })
 
   it('insertTemplate with onlyOwner: toast names who was left out, undo restores', () => {
@@ -302,8 +305,8 @@ describe('2a. other characters × new group values', () => {
     const p = useProjects.getState().projects.find((x) => x.id === id)!
     expect(insertTemplate(p, minji(p, accessory()), { onlyOwner: true })).toBeTruthy()
     const now = () => useProjects.getState().projects.find((x) => x.id === id)!
-    expect(now().exclusions).toHaveLength(1)
-    expect(useToast.getState().text).toBe('민지 · 액세서리 2개를 넣었습니다 · 민지 조합만 만듭니다 (하늘 조합은 태그 없는 "기본 액세서리"만 · 민지도 한 벌)')
+    expect(now().exclusions).toHaveLength(2)
+    expect(useToast.getState().text).toBe('민지 · 액세서리 2개를 넣었습니다 · 민지 조합만 만듭니다 (하늘 조합은 태그 없는 "기본 액세서리"만)')
     useToast.getState().action!.run()
     expect(now().exclusions).toEqual([])
     expect(now().axes).toEqual(p.axes)
@@ -312,7 +315,11 @@ describe('2a. other characters × new group values', () => {
   it('toast text: the empty value for the others and values kept for earlier images are named', () => {
     const base = { axisName: '액세서리', newAxis: true, title: '민지 · 액세서리', added: 2, perApplied: 0, perKept: 0, characterName: '민지', ownTags: true }
     expect(templateResultText({ ...base, othersOut: '하늘', othersBase: '기본 액세서리' })).toBe(
-      '민지 · 액세서리 2개를 넣었습니다 · 민지 조합만 만듭니다 (하늘 조합은 태그 없는 "기본 액세서리"만 · 민지도 한 벌)'
+      '민지 · 액세서리 2개를 넣었습니다 · 민지 조합만 만듭니다 (하늘 조합은 태그 없는 "기본 액세서리"만)'
+    )
+    // 있던 빈 값을 그 캐릭터 조합에서 뺐으면 그것도 말한다
+    expect(templateResultText({ ...base, newAxis: false, othersOut: '하늘', baseOut: '기본 액세서리' })).toBe(
+      '"액세서리" 축에 2개를 더했습니다 · 민지 조합만 만듭니다 (하늘 조합은 제외 규칙으로 뺌) · 민지 조합에서 태그 없는 "기본 액세서리" 뺌'
     )
     expect(templateResultText({ ...base, othersOut: '하늘', othersKept: '안경' })).toBe(
       '민지 · 액세서리 2개를 넣었습니다 · 민지 조합만 만듭니다 (하늘 조합은 제외 규칙으로 뺌 · 지금까지의 그림이 있는 안경만 둠)'

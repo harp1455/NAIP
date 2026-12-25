@@ -9,11 +9,12 @@
  * 넣은 뒤 알림의 "되돌리기"로 되돌린다
  */
 import { useMemo, useState, type ReactNode } from 'react'
-import { Plus, Sparkles, UserRound } from 'lucide-react'
+import { Plus, Sparkles, UserRound, X } from 'lucide-react'
 import {
   AXIS_KIND_LABEL,
   AXIS_TEMPLATES,
   applyAxisTemplate,
+  groupNews,
   groupSources,
   groupTemplate,
   keepValueFor,
@@ -29,13 +30,15 @@ import {
   useProjects,
   type AxisKind,
   type AxisTemplate,
+  type GroupNews,
   type LiftedPair,
   type PerCharacterMode,
   type Project
 } from '../../project'
+import { useSectionOpen } from '../../lib/sections'
 import { useCharacters } from '../../stores/characters'
 import { toast } from '../../stores/toast'
-import { Button, Sheet } from '../ui'
+import { Button, IconButton, Sheet } from '../ui'
 import { confirmKeyChange } from './EditorSheets'
 
 const EMPTY_KINDS: AxisKind[] = ['expression', 'outfit', 'situation', 'location', 'action', 'custom']
@@ -71,6 +74,8 @@ export function insertTemplate(
   const axisAfter = next.axes.find((a) => a.id === pre.axisId)
   const labelOf = (id: string): string => axisAfter?.values.find((v) => v.id === id)?.label ?? ''
   const keptForImages = pre.excluded ? pre.added.filter((id) => !outValues.has(id) && axisAfter?.values.find((v) => v.id === id)?.groupTags) : []
+  // 그 캐릭터 조합에서 뺀 태그 없는 빈 값 (다른 캐릭터 몫으로 방금 더한 빈 값은 위 글이 말한다)
+  const baseOut = (pre.baseExcluded?.when[pre.axisId] ?? []).filter((id) => id !== pre.othersBase)
   // 빠른 시작 세트는 id로, 변형 그룹 세트는 그대로 넘긴다 (저장소가 같은 applyAxisTemplate로 넣는다)
   const r = useProjects.getState().insertAxisTemplate(p.id, t.fromGroup ? t : t.id, full)
   if (!r) return null
@@ -87,6 +92,7 @@ export function insertTemplate(
       ownTags: otherCharacters(p, t).length > 0 && adds.some((v) => v.prompt.trim()),
       othersOut: outIds.length ? nameList(p.characters.filter((c) => outIds.includes(c.id))) : undefined,
       othersBase: pre.othersBase ? labelOf(pre.othersBase) : undefined,
+      baseOut: baseOut.length ? baseOut.map(labelOf).join('·') : undefined,
       othersKept: keptForImages.length ? keptForImages.map(labelOf).join('·') : undefined,
       sharedFilled: fills,
       lifted: pre.lifted.length ? liftText(p, axisAfter, pre.lifted) : undefined
@@ -290,7 +296,7 @@ export function OthersChoice(props: { project: Project; template: AxisTemplate; 
         <span>{who} 조합만 만들기</span>
         <span className="whitespace-normal text-[11px] font-normal opacity-80">
           {base
-            ? `태그 없는 "${base}" 값을 더해 ${others} 조합은 거기서 한 벌만 만듭니다 (${who}도 "${base}" 한 벌 · 나머지는 제외 규칙)`
+            ? `태그 없는 "${base}" 값을 더해 ${others} 조합은 거기서 한 벌만 만듭니다 (${who} 조합은 자기 값만 · 나머지는 제외 규칙)`
             : `${others} × 새 값은 제외 규칙으로 뺍니다 (설정의 제외 규칙에서 지울 수 있음)`}
         </span>
       </Button>
@@ -364,29 +370,27 @@ function TemplateRow(props: { project: Project; template: AxisTemplate; onPick: 
   )
 }
 
-export function AxisAddSheet(props: { project: Project; onAdded: (axisId: string) => void; onClose: () => void }): ReactNode {
-  const p = props.project
-  const library = useCharacters((s) => s.characters)
-  // 프로젝트 캐릭터의 라이브러리 변형 그룹 (의상·표정 …) — 축 값으로 바로 가져온다
-  const groups = useMemo(() => groupSources(p, library).map(groupTemplate), [p, library])
-  /**
-   * 넣기 전에 묻는 중인 세트 — per: 있던 값의 캐릭터 태그를 바꿀지, others: 다른 캐릭터 × 새 값 조합을 만들지,
-   * carry: 지금까지의 그림을 어디에 둘지 (이 순서로). mode·onlyOwner는 앞에서 고른 것
-   */
+/**
+ * 세트 하나를 넣는 흐름 — 묻는 것이 있으면 차례로 묻고(per: 있던 값의 캐릭터 태그를 바꿀지 → others: 다른 캐릭터 × 새 값 조합을
+ * 만들지 → carry: 지금까지의 그림을 어디에 둘지) 넣는다. onDone은 넣은 축 id(취소·더할 것 없음이면 null)를 받는다.
+ * view: 묻는 중인 시트 (아니면 null). onClose가 없으면 시트를 닫으면 묻기만 그만둔다
+ */
+function useTemplateFlow(p: Project, onDone: (id: string | null) => void, onClose?: () => void): { pick: (t: AxisTemplate) => void; view: ReactNode } {
+  /** 넣기 전에 묻는 중인 세트 — mode·onlyOwner는 앞에서 고른 것 */
   const [asking, setAsking] = useState<{
     t: AxisTemplate
     step: 'per' | 'others' | 'carry'
     mode?: PerCharacterMode
     onlyOwner?: boolean
   } | null>(null)
-  const done = (id: string | null): void => {
-    if (!id) return
-    props.onClose()
-    props.onAdded(id)
+  const insert = (t: AxisTemplate, opts: Parameters<typeof insertTemplate>[2]): void => {
+    const id = insertTemplate(p, t, opts)
+    if (id) setAsking(null)
+    onDone(id)
   }
   const proceed = (t: AxisTemplate, mode?: PerCharacterMode, onlyOwner?: boolean): void => {
     if (templateCarry(p, t)) setAsking({ t, step: 'carry', mode, onlyOwner })
-    else done(insertTemplate(p, t, { perCharacter: mode, onlyOwner }))
+    else insert(t, { perCharacter: mode, onlyOwner })
   }
   const others = (t: AxisTemplate, mode?: PerCharacterMode): void => {
     if (asksOthers(p, t)) setAsking({ t, step: 'others', mode })
@@ -396,25 +400,80 @@ export function AxisAddSheet(props: { project: Project; onAdded: (axisId: string
     if (perCharacterUpdates(templateTarget(p, t), t).length) setAsking({ t, step: 'per' })
     else others(t)
   }
-  if (asking) {
-    const a = asking
-    return (
-      <Sheet title={a.t.title} onClose={props.onClose}>
-        {a.step === 'per' ? (
-          <PerCharacterChoice project={p} template={a.t} onPick={(mode) => others(a.t, mode)} onCancel={() => setAsking(null)} />
-        ) : a.step === 'others' ? (
-          <OthersChoice project={p} template={a.t} onPick={(onlyOwner) => proceed(a.t, a.mode, onlyOwner)} onCancel={() => setAsking(null)} />
-        ) : (
-          <CarryChoice
-            project={p}
-            template={a.t}
-            onPick={(keepExisting) => done(insertTemplate(p, a.t, { keepExisting, perCharacter: a.mode, onlyOwner: a.onlyOwner }))}
-            onCancel={() => setAsking(null)}
-          />
-        )}
-      </Sheet>
-    )
+  const a = asking
+  const view = a ? (
+    <Sheet title={a.t.title} onClose={onClose ?? (() => setAsking(null))}>
+      {a.step === 'per' ? (
+        <PerCharacterChoice project={p} template={a.t} onPick={(mode) => others(a.t, mode)} onCancel={() => setAsking(null)} />
+      ) : a.step === 'others' ? (
+        <OthersChoice project={p} template={a.t} onPick={(onlyOwner) => proceed(a.t, a.mode, onlyOwner)} onCancel={() => setAsking(null)} />
+      ) : (
+        <CarryChoice
+          project={p}
+          template={a.t}
+          onPick={(keepExisting) => insert(a.t, { keepExisting, perCharacter: a.mode, onlyOwner: a.onlyOwner })}
+          onCancel={() => setAsking(null)}
+        />
+      )}
+    </Sheet>
+  ) : null
+  return { pick, view }
+}
+
+/**
+ * 행렬 위 한 줄 — 전에 가져온 변형 그룹에 새 항목이 생겼다 ("도윤 · 복장에 새 값 1개 (수영복)"). 넣기는 축 추가와 같은 길
+ * (묻는 것이 있으면 묻는다), 닫으면 그 항목들은 이 기기에서 다시 알리지 않는다 (항목이 또 생기면 다시)
+ */
+export function GroupNewsCard(props: { project: Project }): ReactNode {
+  const p = props.project
+  const library = useCharacters((s) => s.characters)
+  const news = useMemo(() => groupNews(p, library), [p, library])
+  const flow = useTemplateFlow(p, () => {})
+  if (!news.length && !flow.view) return null
+  return (
+    <>
+      {news.map((n) => (
+        <GroupNewsRow key={n.template.id} project={p} news={n} onAdd={() => flow.pick(n.template)} />
+      ))}
+      {flow.view}
+    </>
+  )
+}
+
+function GroupNewsRow(props: { project: Project; news: GroupNews; onAdd: () => void }): ReactNode {
+  const n = props.news
+  const [shown, setShown] = useSectionOpen(`notice:group-news:${props.project.id}:${n.template.id}:${n.labels.join('|')}`, true)
+  if (!shown) return null
+  return (
+    <div role="status" className="mt-2 flex items-center gap-1 rounded-lg border border-line bg-field py-1 pl-3 pr-1">
+      <span className="min-w-0 flex-1 text-xs">
+        {n.template.title}에 새 값 {n.labels.length}개{' '}
+        <span className="text-dim">
+          ({labelList(n.labels)}){n.axisName !== n.template.axisName ? ` → "${n.axisName}" 축` : ''}
+        </span>
+      </span>
+      <Button variant="default" className="shrink-0 px-3" onClick={props.onAdd}>
+        넣기
+      </Button>
+      <IconButton label="이 알림 닫기" onClick={() => setShown(false)}>
+        <X size={16} />
+      </IconButton>
+    </div>
+  )
+}
+
+export function AxisAddSheet(props: { project: Project; onAdded: (axisId: string) => void; onClose: () => void }): ReactNode {
+  const p = props.project
+  const library = useCharacters((s) => s.characters)
+  // 프로젝트 캐릭터의 라이브러리 변형 그룹 (의상·표정 …) — 축 값으로 바로 가져온다
+  const groups = useMemo(() => groupSources(p, library).map(groupTemplate), [p, library])
+  const done = (id: string | null): void => {
+    if (!id) return
+    props.onClose()
+    props.onAdded(id)
   }
+  const { pick, view } = useTemplateFlow(p, done, props.onClose)
+  if (view) return view
   return (
     <Sheet title="축 추가" onClose={props.onClose}>
       <div className="flex flex-col gap-4">

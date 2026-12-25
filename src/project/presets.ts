@@ -107,7 +107,11 @@ export function validatePreset(p: Omit<PlatformPreset, 'id'>): string[] {
 export function presetNotes(p: Omit<PlatformPreset, 'id'>): string[] {
   const notes: string[] = []
   if (p.format === 'png' && p.maxBytes) {
-    notes.push('PNG는 품질로 용량을 줄일 수 없어 최대 용량을 넘을 수 있습니다 (내보낼 때 크기 줄이기를 허용하거나 WebP·JPEG를 쓰세요)')
+    notes.push(
+      p.allowDownscale
+        ? 'PNG는 품질로 용량을 줄일 수 없어 최대 용량에 맞을 때까지 해상도를 줄입니다 (절반까지 — 그래도 넘으면 경고)'
+        : 'PNG는 품질로 용량을 줄일 수 없어 최대 용량을 넘을 수 있습니다 ("용량을 못 맞추면 해상도 줄이기"를 켜거나 WebP·JPEG를 쓰세요)'
+    )
   }
   if (p.format === 'jpeg') notes.push('JPEG는 투명도를 담지 못해 투명한 부분을 배경색으로 채웁니다')
   return notes
@@ -122,6 +126,7 @@ export function presetToConvertOptions(p: Omit<PlatformPreset, 'id'>): ConvertOp
     ...(p.quality !== undefined ? { quality: p.quality } : {}),
     ...(p.minQuality !== undefined ? { minQuality: p.minQuality } : {}),
     ...(p.maxBytes ? { targetBytes: p.maxBytes } : {}),
+    ...(p.maxBytes && p.allowDownscale ? { allowDownscale: true } : {}),
     // 예전에 저장한 잘못된 색은 넘기지 않는다 (캔버스가 검정으로 채우고 경고는 그 색이라고 말하게 된다)
     ...(normalizeBackground(p.background) ? { background: normalizeBackground(p.background) } : {}),
     scrubAlpha: true
@@ -132,7 +137,7 @@ export function presetToConvertOptions(p: Omit<PlatformPreset, 'id'>): ConvertOp
 export function describePreset(p: Omit<PlatformPreset, 'id'>): string {
   const parts: string[] = [p.format === 'jpeg' ? 'JPEG' : p.format === 'webp' ? 'WebP' : 'PNG']
   if (p.maxWidth || p.maxHeight) parts.push(`최대 ${p.maxWidth ?? '∞'}×${p.maxHeight ?? '∞'}`)
-  if (p.maxBytes) parts.push(`${Math.round(p.maxBytes / 1024)}KB 이하`)
+  if (p.maxBytes) parts.push(`${Math.round(p.maxBytes / 1024)}KB 이하${p.allowDownscale ? '(해상도 줄임)' : ''}`)
   if (p.format !== 'png' && p.quality !== undefined) parts.push(`품질 ${Math.round(p.quality * 100)}%`)
   return parts.join(' · ')
 }

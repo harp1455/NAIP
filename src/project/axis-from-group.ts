@@ -6,7 +6,7 @@
  * 순수 함수 (저장소·화면과 무관).
  */
 import { variationGroupLabel, type CastCharacter, type VariationGroup, type VariationKind } from '../nai/cast'
-import type { AxisTemplate, AxisTemplateValue } from './axis-templates'
+import { missingTemplateValues, templateTarget, type AxisTemplate, type AxisTemplateValue } from './axis-templates'
 import { splitLabelSlug } from './model'
 import type { AxisKind, Project } from './types'
 
@@ -128,4 +128,28 @@ export function groupTemplate(src: GroupSource): AxisTemplate {
     // 의상·표정은 이름이 달라도 같은 종류의 축에 (빠른 시작 세트와 같이), 그 밖에는 같은 이름의 축에만
     fromGroup: { characterId: src.characterId, characterName: src.characterName, strictName: kind !== 'outfit' && kind !== 'expression' }
   }
+}
+
+/** 전에 가져온 변형 그룹에 그 뒤 생긴 항목 (행렬 위 알림 "도윤 · 복장에 새 값 1개 — 넣기") */
+export interface GroupNews {
+  template: AxisTemplate
+  axisName: string
+  /** 축에 없는 항목 이름 */
+  labels: string[]
+}
+
+/**
+ * 가져온 축 값은 그룹을 복사한 것이라 라이브러리 그룹에 항목을 더해도 행렬에는 들어가지 않는다 — 그 축에 그 캐릭터 그룹이 적은
+ * 태그(groupTags)가 있는 값이 하나라도 있으면 가져온 그룹으로 보고, 축에 없는 항목을 알린다 (넣기는 축 추가와 같은 길)
+ */
+export function groupNews(project: Pick<Project, 'characters' | 'axes'>, library: readonly CastCharacter[]): GroupNews[] {
+  const out: GroupNews[] = []
+  for (const src of groupSources(project, library)) {
+    const t = groupTemplate(src)
+    const axis = templateTarget(project, t)
+    if (!axis?.values.some((v) => v.groupTags?.[src.characterId] !== undefined)) continue
+    const missing = missingTemplateValues(axis, t)
+    if (missing.length) out.push({ template: t, axisName: axis.name, labels: missing.map((v) => v.label) })
+  }
+  return out
 }

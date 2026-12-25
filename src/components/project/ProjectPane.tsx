@@ -27,7 +27,7 @@ import { useGeneration } from '../../stores/generation'
 import { toast } from '../../stores/toast'
 import { usePrompt } from '../../stores/prompt'
 import { useSettings } from '../../stores/settings'
-import { Button, Empty, IconButton, Sheet, TextInput } from '../ui'
+import { Button, Empty, IconButton, Row, Sheet, TextInput, Toggle } from '../ui'
 import { formatDate, ProgressBar, Segmented, useKept } from './common'
 import { GuideIntro } from './Guide'
 import { MatrixView } from './MatrixView'
@@ -56,13 +56,14 @@ function NameSheet(props: {
   initial: string
   hint?: string
   action: string
-  /** 새 프로젝트면 작업 방식도 고른다 */
+  /** 새 프로젝트면 작업 방식도 고른다 (생성 방식이면 프롬프트 탭의 고정 프롬프트·네거티브를 가져올지도 — 기본 켬) */
   withMode?: boolean
-  onSave: (name: string, mode: ProjectMode) => void
+  onSave: (name: string, mode: ProjectMode, withPrompt: boolean) => void
   onClose: () => void
 }): ReactNode {
   const [name, setName] = useState(props.initial)
   const [mode, setMode] = useState<ProjectMode>('generate')
+  const [withPrompt, setWithPrompt] = useState(true)
   return (
     <Sheet
       title={props.title}
@@ -73,7 +74,7 @@ function NameSheet(props: {
           className="flex-1"
           disabled={!name.trim()}
           onClick={() => {
-            props.onSave(name.trim(), mode)
+            props.onSave(name.trim(), mode, !!props.withMode && mode === 'generate' && withPrompt)
             props.onClose()
           }}
         >
@@ -84,6 +85,13 @@ function NameSheet(props: {
       <div className="flex flex-col gap-3">
         <TextInput label="프로젝트 이름" value={name} onChange={setName} placeholder="예: 봄 이벤트 표정 세트" />
         {props.withMode && <ModePicker titled value={mode} onChange={setMode} />}
+        {props.withMode && mode === 'generate' && (
+          <div className="rounded-lg border border-line bg-field px-3">
+            <Row label="프롬프트 탭의 프롬프트 가져오기" hint="고정 프롬프트 → 화풍, 네거티브 → 공통 네거티브">
+              <Toggle label="프롬프트 탭의 프롬프트 가져오기" checked={withPrompt} onChange={setWithPrompt} />
+            </Row>
+          </div>
+        )}
         {props.hint && (!props.withMode || mode === 'generate') && <p className="text-xs text-dim">{props.hint}</p>}
       </div>
     </Sheet>
@@ -221,6 +229,17 @@ function ProjectCardActions(props: { project: Project; onRename: () => void }): 
   )
 }
 
+/**
+ * 새 프로젝트 — 프롬프트 탭의 모델·해상도·샘플링 설정으로 시작하고, withPrompt면 고정 프롬프트·네거티브도 화풍·공통 네거티브로
+ * (프롬프트 탭에서 다듬은 것을 그대로 — 빈 화풍으로 시작해 밋밋한 그림이 나오지 않게)
+ */
+export function createFromScreen(name: string, mode: ProjectMode, withPrompt: boolean): string {
+  const screen = usePrompt.getState()
+  const id = useProjects.getState().create(name, { ...screen.params }, mode)
+  if (withPrompt) useProjects.getState().patch(id, { stylePrompt: screen.base.trim(), negative: screen.negative.trim() })
+  return id
+}
+
 function ProjectList(): ReactNode {
   const projects = useProjects((s) => s.projects)
   const [creating, setCreating] = useState(false)
@@ -270,7 +289,7 @@ function ProjectList(): ReactNode {
           action="만들기"
           withMode
           hint="지금 프롬프트 화면의 모델·해상도·샘플링 설정으로 시작합니다 (나중에 바꿀 수 있습니다). 만든 뒤 캐릭터와 축(표정·의상 …)을 넣습니다."
-          onSave={(name, mode) => useProjects.getState().create(name, { ...usePrompt.getState().params }, mode)}
+          onSave={createFromScreen}
           onClose={() => setCreating(false)}
         />
       )}

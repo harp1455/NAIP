@@ -8,7 +8,8 @@
  *    넣고 표정 기본 세트를 넣어도 "웃음"이 "미소"로 합쳐지지 않고 미소의 빈 공용 태그를 채우지 않는다. 값 편집에서 파일 이름을
  *    고치면 그 표시를 지운다
  * 3. 새 값의 파일 이름은 지어낸 것이든 괄호 안 것이든 축의 파일 이름과 겹치지 않는다. 그룹 안에서는 괄호 안 파일 이름이 먼저다
- * 4. 새 축에 "민지 조합만"으로 넣을 때 더하는 "기본 표정"은 민지도 한 벌 만든다고 단추·알림이 말한다
+ * 4. 새 축에 "민지 조합만"으로 넣을 때 더하는 "기본 표정"은 하늘 몫이다 — 민지는 자기 값이 있으니 만들지 않고, 하늘도 자기 태그를
+ *    받으면 빠진다 (단추·알림이 그렇게 말한다)
  */
 import 'fake-indexeddb/auto'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -119,7 +120,11 @@ beforeEach(() => {
 describe('"조합만" 제외 규칙은 그 캐릭터가 태그를 받으면 풀린다', () => {
   it('민지 조합만 → 하늘이 자기 그룹으로 전용 태그를 받으면 하늘 × 미소·윙크가 하늘 태그로 만들어진다 (전에는 계속 빠짐)', () => {
     let p = applyAxisTemplate(cast(), tpl(cast(), '민지'), { onlyOwner: true }).project
-    expect(p.exclusions).toHaveLength(1)
+    // 하늘 × 민지 값, 민지 × 태그 없는 "기본 표정"
+    expect(shape(p)).toEqual([
+      [['c2'], ['미소', '윙크']],
+      [['c1'], ['기본 표정']]
+    ])
     expect(p.exclusions[0].ownerOnly).toBe('c1')
     expect(Object.keys(sends(p)).some((k) => k.startsWith('하늘|미소'))).toBe(false)
     const r = applyAxisTemplate(p, tpl(p, '하늘'), { perCharacter: 'all' })
@@ -127,8 +132,13 @@ describe('"조합만" 제외 규칙은 그 캐릭터가 태그를 받으면 풀�
       ['c2', '미소'],
       ['c2', '윙크']
     ])
-    expect(r.project.exclusions).toEqual([])
+    // 하늘도 이제 자기 태그가 있어 "기본 표정"은 아무도 만들지 않는다
+    expect(shape(r.project)).toEqual([
+      [['c1'], ['기본 표정']],
+      [['c2'], ['기본 표정']]
+    ])
     const s = sends(r.project)
+    expect(Object.keys(s).sort()).toEqual(['민지|미소', '민지|윙크', '하늘|미소', '하늘|윙크'])
     expect(s['하늘|미소']).toContain('grin')
     expect(s['하늘|윙크']).toContain('one eye closed, tongue out')
     expect(s['민지|미소']).toContain('smile, closed mouth')
@@ -146,9 +156,11 @@ describe('"조합만" 제외 규칙은 그 캐릭터가 태그를 받으면 풀�
     const r = applyAxisTemplate(p, tpl(p, '하늘', onlySmile), { perCharacter: 'all' })
     expect(shape(r.project)).toEqual([
       [['c3'], ['미소', '윙크']],
-      [['c2'], ['윙크']]
+      [['c2'], ['윙크']],
+      [['c1'], ['기본 표정']],
+      [['c2'], ['기본 표정']]
     ])
-    expect(r.project.exclusions.every((x) => x.ownerOnly === 'c1' && x.note === original[0].note)).toBe(true)
+    expect(r.project.exclusions.slice(0, 2).every((x) => x.ownerOnly === 'c1' && x.note === original[0].note)).toBe(true)
     const keys = Object.keys(sends(r.project))
     expect(keys).toContain('하늘|미소')
     expect(keys).not.toContain('하늘|윙크')
@@ -171,7 +183,10 @@ describe('"조합만" 제외 규칙은 그 캐릭터가 태그를 받으면 풀�
     const r = applyAxisTemplate(p, quick('expression-more'))
     expect(r.shared).toBe(1)
     expect(r.lifted.map((x) => [x.characterId, label(r.project, x.valueId)])).toEqual([['c2', '윙크']])
-    expect(shape(r.project)).toEqual([[['c2'], ['미소']]])
+    expect(shape(r.project)).toEqual([
+      [['c2'], ['미소']],
+      [['c1'], ['기본 표정']]
+    ])
     expect(sends(r.project)['하늘|윙크']).toContain('one eye closed, smile')
     expect(sends(r.project)['민지|윙크']).toContain('one eye closed')
     const back = undoAxisTemplate(r.project, r.undo)!
@@ -234,8 +249,11 @@ describe('화면: 제외를 푼다고 미리·뒤에 말한다', () => {
     expect(html.match(/바꾸면 제외됐던 하늘 조합도 만듦/g)).toHaveLength(2)
     expect(insertTemplate(p, t, { perCharacter: 'all' })).toBeTruthy()
     const toast = useToast.getState() as unknown as { text: string; action: { run: () => void } }
-    expect(toast.text).toBe('"표정" 축에 하늘 전용 태그 2개를 넣었습니다 · 제외됐던 하늘 × 미소·윙크 조합도 만듭니다')
-    expect(useProjects.getState().projects[0].exclusions).toEqual([])
+    expect(toast.text).toBe('"표정" 축에 하늘 전용 태그 2개를 넣었습니다 · 제외됐던 하늘 × 미소·윙크 조합도 만듭니다 · 하늘 조합에서 태그 없는 "기본 표정" 뺌')
+    expect(shape(useProjects.getState().projects[0])).toEqual([
+      [['c1'], ['기본 표정']],
+      [['c2'], ['기본 표정']]
+    ])
     toast.action.run()
     expect(useProjects.getState().projects[0].exclusions).toEqual(p.exclusions)
   })
@@ -246,18 +264,18 @@ describe('화면: 제외를 푼다고 미리·뒤에 말한다', () => {
     expect(html).toContain('공용 태그가 빈 1개(윙크)는 세트 태그로 채움 · 제외됐던 하늘 × 윙크 조합도 만듦')
   })
 
-  it('새 축에 "민지 조합만": "기본 표정"은 민지도 한 벌이라고 단추·알림이 말한다', () => {
+  it('새 축에 "민지 조합만": "기본 표정"은 하늘 몫이고 민지는 자기 값만이라고 단추·알림이 말한다', () => {
     const p = cast()
     useProjects.setState({ projects: [p], activeId: p.id } as never)
     const t = tpl(p, '민지')
     const html = renderToString(<OthersChoice project={p} template={t} onPick={() => {}} onCancel={() => {}} />).replace(/<!-- -->/g, '').replace(/&quot;/g, '"')
-    expect(html).toContain('태그 없는 "기본 표정" 값을 더해 하늘 조합은 거기서 한 벌만 만듭니다 (민지도 "기본 표정" 한 벌 · 나머지는 제외 규칙)')
+    expect(html).toContain('태그 없는 "기본 표정" 값을 더해 하늘 조합은 거기서 한 벌만 만듭니다 (민지 조합은 자기 값만 · 나머지는 제외 규칙)')
     insertTemplate(p, t, { onlyOwner: true })
     expect((useToast.getState() as unknown as { text: string }).text).toBe(
-      '민지 · 표정 2개를 넣었습니다 · 민지 조합만 만듭니다 (하늘 조합은 태그 없는 "기본 표정"만 · 민지도 한 벌)'
+      '민지 · 표정 2개를 넣었습니다 · 민지 조합만 만듭니다 (하늘 조합은 태그 없는 "기본 표정"만)'
     )
-    // 실제로 민지 × 기본 표정도 만든다 (말한 그대로)
-    expect(Object.keys(sends(useProjects.getState().projects[0])).sort()).toEqual(['민지|기본 표정', '민지|미소', '민지|윙크', '하늘|기본 표정'])
+    // 민지 × 기본 표정은 만들지 않는다 (말한 그대로)
+    expect(Object.keys(sends(useProjects.getState().projects[0])).sort()).toEqual(['민지|미소', '민지|윙크', '하늘|기본 표정'])
   })
 
   it('templateResultText: lifted', () => {
