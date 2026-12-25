@@ -1,7 +1,7 @@
 /**
  * 올리기 대기열 — 장마다: 바이트 만들기(prepare) → 원격 확인(HEAD) → 올리기(PUT) → 기록 → 공개 주소 검사.
  *
- * - 동시에 프로필의 concurrency장 (기본 3). 연결 끊김·429·5xx는 1·2·4초 쉬고 세 번까지 다시.
+ * - 동시에 프로필의 concurrency장 (기본 3 — 8MB 넘는 본문은 메모리 때문에 한 장씩). 연결 끊김·429·5xx는 1·2·4초 쉬고 세 번까지 다시.
  * - 401·403(키·권한)은 다시 해도 소용없으니 새 장을 시작하지 않고 작업을 멈춘다 (키를 고치고 실패한 것 다시).
  * - 원격에 같은 바이트(x-amz-meta-sha256)가 있으면 올리지 않는다 (앱을 다시 깔아 기록이 없어도 알아본다).
  * - 원격에 다른 파일이 있을 때: overwrite는 덮어쓰고, skip은 이 프로젝트가 올린 그 파일(기록의 etag·프로젝트가 같음)만 새로 쓰고
@@ -28,6 +28,12 @@ export type ConflictPolicy = 'overwrite' | 'skip'
 
 /** 다시 해 볼 때 쉬는 시간 (ms) — 길이가 곧 다시 하는 횟수 */
 export const RETRY_DELAYS = [1000, 2000, 4000]
+
+/**
+ * 이보다 큰 본문은 한 번에 한 장만 보낸다 — 휴대폰은 본문 전체를 글자(base64)로 바꿔 네이티브로 넘겨(여러 번 복사됨),
+ * 변환하지 않은 큰 원본(업스케일 PNG 등) 여러 장이 겹치면 메모리가 모자라 앱이 꺼질 수 있다. 작은 것은 그대로 동시에
+ */
+export const BIG_BODY_BYTES = 8 << 20
 
 export interface RunDeps {
   s3: Pick<S3Client, 'head' | 'put'>
@@ -97,6 +103,20 @@ export function warnSkip(it: Pick<ItemView, 'state' | 'note'>): boolean {
 export async function runJob(deps: RunDeps, job: RunJob, items: readonly RunItem[], hooks: RunHooks): Promise<RunOutcome> {
   let next = 0
   let authError: string | null = null
+  // 큰 본문의 PUT은 줄을 세워 하나씩
+  let bigTurn: Promise<void> = Promise.resolve()
+  const send = async (size: number, put: () => Promise<{ etag: string }>): Promise<{ etag: string }> => {
+    if (size <= BIG_BODY_BYTES) return put()
+    const before = bigTurn
+    let release = (): void => {}
+    bigTurn = new Promise((r) => (release = r))
+    await before
+    try {
+      return await put()
+    } finally {
+      release()
+    }
+  }
 
   const set = async (u: ItemUpdate & { attempts?: number }): Promise<void> => {
     const { idx, note, ...patch } = u
@@ -141,12 +161,12 @@ export async function runJob(deps: RunDeps, job: RunJob, items: readonly RunItem
     const opts = { contentType: p.mime, cacheControl: job.cacheControl, meta: { sha256: p.sha256 } }
     let etag: string
     try {
-      ;({ etag } = await deps.s3.put(e.key, p.bytes, { ...opts, ifNoneMatch: !head }))
+      ;({ etag } = await send(p.bytes.length, () => deps.s3.put(e.key, p.bytes, { ...opts, ifNoneMatch: !head })))
     } catch (err) {
       // HEAD와 PUT 사이에 누가 같은 키에 파일을 만들었다
       if (!(err instanceof S3Error && err.status === 412)) throw err
       if (job.policy === 'skip') return { state: 'skipped', note: '그 사이 원격에 파일이 생겨 건너뜀', bytes: 0 }
-      ;({ etag } = await deps.s3.put(e.key, p.bytes, opts))
+      ;({ etag } = await send(p.bytes.length, () => deps.s3.put(e.key, p.bytes, opts)))
     }
     await record(e, p, etag)
     return { state: 'done', bytes: p.bytes.length, etag }

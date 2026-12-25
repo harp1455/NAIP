@@ -23,7 +23,7 @@ import { PrepareError } from '../src/remote/prepare'
 import { BLANK_PROFILE, type R2Profile } from '../src/remote/profiles'
 import { S3Error, type RemoteHead } from '../src/remote/s3'
 import { NetworkError } from '../src/remote/transport'
-import { jobCounts, RETRY_DELAYS, runJob, setUploadEnvForTests, useUploads, warnSkip, type RunDeps, type RunItem, type RunJob } from '../src/remote/uploader'
+import { BIG_BODY_BYTES, jobCounts, RETRY_DELAYS, runJob, setUploadEnvForTests, useUploads, warnSkip, type RunDeps, type RunItem, type RunJob } from '../src/remote/uploader'
 import { createRemoteRepo, type RemoteRepo } from '../src/storage/remote-repo'
 import { migrate } from '../src/storage/schema'
 import { createSqlJsDriver } from '../src/storage/sqljs'
@@ -108,6 +108,30 @@ describe('runJob', () => {
     expect(rec).toMatchObject({ sha256: 'sha1', etag: 'etag-2', imageId: 1, ref: 'pick:1', mime: 'image/webp', bytes: 3 })
     // 원격에 없던 키는 덮어쓰지 않게 쓴다
     expect(f.puts.every((p) => p.ifNoneMatch)).toBe(true)
+  })
+
+  it('sends big bodies one at a time and small ones side by side', async () => {
+    const inFlight = async (size: number): Promise<number> => {
+      let now = 0
+      let most = 0
+      const s3: RunDeps['s3'] = {
+        head: async () => null,
+        put: async () => {
+          most = Math.max(most, ++now)
+          await new Promise((r) => setTimeout(r, 5))
+          now--
+          return { etag: 'e' }
+        }
+      }
+      const { deps, items } = await setup(3, s3, {
+        prepare: async (e) => ({ bytes: new Uint8Array(size), mime: 'image/webp', sha256: `sha${e.imageId}`, warnings: [] })
+      })
+      expect((await run(deps, items, { concurrency: 3 })).stopped).toBe('done')
+      return most
+    }
+    // 변환하지 않은 큰 원본은 한 장씩 (본문 전체가 base64 글자로 네이티브에 넘어가 메모리를 크게 쓴다)
+    expect(await inFlight(BIG_BODY_BYTES + 1)).toBe(1)
+    expect(await inFlight(1024)).toBe(3)
   })
 
   it('gives up after three retries', async () => {
