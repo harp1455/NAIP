@@ -5,6 +5,7 @@
 import { useMemo, useState, type ReactNode } from 'react'
 import { AlertTriangle, ChevronLeft, ChevronRight, Copy, FolderKanban, Pencil, Plus, Square, Trash2 } from 'lucide-react'
 import { useBackClose } from '../../lib/back'
+import * as db from '../../lib/db'
 import { cx } from '../../lib/util'
 import {
   PROJECT_MODE_LABEL,
@@ -19,7 +20,11 @@ import {
   type Project,
   type ProjectMode
 } from '../../project'
+import { projectImageIdSet, projectImageUse } from '../../project/imageUse'
+import { keepImagesForUndo, projectKeptImageIds } from '../../project/store'
+import { resetRuntime } from '../../project/model'
 import { useGeneration } from '../../stores/generation'
+import { toast } from '../../stores/toast'
 import { usePrompt } from '../../stores/prompt'
 import { useSettings } from '../../stores/settings'
 import { Button, Empty, IconButton, Sheet, TextInput } from '../ui'
@@ -159,30 +164,58 @@ function GenerateCardBody(props: { project: Project }): ReactNode {
   )
 }
 
+/**
+ * 지운 프로젝트를 되살린다 (삭제 알림의 되돌리기). 그사이 히스토리에서 지워진 그림은 빼고 넣는다 —
+ * 지운 프로젝트에는 히스토리 삭제가 닿지 않으니 그대로 넣으면 없는 그림을 가리킨다
+ */
+export async function restoreDeletedProject(p: Project): Promise<void> {
+  const s = useProjects.getState()
+  if (s.projects.some((x) => x.id === p.id)) return
+  useProjects.setState({ projects: [...s.projects, p] })
+  const ids = [...projectImageIdSet([p])]
+  if (!ids.length) return
+  const have = new Set((await db.getMetas(ids)).map((m) => m.id))
+  const gone = ids.filter((id) => !have.has(id))
+  if (gone.length) useProjects.getState().forgetImages(gone)
+}
+
 function ProjectCardActions(props: { project: Project; onRename: () => void }): ReactNode {
   const p = props.project
   const s = useProjects.getState()
+  // 휴지통은 왼쪽 끝에 따로 — 바로 옆 복제를 누르려다 지우지 않게
   return (
-    <div className="flex justify-end gap-0.5 border-t border-line px-1 py-0.5">
-      <IconButton label={`${p.name} 이름 바꾸기`} onClick={props.onRename}>
-        <Pencil size={16} />
-      </IconButton>
-      <IconButton label={`${p.name} 복제`} onClick={() => s.duplicate(p.id)}>
-        <Copy size={16} />
-      </IconButton>
+    <div className="flex items-center gap-0.5 border-t border-line px-1 py-0.5">
       <IconButton
         label={`${p.name} 삭제`}
         onClick={() => {
           // 대기·생성 중인 장이 있으면 함께 취소할지 묻는다 — 그대로 두면 지운 프로젝트의 그림이 계속 생성(과금)된다
           const busy = Object.values(p.items).reduce((n, i) => n + i.queued + i.generating, 0)
-          if (!window.confirm(deleteProjectQuestion(p.name, busy, useSettings.getState().historyLimit))) return
+          const loss = projectImageUse(projectImageIdSet([p]), [p])[0]
+          if (!window.confirm(deleteProjectQuestion(p.name, busy, useSettings.getState().historyLimit, loss))) return
+          let cancelled = false
           if (busy && window.confirm(`대기·생성 중인 ${busy}장도 취소할까요?\n취소하지 않으면 계속 생성(과금)되어 히스토리에만 남습니다.`)) {
             useGeneration.getState().cancelProject(p.id)
+            cancelled = true
           }
+          const kept = useProjects.getState().projects.find((x) => x.id === p.id) ?? p
+          // 되돌릴 틈 동안은 이 프로젝트가 남기던 그림을 보관 한도 정리에서 지우지 않는다
+          keepImagesForUndo(projectKeptImageIds({ projects: [kept] }))
           s.remove(p.id)
+          toast(`"${p.name}" 프로젝트를 삭제했습니다`, false, {
+            label: '되돌리기',
+            // 취소한 대기·생성 장수는 되살리지 않는다 (앱을 다시 열 때처럼 0으로)
+            run: () => void restoreDeletedProject(cancelled || !busy ? resetRuntime(kept) : kept)
+          })
         }}
       >
         <Trash2 size={16} className="text-danger" />
+      </IconButton>
+      <span className="flex-1" />
+      <IconButton label={`${p.name} 이름 바꾸기`} onClick={props.onRename}>
+        <Pencil size={16} />
+      </IconButton>
+      <IconButton label={`${p.name} 복제`} onClick={() => s.duplicate(p.id)}>
+        <Copy size={16} />
       </IconButton>
     </div>
   )

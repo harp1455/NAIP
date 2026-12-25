@@ -3,7 +3,7 @@ import { ArchiveRestore, Eye, EyeOff } from 'lucide-react'
 import { backupReminder, lastBackupLines, snoozeBackupReminder, useLastBackup } from '../lib/lastBackup'
 import { useProjects } from '../project/store'
 import { useTagUsage } from '../stores/tagUsage'
-import { useHistory } from '../stores/history'
+import { limitPruneRisk, limitQuestion, useHistory } from '../stores/history'
 import { anlasOf, DELAY_MAX, DELAY_MIN, useSettings } from '../stores/settings'
 import { CURRENT_BUILD, useUpdate } from '../stores/update'
 import { useGeneration } from '../stores/generation'
@@ -13,6 +13,7 @@ import { V5Gauge } from './V5Gauge'
 import { StorageGroup } from './StorageSettings'
 import { R2Settings } from './remote/R2Settings'
 import { Button, IconButton, Row, Select, SliderRow, TextInput, Toggle } from './ui'
+import { useDeleteImages } from './DeleteImagesDialog'
 
 // ── Phase 4: 백업·복원 화면은 열 때만 불러온다 (src/backup 이 첫 화면 번들에 들어가지 않게)
 const BackupSheet = lazy(() => import('./BackupSheet'))
@@ -21,6 +22,26 @@ const LIMITS = [0, 200, 500, 1000, 3000].map((value) => ({
   value,
   label: value ? `최근 ${value.toLocaleString()}장` : '제한 없음'
 }))
+
+/**
+ * 보관 한도 바꾸기 — 낮춰서 다음 생성 때 지워질 그림이 있으면 몇 장(그중 저장하지 않은 것 몇 장)인지 말하며 먼저 묻는다.
+ * 묻는 동안 칸은 그대로(지금 한도)다. 아니라고 하면 바꾸지 않는다
+ */
+export async function changeHistoryLimit(next: number): Promise<boolean> {
+  const now = useSettings.getState().historyLimit
+  if (next === now) return false
+  const lowering = next > 0 && (now === 0 || next < now)
+  if (lowering) {
+    const risk = await limitPruneRisk(next).catch((e: unknown) => {
+      console.warn('보관 한도 정리 대상을 셀 수 없습니다', e)
+      return null
+    })
+    const ask = limitQuestion(next, risk)
+    if (ask && !window.confirm(ask)) return false
+  }
+  useSettings.getState().patch({ historyLimit: next })
+  return true
+}
 
 const TIER_LABEL = { paper: 'Paper (무료)', tablet: 'Tablet', scroll: 'Scroll', opus: 'Opus' } as const
 
@@ -222,6 +243,7 @@ function BackupReminder(props: { historyCount: number; onBackup: (full: boolean)
 export function SettingsPane(): ReactNode {
   const s = useSettings()
   const history = useHistory()
+  const del = useDeleteImages()
   const [draft, setDraft] = useState(s.token)
   // 토큰은 암호화 저장소에서 늦게 읽혀 올 수 있다 — 아직 아무것도 안 적었으면 채워 넣는다
   useEffect(() => {
@@ -391,13 +413,13 @@ export function SettingsPane(): ReactNode {
               onChange={(shareStripMeta) => s.patch({ shareStripMeta })}
             />
           </Row>
-          <Row label="히스토리 보관 한도" hint="넘으면 즐겨찾기와 프로젝트 그림(탈락 제외)을 뺀 오래된 이미지부터 앱에서 지웁니다">
+          <Row label="히스토리 보관 한도" hint="넘으면 즐겨찾기와 프로젝트 그림(탈락 제외)을 뺀 오래된 이미지부터 앱에서 지웁니다. 낮추면 몇 장이 지워지는지 먼저 묻습니다">
             <Select
               label="히스토리 보관 한도"
               className="w-36"
               value={s.historyLimit}
               options={LIMITS}
-              onChange={(historyLimit) => s.patch({ historyLimit })}
+              onChange={(historyLimit) => void changeHistoryLimit(historyLimit)}
             />
           </Row>
         </Group>
@@ -431,14 +453,15 @@ export function SettingsPane(): ReactNode {
           >
             <Button onClick={() => setBackupOpen('light')}>열기</Button>
           </Row>
-          <Row label="히스토리 비우기" hint={`앱 안에 보관 중인 이미지 ${history.total}장 (갤러리에 저장한 파일은 남습니다)`}>
+          <Row
+            label="히스토리 비우기"
+            hint={`앱 안에 보관 중인 이미지 ${history.total}장 (갤러리에 저장한 파일은 남습니다. 프로젝트에 든 그림은 남길 수 있습니다)`}
+          >
             <Button
               variant="danger"
               disabled={!history.total}
-              onClick={() => {
-                if (window.confirm(`히스토리의 이미지 ${history.total}장을 모두 삭제할까요? 되돌릴 수 없습니다.`))
-                  void history.clear()
-              }}
+              // 프로젝트에 든 그림이 있으면 무엇이 함께 사라지는지 알리고, 남기고 지우기를 기본으로 묻는다
+              onClick={() => void del.askClear()}
             >
               모두 삭제
             </Button>
@@ -451,6 +474,7 @@ export function SettingsPane(): ReactNode {
           클라이언트입니다.
         </p>
       </div>
+      {del.dialog}
       {backupOpen && (
         <Suspense fallback={null}>
           <BackupSheet initialMode={backupOpen} onClose={() => setBackupOpen(false)} />

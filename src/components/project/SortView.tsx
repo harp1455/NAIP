@@ -7,6 +7,7 @@ import { AlertTriangle, Check, ChevronLeft, ChevronRight, FileDown, FileImage, H
 import * as db from '../../lib/db'
 import { pickImageFiles } from '../../lib/image'
 import { isNative } from '../../lib/native'
+import { SCROLL_FADE, useScrollFade } from '../../lib/scrollFade'
 import { cx } from '../../lib/util'
 import {
   PICK_MARK_LABEL,
@@ -158,6 +159,7 @@ export function SortPicksView(props: { project: Project; onExport: () => void })
   const metas = useMetas(shown.map((x) => x.id))
   // 한 장씩 보는 동안의 순서는 연 때의 목록으로 고정한다 (남김으로 바꿔 "미선별" 목록에서 빠져도 다음으로 넘어갈 수 있게)
   const [order, setOrder] = useState<number[]>([])
+  const chipsFade = useScrollFade()
 
   const addFiles = async (): Promise<void> => {
     const files = await pickImageFiles(true, PICK_FILE_ACCEPT)
@@ -171,13 +173,14 @@ export function SortPicksView(props: { project: Project; onExport: () => void })
     }
   }
 
+  // 내보내기 전에 꼭 봐야 하는 "이름 빠짐"이 360px에서도 보이게 즐겨찾기는 끝으로 (넘치면 끝이 흐려져 밀 수 있음을 알린다)
   const filters: { value: Filter; label: string; n: number }[] = [
     { value: 'all', label: '전체', n: counts.total },
-    { value: 'fav', label: '★ 즐겨찾기', n: favCount },
     { value: 'unreviewed', label: '미선별', n: counts.unreviewed },
     { value: 'kept', label: '남김', n: counts.kept },
     { value: 'missing', label: '이름 빠짐', n: counts.missing },
-    { value: 'dropped', label: '뺌', n: counts.dropped }
+    { value: 'dropped', label: '뺌', n: counts.dropped },
+    { value: 'fav', label: '★ 즐겨찾기', n: favCount }
   ]
 
   return (
@@ -194,7 +197,7 @@ export function SortPicksView(props: { project: Project; onExport: () => void })
               {busy ? '넣는 중…' : '파일에서'}
             </Button>
           </div>
-          <div className="scroll-thin -mx-3 flex gap-1.5 overflow-x-auto px-3" role="group" aria-label="보기">
+          <div ref={chipsFade} className={cx('scroll-thin -mx-3 flex gap-1.5 overflow-x-auto px-3', SCROLL_FADE)} role="group" aria-label="보기">
             {filters.map((f) => (
               <Chip key={f.value} on={filter === f.value} onClick={() => setFilter(f.value)} label={`${f.label} ${f.n}`} className={cx('h-10', f.value === 'missing' && f.n > 0 && filter !== f.value && 'border-danger/60 text-danger')}>
                 {f.label} {f.n}

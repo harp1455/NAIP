@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { ChevronDown, ChevronUp, Users } from 'lucide-react'
 import { useBackClose } from '../lib/back'
+import { tapGate } from '../lib/clickGuard'
 import {
   DRAWER_DRAG_SLOP_PX,
   DRAWER_HANDLE_PX,
@@ -40,6 +41,7 @@ export function CastDrawer(props: { openAdvanced: () => void }): ReactNode {
   /** 끄는 동안의 내용 높이 (끄지 않을 때 null) */
   const [dragging, setDragging] = useState<number | null>(null)
   const drag = useRef<{ id: number; y: number; from: number; moved: boolean } | null>(null)
+  const [gate] = useState(tapGate)
 
   /** 프롬프트 칸과 패널이 나눠 쓰는 높이 (아래 생성 줄은 뺀다) */
   const container = (): number => {
@@ -66,6 +68,7 @@ export function CastDrawer(props: { openAdvanced: () => void }): ReactNode {
   const onDown = (e: React.PointerEvent<HTMLDivElement>): void => {
     if (e.button !== 0) return
     drag.current = { id: e.pointerId, y: e.clientY, from: body, moved: false }
+    gate.down()
     e.currentTarget.setPointerCapture?.(e.pointerId)
   }
   const onMove = (e: React.PointerEvent<HTMLDivElement>): void => {
@@ -80,15 +83,22 @@ export function CastDrawer(props: { openAdvanced: () => void }): ReactNode {
     const d = drag.current
     if (!d || d.id !== e.pointerId) return
     drag.current = null
-    const h = container()
-    const before = drawerState()
-    if (d.moved) setDrawer(settleDrawer(dragDrawer(d.from, e.clientY - d.y, h), before, h))
-    else setDrawer(toggleDrawer(before, h))
+    gate.up(d.moved)
+    // 누르기는 onClick에서 여닫는다 — 여기서 바꾸면 (움직임 줄이기 기기에서는 높이가 한 번에 바뀌어) 뒤따르는 click이
+    // 손가락 밑에 새로 온 캐릭터 칸으로 간다
+    if (d.moved) {
+      const h = container()
+      setDrawer(settleDrawer(dragDrawer(d.from, e.clientY - d.y, h), drawerState(), h))
+    }
     setDragging(null)
   }
   const onCancel = (): void => {
     drag.current = null
+    gate.cancel()
     setDragging(null)
+  }
+  const onClick = (): void => {
+    if (gate.click()) setDrawer(toggleDrawer(drawerState(), container()))
   }
 
   return (
@@ -113,6 +123,7 @@ export function CastDrawer(props: { openAdvanced: () => void }): ReactNode {
         onPointerMove={onMove}
         onPointerUp={onUp}
         onPointerCancel={onCancel}
+        onClick={onClick}
         onKeyDown={(e) => {
           if (e.key !== 'Enter' && e.key !== ' ') return
           e.preventDefault()

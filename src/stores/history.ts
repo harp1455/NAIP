@@ -5,6 +5,7 @@ import { getStorage } from '../storage'
 import { filterToQuery, matchesSearch, searchTerms, searchText, thumbPathFor } from '../storage/history-repo'
 import { forgetLegacy, legacyPending } from '../storage/legacy'
 import { useSettings } from './settings'
+import { toast } from './toast'
 import { forgetAllProjectImages, projectKeptImageIds, UNDO_KEEP_MS, useProjects } from '../project/store' // ── Phase 5
 import type { Project } from '../project/types'
 
@@ -209,18 +210,46 @@ export function countPruned(
  * 프로젝트를 덮어써 그 그림을 남기던 프로젝트가 사라진다). 한도가 없으면 0
  */
 export async function nextPruneCount(opts: { limit?: number; projects?: readonly Project[] } = {}): Promise<number> {
+  return (await nextPruneIds(opts)).length
+}
+
+/** nextPruneCount 가 세는 그림들의 id */
+async function nextPruneIds(opts: { limit?: number; projects?: readonly Project[] }): Promise<number[]> {
   const limit = opts.limit ?? useSettings.getState().historyLimit
-  if (!(limit > 0)) return 0
+  if (!(limit > 0)) return []
   const { history } = await getStorage()
   const now = Date.now()
   const held = heldUnfav(now)
   // add 는 넣은 뒤의 장수로 센다 (+1), 되돌릴 틈 안의 뺀 그림은 세지 않는다
   const over = (await history.count({})) + 1 - limit - held.length
-  if (over <= 0) return 0
+  if (over <= 0) return []
   const keep = projectKeptImageIds(opts.projects ? { projects: [...opts.projects] } : undefined, now)
   for (const id of freshKeep()) keep.add(id)
   for (const id of held) keep.add(id)
-  return (await history.oldestIds(over, keep)).length
+  return history.oldestIds(over, keep)
+}
+
+/**
+ * 보관 한도를 limit 로 바꾸면 다음 생성 때 지워질 장수와 그중 갤러리에 저장하지 않은 장수 — 설정에서 한도를 낮추기 전에 묻는다
+ * (예전에는 말없이 바뀌고, 다음 생성 한 장에서 수백 장이 원본째 지워졌다)
+ */
+export async function limitPruneRisk(limit: number): Promise<{ total: number; unsaved: number }> {
+  const ids = await nextPruneIds({ limit })
+  if (!ids.length) return { total: 0, unsaved: 0 }
+  const { history } = await getStorage()
+  let unsaved = 0
+  for (let i = 0; i < ids.length; i += 200) for (const m of await history.getMany(ids.slice(i, i + 200))) if (!m.saved) unsaved++
+  return { total: ids.length, unsaved }
+}
+
+/** 보관 한도를 낮추기 전에 물을 글 (지워질 그림이 없으면 null). 셀 수 없으면 risk = null */
+export function limitQuestion(limit: number, risk: { total: number; unsaved: number } | null): string | null {
+  const n = (v: number): string => v.toLocaleString('ko-KR')
+  if (risk && !risk.total) return null
+  const what = risk
+    ? `다음 생성 때 즐겨찾기와 프로젝트 그림(탈락 제외)을 뺀 오래된 이미지 ${n(risk.total)}장이 원본째 앱에서 지워집니다${risk.unsaved ? ` (그중 갤러리에 저장하지 않은 것 ${n(risk.unsaved)}장)` : ''}.`
+    : '지워질 장수를 셀 수 없습니다. 한도를 넘는 오래된 이미지는 다음 생성 때 원본째 앱에서 지워집니다.'
+  return [`히스토리 보관 한도를 ${n(limit)}장으로 낮출까요?`, what, '지운 그림은 되돌릴 수 없습니다.'].join('\n')
 }
 
 /** 여러 장 빼기 전에 물어야 하는지 — 지워질 수 있는 장이 있거나 셀 수 없을 때 (risk = null) */
@@ -445,6 +474,8 @@ export const useHistory = create<HistoryState>()((set, get) => ({
           keep.add(meta.id)
           const ids = await (await getStorage()).history.oldestIds(over, keep)
           if (ids.length) await get().remove(ids)
+          // 한꺼번에 여러 장을 지웠으면 알린다 (한도를 낮춘 뒤 첫 생성 등) — 한 장씩 밀려나는 것은 조용히
+          if (ids.length > 1) toast(`보관 한도(${limit.toLocaleString('ko-KR')}장)를 넘어 오래된 이미지 ${ids.length.toLocaleString('ko-KR')}장을 앱에서 지웠습니다`)
         })
       }
     } finally {
