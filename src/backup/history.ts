@@ -26,6 +26,10 @@ export interface HistoryImportPort {
   clear(): Promise<void>
   /** 기록 하나와 원본(없으면 null)을 넣는다 */
   put(record: HistoryRecord, original: Uint8Array | null): Promise<void>
+  /** 이 id 들 중 기록은 있는데 원본 파일이 없는 것 — 합치기가 백업의 원본으로 채운다 (없는 포트는 채우지 않는다) */
+  withoutOriginals?(ids: number[]): Promise<Set<number>>
+  /** 이미 있는 기록에 원본만 넣는다 (기록은 그대로) */
+  fillOriginal?(id: number, original: Uint8Array): Promise<void>
 }
 
 /** 백업 안의 기록 한 줄 */
@@ -41,6 +45,8 @@ export interface HistoryRestoreResult {
   added: number
   /** 이미 있어서 건너뛴 기록 (병합) */
   skippedExisting: number
+  /** 이미 있지만 원본이 없던 기록에 백업의 원본을 채운 것 (병합 — skippedExisting 에는 세지 않는다) */
+  filledOriginals: number
   /** 원본이 없거나 손상돼 기록만 넣은 것 */
   missingOriginals: number
   /** 손상돼 아예 못 넣은 기록 */

@@ -516,7 +516,7 @@ function PreviewView(props: {
           />
           <p className="py-1.5 text-xs leading-relaxed text-dim">
             {history === 'merge'
-              ? '지금 없는 그림만 더합니다 (같은 id 는 같은 그림으로 보고 건너뜁니다).'
+              ? '지금 없는 그림만 더합니다 (같은 id 는 같은 그림으로 보고 건너뛰되, 지금 원본이 없으면 원본만 채웁니다).'
               : history === 'replace'
                 ? '백업 그림을 모두 넣은 뒤, 하나도 실패하지 않았을 때만 백업에 없는 지금 그림을 지웁니다.'
                 : '히스토리는 그대로 둡니다.'}
@@ -612,7 +612,11 @@ function ConfirmView(props: { src: RestoreSource; plan: RestorePlan; safety: boo
             {plan.history.action === 'replace'
               ? `백업의 ${src.history?.records.toLocaleString()}장을 넣고, 모두 성공하면 백업에 없는 지금 그림을 지웁니다. 자동 백업에는 히스토리가 들어가지 않으니 필요하면 먼저 전체 백업을 파일로 만들어 두세요.`
               : `지금 없는 그림만 더합니다 (최대 ${src.history?.records.toLocaleString()}장).`}
-            {plan.history.originals ? ' 원본 이미지도 넣습니다.' : ' 원본 없이 기록과 썸네일만 넣습니다.'}
+            {plan.history.originals
+              ? plan.history.action === 'merge'
+                ? ' 원본 이미지도 넣고, 원본이 없는 지금 그림은 원본만 채웁니다.'
+                : ' 원본 이미지도 넣습니다.'
+              : ' 원본 없이 기록과 썸네일만 넣습니다.'}
           </p>
         </Group>
       )}
@@ -679,6 +683,7 @@ function SummaryView(props: { summary: RestoreSummary; onRollback: (b: SafetyBac
           {h && (
             <p className="text-sm" data-testid="restore-history-result">
               {h.added.toLocaleString()}장 넣음
+              {h.filledOriginals ? ` · 원본 채움 ${h.filledOriginals.toLocaleString()}장` : ''}
               {h.skippedExisting ? ` · 이미 있어 건너뜀 ${h.skippedExisting.toLocaleString()}장` : ''}
               {h.missingOriginals ? ` · 원본 없이 기록만 ${h.missingOriginals}장` : ''}
               {h.failed ? ` · 넣지 못함 ${h.failed}장` : ''}

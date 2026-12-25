@@ -91,3 +91,39 @@ describe('history replace only removes what was there when the restore started',
     expect(await dst.repo.get(H + 60)).not.toBeNull()
   })
 })
+
+describe('history merge fills originals the current records are missing', () => {
+  it('puts the backup original into an existing record without one and keeps the record as it is', async () => {
+    const src = await seeded(3)
+    const bytes = await fullBackup(src)
+    const dst = await fresh()
+    const port = historyImportPort(dst)
+    // 원본 없이 기록만 든 장 (원본을 빼고 복원), 행은 원본을 가리키는데 파일이 사라진 장, 원본이 있는 장
+    await port.put({ ...meta(H + 1, { fav: 1, prompt: 'kept on this phone' }), thumb: THUMB }, null)
+    await dst.repo.add(meta(H + 2, { prompt: 'file lost' }), png(402, 2))
+    await dst.files.remove([`images/${H + 2}.png`])
+    await dst.repo.add(meta(H + 3, { prompt: 'has original' }), png(999, 9))
+    const r = await restoreHistorySafely(await openNaipBackup(bytesSource(bytes)), port, { mode: 'merge', originals: true })
+    expect(r).toMatchObject({ added: 0, filledOriginals: 2, skippedExisting: 1, failed: 0 })
+    expect(dst.files.files.get(`images/${H + 1}.png`)).toEqual(src.files.files.get(`images/${H + 1}.png`))
+    expect(dst.files.files.get(`images/${H + 2}.png`)).toEqual(src.files.files.get(`images/${H + 2}.png`))
+    // 원본이 있던 장은 그대로
+    expect(dst.files.files.get(`images/${H + 3}.png`)!.byteLength).toBe(999)
+    // 기록(즐겨찾기·프롬프트)은 이 기기 것 그대로, 원본은 읽힌다
+    const row1 = await dst.repo.get(H + 1)
+    expect(row1).toMatchObject({ fav: 1, prompt: 'kept on this phone' })
+    expect(await dst.repo.readOriginal(H + 1, row1!.mime)).not.toBeNull()
+    expect((await dst.repo.row(H + 1))!.bytes).toBe(401)
+  })
+
+  it('does not fill when the user chose to restore without originals', async () => {
+    const src = await seeded(1)
+    const bytes = await fullBackup(src)
+    const dst = await fresh()
+    const port = historyImportPort(dst)
+    await port.put({ ...meta(H + 1), thumb: THUMB }, null)
+    const r = await restoreHistorySafely(await openNaipBackup(bytesSource(bytes)), port, { mode: 'merge', originals: false })
+    expect(r).toMatchObject({ filledOriginals: 0, skippedExisting: 1 })
+    expect(dst.files.files.has(`images/${H + 1}.png`)).toBe(false)
+  })
+})
