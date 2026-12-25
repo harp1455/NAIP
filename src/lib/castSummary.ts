@@ -11,7 +11,8 @@ import {
   type CastResolution,
   type CastSlot,
   type CountCheck,
-  type VariationGroup
+  type VariationGroup,
+  type VariationItem
 } from '../nai/cast'
 
 /**
@@ -185,4 +186,15 @@ export function groupSequenceNext(
   const at = Math.max(0, Math.floor(cursors[`var:${charId}:${g.id}`] ?? 0))
   const item = g.items[at % g.items.length]
   return { at, next: item.label.trim() || item.prompt.trim() || '(빈 항목)' }
+}
+
+const itemName = (item: VariationItem): string => item.label.trim() || item.prompt.trim() || '(빈 항목)'
+
+/** 캐릭터 패널의 변형 그룹 단추 — 복장: 정장(고정), 표정: 순차 4개, 자세: 미사용 */
+export function variationChipText(g: VariationGroup): string {
+  const label = variationGroupLabel(g)
+  if (g.mode === 'off') return `${label}: 미사용`
+  if (!g.items.length) return `${label}: 항목 없음`
+  if (g.mode === 'fixed') return `${label}: ${itemName(g.items.find((x) => x.id === g.fixedId) ?? g.items[0])}`
+  return `${label}: ${VARIATION_MODES.find((m) => m.value === g.mode)?.label ?? ''} ${g.items.length}개`
 }

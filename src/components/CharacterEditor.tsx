@@ -1,4 +1,4 @@
-import { useMemo, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { ArrowDown, ArrowUp, ChevronDown, ChevronUp, ListPlus, Plus, RefreshCw, RotateCcw, Trash2, TriangleAlert } from 'lucide-react'
 import {
   createDrawState,
@@ -321,6 +321,8 @@ function GroupCard(props: {
   count: number
   /** 라이브러리에 저장된 캐릭터의 id (새 캐릭터면 없음) — 순차의 다음 차례를 보여 준다 */
   charId?: number
+  /** 캐릭터 패널에서 이 그룹을 눌러 열었다 — 펼쳐서 보이는 곳으로 */
+  focus?: boolean
   onChange: (g: VariationGroup) => void
   onMove: (dir: -1 | 1) => void
   onRemove: () => void
@@ -329,7 +331,12 @@ function GroupCard(props: {
   const cursors = useCharacters((s) => s.cursors)
   const resetCursors = useCharacters((s) => s.resetCursors)
   const seq = props.charId === undefined ? null : groupSequenceNext(g, props.charId, cursors)
-  const [open, setOpen] = useState(g.items.length === 0)
+  const [open, setOpen] = useState(g.items.length === 0 || !!props.focus)
+  const root = useRef<HTMLLIElement>(null)
+  useEffect(() => {
+    if (props.focus) root.current?.scrollIntoView?.({ block: 'start' })
+    // 연 순간 한 번만
+  }, []) // eslint-disable-line react-hooks/exhaustive-deps
   const [openItem, setOpenItem] = useState<number | null>(null)
   const [bulk, setBulk] = useState<string | null>(null)
   const totalWeight = g.items.reduce((a, x) => a + Math.max(0, x.weight), 0)
@@ -339,7 +346,7 @@ function GroupCard(props: {
   const problem = variationProblem(g)
 
   return (
-    <li className="rounded-lg border border-line bg-field">
+    <li ref={root} className="scroll-mt-2 rounded-lg border border-line bg-field">
       <div className="flex items-center gap-1 pr-1">
         <button
           type="button"
@@ -501,8 +508,8 @@ function GroupCard(props: {
   )
 }
 
-/** 캐릭터 편집: 고정 · 가변 · 디테일 · 네거티브 + 변형 그룹 */
-export function CharacterEditor(props: { initial: Partial<Character>; onClose: () => void }): ReactNode {
+/** 캐릭터 편집: 고정 · 가변 · 디테일 · 네거티브 + 변형 그룹 (focusGroup = 캐릭터 패널에서 누른 변형 그룹 — 펼쳐 그 자리로) */
+export function CharacterEditor(props: { initial: Partial<Character>; onClose: () => void; focusGroup?: number }): ReactNode {
   const { folders, saveCharacter, deleteCharacter } = useCharacters()
   const [name, setName] = useState(props.initial.name ?? '')
   const [folderId, setFolderId] = useState<number | null>(props.initial.folderId ?? null)
@@ -519,7 +526,7 @@ export function CharacterEditor(props: { initial: Partial<Character>; onClose: (
   const keys = useFreshKeys(EDITOR_KEYS, () =>
     id === undefined
       ? { base: true, additional: true, detail: true, negative: true, variations: true, sample: true }
-      : { base: !(props.initial.base ?? '').trim() }
+      : { base: !(props.initial.base ?? '').trim(), variations: props.focusGroup !== undefined }
   )
   const sections: SectionEntry[] = Object.values(keys).map((key) => ({ key }))
   const [sampleOpen] = useSectionOpen(keys.sample)
@@ -627,6 +634,7 @@ export function CharacterEditor(props: { initial: Partial<Character>; onClose: (
                     index={i}
                     count={variations.length}
                     charId={id}
+                    focus={g.id === props.focusGroup}
                     onChange={(next) => patchGroup(g.id, next)}
                     onMove={(dir) =>
                       setVariations((vs) => {
