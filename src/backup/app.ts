@@ -26,7 +26,7 @@ import { historyExportPort, historyImportPort, restoreHistorySafely, type SafeHi
 import type { NaipBackupReader } from './read'
 import { reportText } from './report'
 import { listSafetyBackups, pruneSafetyBackups, removeSafetyBackup, safetyName, safetySink, safetySource, type SafetyBackup } from './safety'
-import { applyRestorePlan, collectStoreData, normalizeBackupData, waitHydrated, withoutInvalidSections, withoutJunkItems } from './stores'
+import { applyRestorePlan, collectStoreData, normalizeBackupData, normalizeCharactersSection, waitHydrated, withoutInvalidSections, withoutJunkItems } from './stores'
 import {
   BACKUP_MIME,
   BackupError,
@@ -290,7 +290,7 @@ export async function openRestoreSource(
       const checked = checkedData(opened.data)
       return { ...base, data: checked.data, problems: checked.problems, damaged: checked.damaged, invalid: checked.invalid }
     }
-    const { data, report } = await importNais3(opened.archive, { processImage: processNais3Image, newId: uid, signal: opts.signal })
+    const { data, report } = await importNais3(opened.archive, { processImage: processNais3Image, stableIds: true, signal: opts.signal })
     await close()
     const checked = checkedData(data)
     return {
@@ -320,9 +320,20 @@ export interface RestoreChoice {
   originals: boolean
 }
 
+/**
+ * 복원 계획에 쓸 지금 데이터 — 캐릭터는 백업 쪽과 같은 지금 형식(normalizeCharactersSection)으로 다듬어 비교한다.
+ * 뜻은 같고 모양만 다른 값(에디터가 남긴 perBatch: false 등) 때문에 같은 캐릭터·출연 세트가 "(2)" 로 복제되지 않게.
+ * 스토어에 넣을 때도 같은 함수를 거치므로 넣는 내용은 그대로다
+ */
+async function planningData(): Promise<CurrentData> {
+  const cur = await currentData()
+  if (cur.data.characters != null) cur.data.characters = normalizeCharactersSection(cur.data.characters) as BackupData['characters']
+  return cur
+}
+
 /** 미리보기 — 이 기기에서 불러오지 못한 섹션은 복원하지 않으므로 보여 주지 않는다 (planFor 가 경고를 단다) */
 export async function previewFor(src: RestoreSource): Promise<SectionPreview[]> {
-  const { data, unavailable } = await currentData()
+  const { data, unavailable } = await planningData()
   return previewRestore(data, without(src.data, unavailable))
 }
 
@@ -332,7 +343,7 @@ export async function planFor(src: RestoreSource, choice: RestoreChoice): Promis
   const hasHistory = !!src.history && !!src.reader && choice.history !== 'skip'
   sections.history = choice.history === 'replace' ? 'overwrite' : choice.history === 'merge' ? 'merge' : 'skip'
   if (!choice.originals) sections.historyOriginals = 'skip'
-  const { data, unavailable } = await currentData()
+  const { data, unavailable } = await planningData()
   // 불러오지 못한 섹션은 지금 것이 무엇인지 모른다 — 합치기·덮어쓰기 모두 저장된 것을 바꿔 쓰게 되므로 건너뛴다
   const blocked = unavailable.filter((id) => src.data[id] != null)
   const plan = planRestore(data, without(src.data, blocked), {

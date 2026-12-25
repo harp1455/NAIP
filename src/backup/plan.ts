@@ -39,6 +39,16 @@ export interface CollectionSchema {
    * 스토어가 그렇게 불러오므로 덮어쓰기 미리보기도 "사라지는 것"으로 세지 않는다 (예: 0.14 출연 세트)
    */
   keptWhenMissing?: boolean
+  /**
+   * 합치기에서 "같은 항목"인지 볼 때 빼는 필드 — 쓰는 동안 바뀌는 실행 상태(씬 예약 수, 바이브·레퍼런스 켜짐, 인코딩·썸네일 캐시).
+   * id 가 같고 이 값만 다르면 지금 것을 그대로 둔다 (예전에는 "이름 (2)" 로 복제되고 백업의 예약 수까지 따라왔다)
+   */
+  ignore?: string[]
+  /**
+   * 같은 항목으로 본 때도 합치는 캐시 맵 (지금 값 우선) — 바이브 인코딩: 백업에만 있는 모델의 인코딩을 버리면
+   * 다음 생성에서 다시 인코딩해 2 Anlas 를 쓴다
+   */
+  unionOnSame?: string[]
 }
 
 export interface SectionSchema {
@@ -116,7 +126,7 @@ export const RESTORE_SCHEMA: { sections: Record<DataSectionId, SectionSchema>; r
     scenes: {
       collections: [
         { key: 'folders', nameField: 'name' },
-        { key: 'scenes', nameField: 'name', scopeField: 'folderId' }
+        { key: 'scenes', nameField: 'name', scopeField: 'folderId', ignore: ['reserve'] }
       ]
     },
     fragments: {
@@ -125,8 +135,8 @@ export const RESTORE_SCHEMA: { sections: Record<DataSectionId, SectionSchema>; r
         { key: 'fragments', nameField: 'name', scopeField: 'folderId' }
       ]
     },
-    vibes: { collections: [{ key: 'vibes', nameField: 'name' }] },
-    charRefs: { collections: [{ key: 'charRefs', nameField: 'name' }] },
+    vibes: { collections: [{ key: 'vibes', nameField: 'name', ignore: ['enabled', 'encodings', 'thumb'], unionOnSame: ['encodings'] }] },
+    charRefs: { collections: [{ key: 'charRefs', nameField: 'name', ignore: ['enabled', 'thumb'] }] },
     tagUsage: { maps: [{ key: 'entries', resolve: 'usage' }] },
     masks: { collections: [{ key: 'masks', nameField: 'name' }] },
     saveFolders: { lists: ['saveFolders'], maps: [{ key: 'nameCounters', resolve: 'max' }] },
@@ -341,6 +351,19 @@ function keyOf(item: Obj): number | string | null {
   return idOf(item)
 }
 
+/** 비교에서 뺄 필드를 지운 사본 (빼는 것이 없으면 그대로) */
+function withoutFields(item: Obj, fields: readonly string[] | undefined): Obj {
+  if (!fields?.length) return item
+  const out: Obj = { ...item }
+  for (const f of fields) delete out[f]
+  return out
+}
+
+/** 씬 예약 장수의 합 */
+function reserveTotal(scenes: unknown): number {
+  return itemsOf(scenes).reduce((n, s) => n + (typeof s.reserve === 'number' && s.reserve > 0 ? s.reserve : 0), 0)
+}
+
 function emptyStats(): SectionStats {
   return { incoming: 0, current: 0, added: 0, identical: 0, replaced: 0, removed: 0, renamed: 0, reassigned: 0, idConflicts: 0, dangling: 0, kept: 0 }
 }
@@ -510,10 +533,18 @@ export function planRestore(current: BackupData, incoming: BackupData, opts: Pla
         const oldId = idOf(item)
         const same = oldId === null ? undefined : byId.get(oldId)
         const name = nameField && typeof item[nameField] === 'string' ? (item[nameField] as string) : undefined
-        if (same && deepEqual(same, item)) {
+        // 실행 상태(예약 수·켜짐·캐시)만 다르면 같은 항목 — 지금 것을 그대로 둔다
+        if (same && deepEqual(withoutFields(same, c.ignore), withoutFields(item, c.ignore))) {
           stats.identical++
           map.set(oldId!, oldId!)
           changes.push({ kind: 'identical', collection: c.key, id: oldId, name })
+          const at = existing.indexOf(same)
+          for (const k of c.unionOnSame ?? []) {
+            const kept = out[at]
+            const a = kept[k]
+            const b = item[k]
+            if (isObj(a) && isObj(b) && Object.keys(b).some((x) => !(x in a))) out[at] = { ...kept, [k]: { ...b, ...a } }
+          }
           continue
         }
         const next: Obj = { ...item }
@@ -685,6 +716,16 @@ export function planRestore(current: BackupData, incoming: BackupData, opts: Pla
     noteUnverified()
     plan.sections[id] = { section: id, action: 'merge', result, stats, changes, notes }
     planned.add(id)
+  }
+
+  // 씬 예약: 백업에 남아 있던 예약이 함께 들어오면 알린다 — 씬 생성 버튼이 그만큼 만든다 (이미 만든 씬이었을 수 있다)
+  const scenePlan = plan.sections.scenes
+  if (scenePlan) {
+    const before = reserveTotal(isObj(cur.scenes) ? (cur.scenes as Obj).scenes : undefined)
+    const after = reserveTotal(scenePlan.result.scenes)
+    if (after > before) {
+      plan.warnings.push(`씬 예약이 ${before}장에서 ${after}장으로 늘어납니다 — 백업에 남아 있던 예약입니다. 필요 없으면 복원 뒤 씬 탭의 "예약 비우기"로 지우세요`)
+    }
   }
 
   // 복원하지 않고 남겨 둔 지금 데이터가, 덮어쓴 섹션에서 사라지는 항목을 가리키는지

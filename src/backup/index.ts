@@ -8,7 +8,7 @@
  * 불러오기:  file = await pickFile({ accept: BACKUP_ACCEPT })
  *            opened = await openAnyBackup(file)                     → naip / nais3 / naip-json / nais3-json
  *            naip:  { data, problems } = await opened.reader.readData()
- *            nais3: { data, report } = await importNais3(opened.archive, { processImage, newId: uid })
+ *            nais3: { data, report } = await importNais3(opened.archive, { processImage, stableIds: true })
  *            preview = previewRestore(collectStoreData(), data)
  *            plan = planRestore(current, data, { mode, sections, newId: uid, hasHistory, hasOriginals })
  *            applyRestorePlan(plan)  (stores.ts) + restoreHistorySafely(reader, historyPort, plan.history)  (ports.ts —
