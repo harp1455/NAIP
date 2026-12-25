@@ -50,7 +50,7 @@ export const useScenes = create<ScenesState>()(
       scenes: [],
       addFolder: (name) => {
         const id = uid()
-        set((s) => ({ folders: [...s.folders, { id, name: name.trim() || '새 묶음' }] }))
+        set((s) => ({ folders: [...s.folders, { id, name: name.trim() || '새 폴더' }] }))
         return id
       },
       renameFolder: (id, name) =>

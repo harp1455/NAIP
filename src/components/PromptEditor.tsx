@@ -141,9 +141,12 @@ function SuggestionBar(props: {
       <button
         type="button"
         title="자동완성 출처 바꾸기"
+        aria-label={`자동완성 출처: ${SOURCE_LABEL[props.source]} — 눌러 바꾸기`}
         onClick={props.onCycleSource}
-        className="h-full w-16 shrink-0 border-r border-line text-xs text-accent"
+        className="flex h-full w-16 shrink-0 flex-col items-center justify-center border-r border-line text-xs leading-tight text-accent"
       >
+        {/* 터치에서는 title이 보이지 않는다 — "전체"가 무엇의 전체인지 작게 붙인다 */}
+        <span className="text-[10px] text-dim">출처</span>
         {SOURCE_LABEL[props.source]}
       </button>
       <div className="scroll-thin flex h-full min-w-0 flex-1 items-center gap-1.5 overflow-x-auto px-2">

@@ -59,7 +59,7 @@ function ToolButton(props: {
       {props.icon}
       {props.label}
       {!!props.badge && (
-        <span className="flex h-[18px] min-w-[18px] items-center justify-center rounded-full bg-danger px-1 text-[10px] font-semibold text-white">
+        <span className="flex h-[18px] min-w-[18px] items-center justify-center rounded-full bg-accent px-1 text-[10px] font-semibold text-accent-fg">
           {props.badge}
         </span>
       )}

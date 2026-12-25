@@ -125,6 +125,13 @@ describe('the generate button', () => {
     expect(bar()).not.toMatch(/생성 · \d/)
   })
 
+  it('reads "중지 2/5" — the word first, so it is not read as "stopped at 2/5"', () => {
+    useGeneration.setState({ running: true, stopping: false, phase: 'generating', total: 5, done: 1, failed: 0 })
+    const html = bar()
+    expect(html).toMatch(/>중지<\/span><span[^>]*>2\/5<\/span>/)
+    expect(html).not.toMatch(/2\/5<\/span><span[^>]*>중지/)
+  })
+
   it('says it is stopping after the image being received', () => {
     useGeneration.setState({ running: true, stopping: true, phase: 'generating', total: 5, done: 1 })
     const html = bar()

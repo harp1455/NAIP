@@ -307,13 +307,13 @@ export function naipToNais3(data: BackupData, opts: { sections?: readonly Nais3E
     const presetIds = new Map<number, number>()
     folders.forEach((f, i) => presetIds.set(n(f.id, NaN), i + 1))
     const presetOf = (scene: Obj): number | null => (typeof scene.folderId === 'number' ? (presetIds.get(scene.folderId) ?? null) : null)
-    // 묶음 없는 씬은 NAIS3 의 기본 묶음으로 (gen_scenes.preset_id 는 비울 수 없다)
+    // 폴더 없는 씬은 NAIS3 의 기본 씬 프리셋으로 (gen_scenes.preset_id 는 비울 수 없다)
     const needDefault = scenes.some((x) => presetOf(x) === null)
     const defaultId = folders.length + 1
-    // 묶음의 캐릭터 지정(character_ids)은 NAIS3 1.0.33 이 생성에 쓰지 않는 값이라 채우지 않는다 — 씬 출연은 잃는 것으로 알린다
+    // 씬 프리셋의 캐릭터 지정(character_ids)은 NAIS3 1.0.33 이 생성에 쓰지 않는 값이라 채우지 않는다 — 씬 출연은 잃는 것으로 알린다
     const presetRows: Nais3OutRow[] = folders.map((f, i) => ({
       id: i + 1,
-      name: s(f.name) || '묶음',
+      name: s(f.name) || '폴더',
       sort_order: i,
       default_width: null,
       default_height: null,

@@ -343,7 +343,7 @@ export function buildJob(project: Project, combo: Combination, count = combo.cou
   }
 }
 
-// ── 계획 (전체 / 부족분만 / 실패만) ─────────────────────────────────────────
+// ── 계획 (전체 / 부족한 것만 / 재생성 필요만) ─────────────────────────────────────────
 
 export type PlanMode = 'all' | 'missing' | 'failed'
 
@@ -371,7 +371,7 @@ export function planCount(project: Project, combo: Combination, mode: PlanMode, 
     const per = Math.max(1, Math.floor(opts.perMissing ?? 1))
     return missingFor(item, combo.target, opts.countUnreviewed) * per
   }
-  // 실패만: 재생성 필요 상태인 조합 — 실패한 장수와 부족한 장수 중 큰 쪽 (최소 1)
+  // 재생성 필요만: 재생성 필요 상태인 조합 — 실패한 장수와 부족한 장수 중 큰 쪽 (최소 1)
   if (itemStatus(item, combo.target) !== 'redo') return 0
   return Math.max(1, item?.failed ?? 0, missingFor(item, combo.target))
 }

@@ -380,7 +380,7 @@ export function MatrixView(props: { project: Project; onEdit: () => void; onExpo
   )
 }
 
-/** 아래 줄 "생성 계획"이 열 계획 — 아직 아무것도 안 만들었으면 전체, 실패만 남았으면 실패한 것만, 그 밖에는 부족한 것만 */
+/** 아래 줄 "생성 계획"이 열 계획 — 아직 아무것도 안 만들었으면 전체, 재생성 필요 조합만 남았으면 재생성 필요만, 그 밖에는 부족한 것만 */
 export function bottomPlan(actions: readonly NextAction[]): { plan: { mode: PlanMode; fill?: boolean }; main: boolean } {
   const gen = actions.find((a) => a.kind === 'generate' || a.kind === 'missing' || a.kind === 'redo')
   const plan: { mode: PlanMode; fill?: boolean } =

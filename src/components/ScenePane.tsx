@@ -126,9 +126,9 @@ function SceneEditor(props: { initial: Partial<Scene>; onClose: () => void }): R
             <TextInput label="이름" value={name} onChange={setName} placeholder="예: 해변 석양" />
           </label>
           <label className="flex flex-col gap-1 text-xs text-dim">
-            묶음
+            폴더
             <Select
-              label="묶음"
+              label="폴더"
               value={folderId ?? 0}
               options={[{ value: 0, label: '없음' }, ...folders.map((f) => ({ value: f.id, label: f.name }))]}
               onChange={(v) => setFolderId(v === 0 ? null : v)}
@@ -301,24 +301,24 @@ export function ScenePane(props: { bar: (sceneIds: number[], count: number, cost
           type="button"
           className="flex h-9 shrink-0 items-center gap-1 rounded-full border border-dashed border-line px-3 text-[13px] text-dim"
           onClick={() => {
-            const name = window.prompt('새 묶음 이름', '')
+            const name = window.prompt('새 폴더 이름', '')
             if (name !== null) setFilter(s.addFolder(name))
           }}
         >
           <FolderPlus size={15} />
-          묶음
+          폴더
         </button>
       </div>
 
       <div className="flex shrink-0 items-center gap-1 px-3 py-1.5 text-xs text-dim">
         {folder ? (
           <>
-            <span className="min-w-0 flex-1 truncate">묶음: {folder.name}</span>
+            <span className="min-w-0 flex-1 truncate">폴더: {folder.name}</span>
             <button
               type="button"
               className="h-10 rounded-md px-2 active:bg-raised"
               onClick={() => {
-                const name = window.prompt('묶음 이름', folder.name)
+                const name = window.prompt('폴더 이름', folder.name)
                 if (name !== null) s.renameFolder(folder.id, name)
               }}
             >
@@ -328,7 +328,7 @@ export function ScenePane(props: { bar: (sceneIds: number[], count: number, cost
               type="button"
               className="h-10 rounded-md px-2 text-danger active:bg-raised"
               onClick={() => {
-                if (!window.confirm(`"${folder.name}" 묶음을 삭제할까요? 안의 씬은 묶음 없음으로 옮깁니다.`)) return
+                if (!window.confirm(`"${folder.name}" 폴더를 삭제할까요? 안의 씬은 폴더 없음으로 옮깁니다.`)) return
                 s.deleteFolder(folder.id)
                 setFilter('all')
               }}

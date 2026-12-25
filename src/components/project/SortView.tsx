@@ -975,7 +975,7 @@ export function SortExportView(props: { project: Project }): ReactNode {
               </Field>
               {targetSwitch}
               <p className="break-all text-[11px] text-dim">
-                {target === 'gallery' ? `사진/NAIP/${folder}/ 에 저장합니다.` : `${folder}.zip 안의 ${folder}/ 폴더에 담습니다.`}{' '}
+                {target === 'gallery' ? `Pictures/NAIP/${folder}/ 에 저장합니다.` : `${folder}.zip 안의 ${folder}/ 폴더에 담습니다.`}{' '}
                 {preset
                   ? `"${preset.name}" 프리셋으로 바꿉니다 (메타데이터는 남지 않음).`
                   : p.exportStripMeta

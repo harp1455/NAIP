@@ -191,7 +191,7 @@ export function CurationSheet(props: {
               </Button>
             </div>
           )}
-          <Row label="재생성 필요" hint={'다시 만들 조합으로 표시 ("실패한 것만" 계획에 들어감)'}>
+          <Row label="재생성 필요" hint={'다시 만들 조합으로 표시 ("재생성 필요만" 계획에 들어감)'}>
             <Toggle label="재생성 필요" checked={!!item.redo} onChange={(on) => s.setRedo(p.id, key, on)} />
           </Row>
         </div>

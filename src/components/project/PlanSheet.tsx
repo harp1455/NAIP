@@ -1,4 +1,4 @@
-/** 생성 계획 — 전체 / 부족분만 / 실패만, 장수·예상 Anlas·시간·경고를 보고 대기열에 넣는다 */
+/** 생성 계획 — 전체 / 부족한 것만 / 재생성 필요만, 장수·예상 Anlas·시간·경고를 보고 대기열에 넣는다 */
 import { useMemo, useState, type ReactNode } from 'react'
 import { AlertTriangle, Info } from 'lucide-react'
 import { cx } from '../../lib/util'
@@ -16,7 +16,7 @@ import { Segmented } from './common'
 const MODES: { value: PlanMode; label: string }[] = [
   { value: 'all', label: '전체' },
   { value: 'missing', label: '부족한 것만' },
-  { value: 'failed', label: '실패한 것만' }
+  { value: 'failed', label: '재생성 필요만' }
 ]
 
 const MODE_HINT: Record<PlanMode, string> = {

@@ -223,6 +223,18 @@ describe('캐릭터 창의 두 화면', () => {
     expect(adv).toContain('이번 장 예시')
     expect(adv).not.toContain('이름순')
   })
+  it('창 제목은 끌어올리는 캐릭터 패널과 겹치지 않게 "출연 · 뽑기", 이번 장 예시 머리의 단추는 아이콘만', () => {
+    const s = useCharacters.getState()
+    if (!s.slots.some((x) => x.enabled)) {
+      s.toggleFixed(s.saveCharacter({ name: '서연', folderId: null, base: 'long hair', additional: '', detail: '', negative: '' }))
+    }
+    const adv = withCast(() => renderToString(createElement(CharacterSheet, { onClose: () => {}, initialTab: 'advanced' })))
+    expect(adv).toMatch(/<h2[^>]*>출연 · 뽑기<\/h2>/)
+    // 글자를 붙이면 360px에서 머리의 "1장째 · 1명"이 잘렸다
+    expect(adv).toContain('aria-label="처음부터 다시 뽑기"')
+    expect(adv).toContain('aria-label="다음 장 뽑기"')
+    expect(adv).not.toMatch(/>\s*(처음부터|다음 장)\s*</)
+  })
 })
 
 describe('창 머리를 끌어내려 닫기', () => {

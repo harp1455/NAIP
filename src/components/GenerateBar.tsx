@@ -281,9 +281,10 @@ export function GenerateBar(props: {
               style={{ width: `${pct}%` }}
             />
             <Square size={14} className="relative shrink-0 fill-current" />
-            {/* 진행 수가 먼저, 잘리지 않게 — 좁으면 "중지"가 줄어든다. 단계(생성 중·대기)는 아래 줄에 */}
-            <span className="relative shrink-0 font-mono tabular-nums">{progress}</span>
+            {/* "중지 2/3" — 수가 앞이면 "2/3에서 멈춤"으로 읽힌다. 수는 가는 글씨로 나누고 잘리지 않게(좁으면 "중지"가 줄어든다).
+                괄호는 360px에서 "중지"를 밀어내 넣지 않는다. 단계(생성 중·대기)는 아래 줄에 */}
             <span className="relative min-w-0 truncate">{g.stopping ? '멈추는 중' : '중지'}</span>
+            <span className="relative shrink-0 font-mono font-normal tabular-nums">{progress}</span>
           </button>
           {/* 생성 중에 지금 화면의 설정으로 다음 배치를 예약한다 */}
           <button

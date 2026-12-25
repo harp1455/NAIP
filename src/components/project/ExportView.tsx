@@ -198,7 +198,7 @@ export function ExportView(props: { project: Project }): ReactNode {
               {targetSwitch}
               <p className="text-[11px] text-dim">
                 {settings.target === 'gallery'
-                  ? '사진/NAIP 아래에 폴더째 저장합니다. 목록 파일은 안드로이드 규칙상 다운로드/NAIP 아래 같은 폴더에 저장됩니다.'
+                  ? 'Pictures/NAIP 아래에 폴더째 저장합니다. 목록 파일은 안드로이드 규칙상 Download/NAIP 아래 같은 폴더에 저장됩니다.'
                   : '폴더 구조와 목록 파일을 담은 ZIP 하나를 만듭니다.'}
               </p>
               <div className="rounded-lg border border-line bg-field px-3">

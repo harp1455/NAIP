@@ -24,7 +24,7 @@ export type NextAction =
   | { kind: 'review'; combos: number; images: number }
   /** 그림이 모자란 조합 n개 — 채택 + 대기·생성 중 + 고르지 않은 그림이 목표에 못 미침 ("부족한 것만", 고르지 않은 그림도 채운 것으로) */
   | { kind: 'missing'; combos: number }
-  /** 채택은 찼지만 "재생성 필요"로 표시한 조합 n개 ("실패한 것만" 계획) */
+  /** 채택은 찼지만 "재생성 필요"로 표시한 조합 n개 ("재생성 필요만" 계획) */
   | { kind: 'redo'; combos: number }
   /** 채택했지만 아직 내보내지 않은 그림 n장 (device: 저장할 곳이 갤러리 — ZIP으로만 받은 것도 센다) */
   | { kind: 'export'; images: number; device?: boolean }

@@ -648,7 +648,7 @@ export function CharacterEditor(props: { initial: Partial<Character>; onClose: (
           <FieldSection persistKey={keys.detail} title="디테일" hint="맨 뒤에 붙일 세부 묘사" summary={<Excerpt text={detail} />}>
             <TextArea label="캐릭터 디테일 프롬프트" rows={2} value={detail} onChange={setDetail} />
           </FieldSection>
-          <FieldSection persistKey={keys.negative} title="네거티브" hint="선택" summary={<Excerpt text={negative} />}>
+          <FieldSection persistKey={keys.negative} title="네거티브" hint="제외할 요소 (비워도 됨)" summary={<Excerpt text={negative} />}>
             <TextArea label="캐릭터 네거티브" rows={2} value={negative} onChange={setNegative} />
           </FieldSection>
 

@@ -106,8 +106,8 @@ describe('NAIS3 .nais import (real archive written by NAIS3)', () => {
       { id: 3, name: '숲', folderId: 2, prompt: 'forest', negative: '', size: { width: 1024, height: 1024 }, reserve: 0 }
     ])
     expect(line(report.notImported, '씬', '기본 해상도')?.items).toEqual(['야외 (1024×1024)'])
-    // NAIS3 1.0.33 은 묶음의 캐릭터 지정(character_ids)을 생성에 쓰지 않는다 — 씬 출연으로 옮기면 생성 캐릭터가 달라진다
-    expect(line(report.notImported, '씬', '묶음의 캐릭터 지정')?.items).toEqual(['야외'])
+    // NAIS3 1.0.33 은 씬 프리셋(NAIP 씬 폴더)의 캐릭터 지정(character_ids)을 생성에 쓰지 않는다 — 씬 출연으로 옮기면 생성 캐릭터가 달라진다
+    expect(line(report.notImported, '씬', '씬 폴더의 캐릭터 지정')?.items).toEqual(['야외'])
     expect(line(report.transformed, '씬', '출연 캐릭터로')).toBeUndefined()
     expect(line(report.transformed, '씬', '합계 예약')?.items).toEqual(['해변'])
   })

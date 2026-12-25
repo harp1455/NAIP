@@ -80,7 +80,7 @@ function actionLabel(a: NextAction): string | null {
     case 'missing':
       return `부족한 것만 생성 (${a.combos})`
     case 'redo':
-      return `실패한 것만 생성 (${a.combos})`
+      return `재생성 필요만 생성 (${a.combos})`
     case 'export':
       return `내보내기 (${a.images}장)`
     default:
