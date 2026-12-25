@@ -23,7 +23,7 @@ import type { Project } from '../project/types'
 import { CURSOR_DEVICE_KEYS, migrateCharacters, replaceCharacters, useCharacters } from '../stores/characters'
 import { useFragments } from '../stores/fragments'
 import { masksLoadFailed, useMasks } from '../stores/masks'
-import { usePrompt } from '../stores/prompt'
+import { PRESET_SWITCH_MODES, usePrompt, withParamDefaults } from '../stores/prompt'
 import { refsLoadFailed, useRefs } from '../stores/refs'
 import { useScenes } from '../stores/scenes'
 import { repairResolutionPrefs, useSettings } from '../stores/settings'
@@ -56,6 +56,35 @@ function safePatch(state: object, patch: Obj): Obj {
   for (const [k, v] of Object.entries(patch)) {
     if (typeof (state as Obj)[k] === 'function') continue
     out[k] = v
+  }
+  return out
+}
+
+/**
+ * 프롬프트 섹션을 스토어에 넣을 모양으로 — 앱을 열 때(persist merge)처럼 params 빈칸을 기본값으로 채우고,
+ * 지금 스토어에 없는 키와 형식이 틀린 값(손으로 고친 백업의 숫자 seed 등)은 넣지 않는다 (그 칸은 지금 값 그대로).
+ * 숫자 seed는 글자로 바꿔 넣는다 (생성이 seed.trim()을 부른다)
+ */
+function promptPatch(r: Obj): Obj {
+  const state = usePrompt.getState() as unknown as Obj
+  const out: Obj = {}
+  for (const [k, v] of Object.entries(r)) {
+    if (!(k in state)) continue
+    const cur = state[k]
+    if (k === 'params') {
+      if (isObj(v)) out.params = withParamDefaults(v)
+    } else if (k === 'seed') {
+      if (typeof v === 'string') out.seed = v
+      else if (typeof v === 'number' && Number.isSafeInteger(v) && v >= 0) out.seed = String(v)
+    } else if (k === 'count') {
+      if (typeof v === 'number' && Number.isInteger(v) && v >= 1) out.count = v
+    } else if (k === 'activePresetId') {
+      if (v === null || (typeof v === 'number' && Number.isFinite(v))) out.activePresetId = v
+    } else if (k === 'presetSwitch') {
+      if (PRESET_SWITCH_MODES.some((m) => m.value === v)) out.presetSwitch = v
+    } else if (cur === null || cur === undefined || (typeof v === typeof cur && Array.isArray(v) === Array.isArray(cur))) {
+      out[k] = v
+    }
   }
   return out
 }
@@ -343,7 +372,7 @@ export function applyRestorePlan(plan: RestorePlan): ApplyRestoreResult {
         repairResolutionPrefs()
         break
       case 'prompt':
-        usePrompt.setState(safePatch(usePrompt.getState(), r) as never)
+        usePrompt.setState(safePatch(usePrompt.getState(), promptPatch(r)) as never)
         break
       case 'presets':
         usePrompt.setState({ presets: r.presets as never })

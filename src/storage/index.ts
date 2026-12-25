@@ -64,8 +64,6 @@ export async function setStorageForTests(driver: SqlDriver, files: FileStore): P
   return s
 }
 
-export const isNativeStorage = native
-
 /** 기기 남은 공간과 앱이 쓰는 공간. 브라우저는 StorageManager 추정치 */
 export async function storageInfo(): Promise<StorageInfo> {
   if (native) {

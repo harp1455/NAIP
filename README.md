@@ -71,6 +71,9 @@ NovelAI 이미지 대량 출력용 안드로이드 앱. [NAIS3](https://github.c
 ## 설치 · 업데이트
 
 `Build APK` GitHub Actions 워크플로가 푸시마다 디버그 APK를 빌드하고, 커밋 메시지에 `[release]`가 있을 때만 **릴리스**(`build-번호`)로 올립니다.
+릴리스는 직전 릴리스의 커밋을 이은 커밋이고 `package.json` 버전이 직전 릴리스보다 클 때만 올라갑니다(`scripts/release.mjs`) —
+기능·저장소 스키마가 빠진 옛 브랜치의 빌드가 더 큰 번호로 업데이트에 뜨지 않게. 릴리스 노트는 직전 릴리스 다음 버전부터의 CHANGELOG 절입니다.
+앱도 번호만 크고 버전이 더 낮은 릴리스는 업데이트로 띄우지 않고 설정 탭 → 앱 업데이트에 경고만 보입니다.
 처음 한 번만 [Releases](../../releases/latest)에서 APK를 내려받아 설치하세요 (Android 10 이상).
 
 그다음부터는 앱이 열릴 때마다 최신 릴리스를 확인하고, 새 빌드가 있으면 화면 위에 "업데이트" 버튼을 띄웁니다.
@@ -113,23 +116,29 @@ Google은 등록하지 않은 개발자의 앱 설치를 단계적으로 막을 
 npm install
 npm run dev        # 브라우저에서 UI 개발 (NAI API는 CORS를 허용하므로 그대로 호출됨)
 npm test           # 단위 테스트
+npm run lint       # 훅 규칙·버려지는 Promise 검사 (eslint.config.js, CI에서도 돌림)
+npm run test:browser  # 실제 빌드를 Chromium 휴대폰 화면으로 여는 스모크 + 변환 점검 (처음 한 번 npx playwright install chromium)
 npm run apk        # 웹 빌드 → cap sync → android/app/build/outputs/apk/debug/app-debug.apk
 ```
 
 APK 빌드에는 JDK 21과 Android SDK(platform 35)가 필요합니다 (`ANDROID_HOME` 지정).
+`npm test`의 Java 시험(생성 서비스 순서·Keystore 저장소·`NativeLogic`)은 `javac`가 있을 때만 돌고, 없으면 건너뜁니다(skipped로 표시).
+CI는 JDK를 깐 뒤 돌립니다. 변환 점검만 따로 돌리려면 `node tests/convert.browser.cjs --preview`.
 
 구조: `src/nai/`(NAIS3에서 이식한 payload·모델·프리셋·Anlas·토크나이저), `src/stores/`(zustand 상태와 생성 큐),
 `src/storage/`(히스토리·대기열 저장소: SQL 계층, 파일 보관, 스키마, 예전 IndexedDB 옮기기), `src/backup/`(백업 형식·복원 계획·NAIS3 변환),
-`src/project/`(에셋 제작: 행렬·선별·이름 템플릿·변환·목록), `src/components/`(화면),
-`android/`(Capacitor 프로젝트 + 갤러리 저장/화면 켜짐 유지, Keystore 비밀값, SQLite·파일 저장소, SAF 파일 플러그인).
+`src/project/`(에셋 제작: 행렬·선별·이름 템플릿·변환·목록), `src/remote/`(R2 연결·서명·요청·올리기·사용량),
+`src/components/`(화면, R2 화면은 `components/remote/`),
+`android/`(Capacitor 프로젝트 + 갤러리 저장/화면 켜짐 유지, Keystore 비밀값, SQLite·파일 저장소, SAF 파일 플러그인,
+R2 요청을 웹뷰 CORS 없이 보내는 네이티브 HTTP, JVM에서 시험하는 순수 Java `NativeLogic`).
 브라우저 개발 빌드와 테스트는 같은 SQL을 sql.js(WASM)로 실행합니다.
 
 ## 알아 둘 점
 
 - 이전 버전에서 업데이트하면 처음 한 번 히스토리를 새 저장소로 옮깁니다(진행 화면 표시). 모두 옮기고 장수와 파일 크기를
   확인한 뒤에만 예전 데이터를 지우고, 중간에 꺼져도 다음에 이어서 합니다. 옮기는 동안 히스토리 크기만큼 빈 공간이 더 필요합니다.
-- 0.12.0(릴리스 `build-18`)으로 되돌릴 수 있지만 앱을 지우고 다시 설치해야 하고, 0.12.0은 새 백업·저장소를 읽지 못합니다.
-  자세한 내용은 [docs/DATA.md](docs/DATA.md#이전-버전으로-돌아가기)를 보세요.
+- 옛 버전으로 되돌리려면 앱을 지우고 다시 설치해야 합니다. 0.16 이하는 0.17부터의 히스토리 저장소(스키마 2)를 열지 못하고,
+  새 백업을 복원하면 모르는 칸(이미지 코드·R2·프로토콜 설정)을 버립니다. 자세한 내용은 [docs/DATA.md](docs/DATA.md#이전-버전으로-돌아가기)를 보세요.
 
 - 생성은 웹뷰 안에서 돌고, 백그라운드에서는 포그라운드 서비스가 프로세스를 붙잡아 둡니다.
   제조사 배터리 최적화가 강한 기기에서는 그래도 멈출 수 있으니, 그럴 때는 앱의 배터리 사용을 "제한 없음"으로 바꾸세요.
@@ -141,6 +150,13 @@ APK 빌드에는 JDK 21과 Android SDK(platform 35)가 필요합니다 (`ANDROID
 
 ## 라이선스
 
-GPL-3.0 (`LICENSE`). NAIS3 (© sunanakgo, GPL-3.0)의 코드, SDStudio (© sunho, MIT)의 V5 레퍼런스 규칙,
-@msgpack/msgpack (ISC), sql.js (MIT, 브라우저 개발 빌드의 히스토리 저장소), fflate (MIT, 백업 압축),
-Qwen 3.5 토크나이저 자료(Apache-2.0, `public/qwen35`)와 NAIA2.0 (DNT-LAB, GPL-3.0)의 한국어 태그 키워드 데이터를 포함합니다. NovelAI와는 무관합니다.
+GPL-3.0 (`LICENSE`). NovelAI와는 무관합니다. 다음을 포함합니다.
+
+- 코드: NAIS3 (© sunanakgo, GPL-3.0), SDStudio (© sunho, MIT)의 V5 레퍼런스 규칙
+- 라이브러리: React·react-dom·zustand (MIT), lucide-react (ISC), Capacitor (MIT), JSZip (MIT 또는 GPL-3.0), fflate·sql.js (MIT),
+  idb-keyval·@huggingface/tokenizers (Apache-2.0), @msgpack/msgpack (ISC), Android의 AndroidX·Apache Cordova (Apache-2.0)
+- 자료: T5 토크나이저 어휘(`public/t5_vocab.json`, Google T5, Apache-2.0, NAIS3에서), Qwen 3.5 토크나이저(Apache-2.0, `public/qwen35`),
+  단부루 태그(NAIS3 `tags.json`), e621 태그(e621 db export), NAIA2.0 (DNT-LAB, GPL-3.0)의 한국어 태그 키워드
+
+빌드는 앱에 들어가는 npm 패키지 전부의 라이선스 전문을 `THIRD_PARTY_NOTICES.txt`로 만들어 넣고(`scripts/third-party-notices.mjs`),
+앱의 설정 맨 아래 "오픈소스 라이선스"에서 볼 수 있습니다.

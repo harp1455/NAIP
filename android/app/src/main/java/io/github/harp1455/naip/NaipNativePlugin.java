@@ -306,55 +306,21 @@ public class NaipNativePlugin extends Plugin {
         }
     }
 
-    private static final java.util.regex.Pattern FORBIDDEN = java.util.regex.Pattern.compile("[\\\\/:*?\"<>|\\u0000-\\u001f]");
-    private static final java.util.regex.Pattern EDGES = java.util.regex.Pattern.compile("^[.\\s]+|[.\\s]+$");
-    private static final java.util.regex.Pattern EXTENSION = java.util.regex.Pattern.compile("\\.[A-Za-z0-9]{1,6}$");
-    /**
-     * 이름 한 단계의 한도 (UTF-8 바이트) — src/lib/native.ts EXPORT_NAME_BYTES와 같다. 앱이 계획한 이름(template.ts
-     * sanitizeName, 200바이트)은 잘리지 않고, 255바이트 한도에서 확장자와 대기 중 파일의 ".pending-…-" 몫이 남는다
-     */
-    private static final int NAME_BYTES = 200;
+    // 이름 정리 규칙은 NativeLogic에 있다 (Android 없이 시험한다 — tests/native-logic.test.ts)
 
-    /** 앞에서부터 UTF-8 maxBytes 안에 드는 만큼 (코드 포인트를 쪼개지 않음) */
-    static String utf8Prefix(String s, int maxBytes) {
-        int bytes = 0;
-        int i = 0;
-        while (i < s.length()) {
-            int cp = s.codePointAt(i);
-            int b = cp < 0x80 ? 1 : cp < 0x800 ? 2 : cp < 0x10000 ? 3 : 4;
-            if (bytes + b > maxBytes) break;
-            bytes += b;
-            i += Character.charCount(cp);
-        }
-        return s.substring(0, i);
-    }
-
-    /** 폴더 이름 한 단계 정리 — src/lib/native.ts cleanExportSegment와 같은 규칙 (금지 문자 → _, 앞뒤 점·공백, 200바이트). 비면 "" */
+    /** 폴더 이름 한 단계 정리 — src/lib/native.ts cleanExportSegment와 같은 규칙. 비면 "" */
     static String cleanSegment(String name) {
-        if (name == null) return "";
-        String s = EDGES.matcher(FORBIDDEN.matcher(name).replaceAll("_")).replaceAll("");
-        return EDGES.matcher(utf8Prefix(s, NAME_BYTES)).replaceAll("");
+        return NativeLogic.cleanSegment(name);
     }
 
-    /** 파일 이름 정리 — cleanSegment와 같되, 길면 확장자는 남기고 앞부분만 줄인다 (src/lib/native.ts cleanExportFileName) */
+    /** 파일 이름 정리 — 길면 확장자는 남기고 앞부분만 줄인다 (src/lib/native.ts cleanExportFileName) */
     static String cleanFileSegment(String name) {
-        if (name == null) return "";
-        String s = EDGES.matcher(FORBIDDEN.matcher(name).replaceAll("_")).replaceAll("");
-        java.util.regex.Matcher ext = EXTENSION.matcher(s);
-        if (!ext.find() || ext.start() == 0) return EDGES.matcher(utf8Prefix(s, NAME_BYTES)).replaceAll("");
-        return EDGES.matcher(utf8Prefix(s.substring(0, ext.start()), NAME_BYTES)).replaceAll("") + ext.group();
+        return NativeLogic.cleanFileSegment(name);
     }
 
     /** "a/b/c" → 단계마다 정리하고 빈 단계(.. 포함)는 뺀다 */
     static String cleanPath(String path) {
-        StringBuilder out = new StringBuilder();
-        for (String seg : path.split("/")) {
-            String c = cleanSegment(seg);
-            if (c.isEmpty()) continue;
-            if (out.length() > 0) out.append('/');
-            out.append(c);
-        }
-        return out.toString();
+        return NativeLogic.cleanPath(path);
     }
 
     /**
@@ -761,17 +727,14 @@ public class NaipNativePlugin extends Plugin {
                     outHeaders.put(e.getKey().toLowerCase(Locale.ROOT), String.join(",", e.getValue()));
                 }
                 String text = "";
+                boolean truncated = false;
                 if (!"HEAD".equals(method)) {
                     InputStream in = status >= 400 ? c.getErrorStream() : c.getInputStream();
                     if (in != null) {
                         try (InputStream src = in) {
-                            ByteArrayOutputStream buf = new ByteArrayOutputStream();
-                            byte[] chunk = new byte[8192];
-                            for (int n; (n = src.read(chunk)) > 0;) {
-                                if (buf.size() + n > MAX_RESPONSE_BYTES) break;
-                                buf.write(chunk, 0, n);
-                            }
-                            text = new String(buf.toByteArray(), StandardCharsets.UTF_8);
+                            NativeLogic.Capped read = NativeLogic.readCapped(src, MAX_RESPONSE_BYTES);
+                            text = new String(read.bytes, StandardCharsets.UTF_8);
+                            truncated = read.truncated;
                         }
                     }
                 }
@@ -779,6 +742,8 @@ public class NaipNativePlugin extends Plugin {
                 result.put("status", status);
                 result.put("headers", outHeaders);
                 result.put("body", text);
+                // 한도를 넘어 잘린 본문 — JS가 반쪽 XML을 온전한 응답으로 읽지 않게 알린다
+                if (truncated) result.put("truncated", true);
                 call.resolve(result);
             } catch (java.net.SocketTimeoutException e) {
                 call.reject("request timed out", "Timeout");

@@ -168,18 +168,8 @@ export async function listMeta(limit: number, beforeId?: number): Promise<Histor
   return (await repo()).list({}, limit, beforeId)
 }
 
-/** 필터에 맞는 전체 목록 (최신순) */
-export async function listFiltered(filter: { fav: true } | { sceneId: number }): Promise<HistoryMeta[]> {
-  return (await repo()).list('fav' in filter ? { fav: true } : { sceneId: filter.sceneId }, Number.MAX_SAFE_INTEGER)
-}
-
 export async function getMeta(id: number): Promise<HistoryMeta | null> {
   return (await repo()).get(id)
-}
-
-/** 아직 저장하지 않은 이미지 (최신순, limit장씩). beforeId를 주면 그보다 오래된 것부터 */
-export async function listUnsaved(limit: number, beforeId?: number): Promise<HistoryMeta[]> {
-  return (await repo()).list({ unsaved: true }, limit, beforeId)
 }
 
 export async function putMeta(meta: HistoryMeta): Promise<void> {
@@ -196,21 +186,9 @@ export async function oldestIds(n: number): Promise<number[]> {
   return (await repo()).oldestIds(n)
 }
 
-export async function countImages(): Promise<number> {
-  return (await repo()).count({})
-}
-
 /** 원본 이미지 (휴대폰은 파일을 웹뷰 주소로 읽는다 — base64 왕복 없음) */
 export async function getBlob(id: number, mime = 'image/png'): Promise<Blob | null> {
   return (await repo()).readOriginal(id, mime)
-}
-
-export async function deleteImages(ids: number[]): Promise<void> {
-  await (await repo()).remove(ids)
-}
-
-export async function clearImages(): Promise<void> {
-  await (await repo()).clear()
 }
 
 /** zustand persist용 KV (레퍼런스 이미지처럼 localStorage 한도를 넘는 상태) */

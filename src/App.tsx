@@ -16,7 +16,7 @@ import { useSource } from './stores/source'
 import { useDirector } from './stores/director'
 import { useImporter } from './stores/importer'
 import { useSaver } from './stores/saver'
-import { CURRENT_BUILD, useUpdate } from './stores/update'
+import { releaseKind, useUpdate } from './stores/update'
 import { SaveSheet } from './components/SaveSheet'
 import { ImportSheet } from './components/ImportSheet'
 import { CastDrawer } from './components/CastDrawer'
@@ -116,7 +116,7 @@ function UpdateBanner(): ReactNode {
   const u = useUpdate()
   // 생성·R2 올리기·내보내기 중에는 설치하지 않는다 (설치하면 앱이 다시 시작돼 그 일이 끊긴다)
   const work = useWorkBusy()
-  if (!u.info || u.info.build <= CURRENT_BUILD || u.dismissed) return null
+  if (!u.info || releaseKind(u.info) !== 'newer' || u.dismissed) return null
   const downloading = u.status === 'downloading'
   return (
     <div className="flex shrink-0 items-center gap-2 border-b border-line bg-accent/15 py-1.5 pl-3 pr-1 text-xs">

@@ -322,25 +322,6 @@ export function migrateCharacters(raw: unknown): CharactersData {
   }
 }
 
-/** 백업용 — 지금 형식 그대로 (불러올 때는 migrateCharacters를 거친다) */
-export function exportCharacters(): CharactersData & { version: number } {
-  const s = useCharacters.getState()
-  return {
-    version: CHARACTERS_VERSION,
-    folders: s.folders,
-    characters: s.characters,
-    slots: s.slots,
-    options: s.options,
-    cursors: s.cursors,
-    castSets: s.castSets
-  }
-}
-
-/** 백업 불러오기 — 예전 형식(prompt 한 칸·cast)도 받는다 */
-export function importCharacters(raw: unknown): void {
-  replaceCharacters(migrateCharacters(raw) as unknown as Record<string, unknown>)
-}
-
 /** 저장된 cursorEpoch (없거나 깨졌으면 0) */
 export function cursorEpochOf(s: { cursorEpoch?: unknown } = useCharacters.getState()): number {
   const v = s.cursorEpoch

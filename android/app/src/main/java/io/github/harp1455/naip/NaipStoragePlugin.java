@@ -118,17 +118,9 @@ public class NaipStoragePlugin extends Plugin {
         }
     }
 
-    private static String head(String sql) {
-        String s = sql.trim();
-        int end = 0;
-        while (end < s.length() && Character.isLetter(s.charAt(end))) end++;
-        return s.substring(0, end).toUpperCase(Locale.ROOT);
-    }
-
-    /** 문장 하나 실행 → 바뀐 행 수 */
+    /** 문장 하나 실행 → 바뀐 행 수 (문장 종류는 NativeLogic.changesRows — 앞 주석은 건너뛴다) */
     private static int run(SQLiteDatabase d, String sql, JSONArray params) throws JSONException {
-        String h = head(sql);
-        if (h.equals("INSERT") || h.equals("REPLACE") || h.equals("UPDATE") || h.equals("DELETE")) {
+        if (NativeLogic.changesRows(sql)) {
             SQLiteStatement st = d.compileStatement(sql);
             try {
                 bindAll(st, params);
