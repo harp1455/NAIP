@@ -144,14 +144,48 @@ export async function resizeToPngBase64(
   return stripDataUrl(c.toDataURL('image/png'))
 }
 
-export async function makeThumb(src: string | Blob, side = 320): Promise<string> {
+/** 썸네일 크기 — 긴 변을 side로 (더 작으면 그대로) */
+export function thumbSize(width: number, height: number, side: number): { width: number; height: number } {
+  const scale = Math.min(1, side / Math.max(width, height))
+  return { width: Math.max(1, Math.round(width * scale)), height: Math.max(1, Math.round(height * scale)) }
+}
+
+/**
+ * 썸네일로 그릴 그림. Blob이면 createImageBitmap으로 화면 스레드 밖에서 풀고, PNG는 머리에서 크기를 읽어
+ * 줄이기까지 맡긴다 (받은 원본마다 2MB PNG를 화면 스레드에서 풀면 장마다 0.1초쯤 멈췄다). 못 쓰면 예전처럼 <img>로
+ */
+async function thumbSource(
+  src: string | Blob,
+  side: number
+): Promise<{ image: CanvasImageSource; width: number; height: number; close: () => void }> {
+  if (typeof src !== 'string' && typeof createImageBitmap === 'function') {
+    try {
+      const head = pngHeader(new Uint8Array(await src.slice(0, 32).arrayBuffer()))
+      if (head) {
+        const t = thumbSize(head.width, head.height, side)
+        const bmp = await createImageBitmap(src, { resizeWidth: t.width, resizeHeight: t.height, resizeQuality: 'high' })
+        return { image: bmp, ...t, close: () => bmp.close() }
+      }
+      const bmp = await createImageBitmap(src)
+      return { image: bmp, ...thumbSize(bmp.width, bmp.height, side), close: () => bmp.close() }
+    } catch {
+      // 오래된 웹뷰 등 — 아래의 예전 방식으로
+    }
+  }
   const img = await loadImage(src)
-  const scale = Math.min(1, side / Math.max(img.naturalWidth, img.naturalHeight))
-  const w = Math.max(1, Math.round(img.naturalWidth * scale))
-  const h = Math.max(1, Math.round(img.naturalHeight * scale))
+  return { image: img, ...thumbSize(img.naturalWidth, img.naturalHeight, side), close: () => {} }
+}
+
+export async function makeThumb(src: string | Blob, side = 320): Promise<string> {
+  const t = await thumbSource(src, side)
+  const { width: w, height: h } = t
   const [c, ctx] = canvasOf(w, h)
   ctx.imageSmoothingQuality = 'high'
-  ctx.drawImage(img, 0, 0, w, h)
+  try {
+    ctx.drawImage(t.image, 0, 0, w, h)
+  } finally {
+    t.close()
+  }
   // JPEG에는 알파가 없어 투명한 곳이 검게 된다 — 투명 배경 그림이면 체크무늬 위에 합친다 (보통 그림은 그대로)
   try {
     const data = ctx.getImageData(0, 0, w, h)
