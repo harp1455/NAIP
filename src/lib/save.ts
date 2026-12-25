@@ -5,7 +5,7 @@
 import * as db from './db'
 import type { HistoryMeta } from './db'
 import { STRIP_CONCURRENCY, stripMetadata } from './strip'
-import { cleanFileName, imageExt, isNative, saveToGallery } from './native'
+import { cleanFileName, imageExt, isNative, saveToGallery, type GallerySaved } from './native'
 import { assignName, bumpCounters, startPlan, type NameOptions, type NamePlan } from './saveNames'
 import { getStorage } from '../storage'
 import { saveStoredToGallery } from '../storage/export'
@@ -38,14 +38,18 @@ export function isMissingOriginalRejection(e: unknown): boolean {
   return e instanceof Error && e.message.includes('원본 파일이 없습니다')
 }
 
-/** 한 장을 저장하고 Pictures/NAIP 아래 경로를 돌려준다 */
-async function saveOne(m: HistoryMeta, name: string, opts: SaveOptions): Promise<string> {
-  let ext: string
+/**
+ * 한 장을 저장하고 Pictures/NAIP 아래 실제 경로를 돌려준다 — 같은 이름이 있으면 기기가 "이름 (1).png"처럼 바꾸므로
+ * 기록·안내에는 바란 이름이 아니라 실제 이름을 쓴다 (웹의 내려받기는 실제 이름을 모르니 바란 이름)
+ */
+async function saveOne(m: HistoryMeta, name: string, opts: SaveOptions): Promise<GallerySaved> {
+  let fileName: string
+  let saved: GallerySaved | null | undefined
   if (isNative && !opts.strip) {
     // 메타데이터를 남길 때는 원본 파일을 그대로 복사한다 (웹뷰로 읽어 오지 않는다)
-    ext = imageExt(m.mime)
+    fileName = `${name}.${imageExt(m.mime)}`
     try {
-      await saveStoredToGallery(m.id, m.mime, `${name}.${ext}`, opts.folder || undefined)
+      saved = await saveStoredToGallery(m.id, m.mime, fileName, opts.folder || undefined)
     } catch (e) {
       throw isMissingOriginalRejection(e) ? new MissingOriginalError() : e
     }
@@ -53,10 +57,10 @@ async function saveOne(m: HistoryMeta, name: string, opts: SaveOptions): Promise
     const original = await db.getBlob(m.id, m.mime)
     if (!original) throw new MissingOriginalError()
     const blob = opts.strip ? await stripMetadata(original) : original
-    ext = imageExt(blob.type)
-    await saveToGallery(blob, `${name}.${ext}`, opts.folder || undefined)
+    fileName = `${name}.${imageExt(blob.type)}`
+    saved = await saveToGallery(blob, fileName, opts.folder || undefined)
   }
-  return `${opts.folder ? `${opts.folder}/` : ''}${name}.${ext}`
+  return saved ?? { name: fileName, path: `${opts.folder ? `${opts.folder}/` : ''}${fileName}`, renamed: false }
 }
 
 /**
@@ -80,6 +84,8 @@ export interface SaveHooks {
   /** id들의 메타데이터 (지워진 것은 빠져도 된다) */
   load: (ids: number[]) => Promise<HistoryMeta[]>
   onSaved?: (id: number, path: string) => void
+  /** 같은 이름의 파일이 있어 기기가 이름을 바꿔 저장한 장 (path는 실제 경로) */
+  onRenamed?: (id: number, path: string) => void
   /** 히스토리에서 지워져 저장할 수 없는 장 */
   onGone?: (id: number) => void
   /** 원본 파일이 없어 저장할 수 없는 장 — 주면 그 장만 건너뛰고 나머지를 이어서 저장한다 (안 주면 실패로 멈춘다) */
@@ -125,9 +131,9 @@ export async function saveImages(
     const lane = async (): Promise<void> => {
       while (!failure && next < jobs.length) {
         const { m, name } = jobs[next++]
-        let path: string
+        let saved: GallerySaved
         try {
-          path = await saveOne(m, name, opts)
+          saved = await saveOne(m, name, opts)
         } catch (e) {
           if (e instanceof MissingOriginalError && hooks.onMissing) {
             hooks.onMissing(m.id)
@@ -137,9 +143,11 @@ export async function saveImages(
           return
         }
         // 파일은 저장됐다 — 아래 기록이 실패해도 다시 저장하지 않는다
+        const path = saved.path
         done.set(m.id, path)
         const bumped = bumpCounters(useSettings.getState().nameCounters, plan.counters.get(m.id))
         if (bumped) useSettings.getState().patch({ nameCounters: bumped })
+        if (saved.renamed) hooks.onRenamed?.(m.id, path)
         hooks.onSaved?.(m.id, path)
         try {
           await useHistory.getState().markSaved(m.id, path)
@@ -166,16 +174,19 @@ let quickChain: Promise<unknown> = Promise.resolve()
 const quickBusy = new Set<number>()
 
 /**
- * 한 장을 지난 저장 설정(폴더·이름·메타데이터)으로 바로 저장하고 경로를 돌려준다.
- * 이미 저장 중인 장이면 null (두 번 눌러도 한 번만 저장)
+ * 한 장을 지난 저장 설정(폴더·이름·메타데이터)으로 바로 저장하고 실제 경로를 돌려준다.
+ * 이미 저장 중인 장이면 null (두 번 눌러도 한 번만 저장). 기기가 이름을 바꿨으면 onRenamed
  */
-export function quickSave(meta: HistoryMeta, opts: SaveOptions): Promise<string | null> {
+export function quickSave(meta: HistoryMeta, opts: SaveOptions, onRenamed?: (path: string) => void): Promise<string | null> {
   if (quickBusy.has(meta.id)) return Promise.resolve(null)
   quickBusy.add(meta.id)
   const run = quickChain.then(async () => {
     const plan = startPlan(opts, useSettings.getState().nameCounters, 1)
     const done = new Map<number, string>()
-    const failure = await saveImages([meta.id], opts, plan, done, { load: async () => [meta] })
+    const failure = await saveImages([meta.id], opts, plan, done, {
+      load: async () => [meta],
+      ...(onRenamed ? { onRenamed: (_id: number, path: string) => onRenamed(path) } : {})
+    })
     if (failure && !done.has(meta.id)) throw failure
     return done.get(meta.id) ?? null
   })
@@ -194,8 +205,9 @@ export async function quickSaveOrOpen(meta: HistoryMeta, sheet = false): Promise
     return
   }
   try {
-    const path = await quickSave(meta, opts)
-    if (path) toast(`저장했습니다: ${path}`)
+    let renamed = false
+    const path = await quickSave(meta, opts, () => (renamed = true))
+    if (path) toast(renamed ? `같은 이름이 있어 이름을 바꿔 저장했습니다: ${path}` : `저장했습니다: ${path}`)
   } catch (e) {
     toast(`저장하지 못했습니다: ${(e as Error).message}`, true)
   }

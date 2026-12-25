@@ -1,5 +1,14 @@
 import { stripMetadata } from '../lib/strip'
-import { cleanFileName, isNative, saveToGallery } from '../lib/native'
+import {
+  cleanExportFileName,
+  cleanFileName,
+  cleanFolderPath,
+  isNative,
+  OverwriteDeniedError,
+  saveToGallery,
+  type GallerySaved,
+  type NativeSaved
+} from '../lib/native'
 import { getStorage } from './index'
 import { originalPath } from './history-repo'
 import { NaipStorage } from './native'
@@ -9,30 +18,65 @@ import { NaipStorage } from './native'
  * 메타데이터를 지워야 할 때는 그림을 다시 만들어야 하므로 부르는 쪽이 예전처럼 Blob으로 처리한다.
  */
 
-/** 갤러리(Pictures/NAIP[/폴더])에 저장. image는 웹에서의 대체 경로와 MIME에 쓴다 */
+/** 갤러리(Pictures/NAIP[/폴더])에 저장하고 실제 이름·경로를 돌려준다 (웹은 null). image는 웹에서의 대체 경로와 MIME에 쓴다 */
 export async function saveHistoryImageToGallery(
   id: number,
   image: Blob,
   fileName: string,
   folder?: string,
   opts: { strip?: boolean } = {}
-): Promise<void> {
+): Promise<GallerySaved | null> {
   // 메타데이터를 지울 때는 그림을 다시 만들어 저장한다 (원본 파일을 그대로 복사하면 프롬프트 등이 남는다)
   if (opts.strip) return saveToGallery(await stripMetadata(image), fileName.replace(/\.[^.]+$/, '.png'), folder)
   if (!isNative) return saveToGallery(image, fileName, folder)
-  await saveStoredToGallery(id, image.type || 'image/png', fileName, folder)
+  return saveStoredToGallery(id, image.type || 'image/png', fileName, folder)
 }
 
-/** 원본 파일을 그대로 갤러리에 저장 (휴대폰 전용) */
-export async function saveStoredToGallery(id: number, mime: string, fileName: string, folder?: string): Promise<void> {
+/** 원본 파일을 그대로 갤러리에 저장하고 실제 이름·경로를 돌려준다 (휴대폰 전용) */
+export async function saveStoredToGallery(id: number, mime: string, fileName: string, folder?: string): Promise<GallerySaved> {
   await getStorage()
   const sub = folder ? cleanFileName(folder) : ''
-  await NaipStorage.saveFileToGallery({
+  const r = await NaipStorage.saveFileToGallery({
     path: originalPath(id, mime),
     fileName,
     mimeType: mime,
     ...(sub ? { folder: sub } : {})
   })
+  // 실제로 붙은 이름 (못 받으면 바란 이름으로 본다)
+  const name = typeof r?.name === 'string' && r.name ? r.name : fileName
+  return { name, path: typeof r?.path === 'string' && r.path ? r.path : `${sub ? `${sub}/` : ''}${name}`, renamed: name !== fileName }
+}
+
+/**
+ * 원본 파일을 그대로 Pictures/NAIP/폴더…/이름 으로 (휴대폰 전용) — lib/native saveImageAt과 같은 이름·폴더 정리와 덮어쓰기,
+ * 그림을 base64로 웹뷰를 거쳐 넘기지 않는다 (프로젝트 내보내기에서 변환·메타데이터 지우기가 없을 때). bytes = 복사한 크기
+ */
+export async function saveStoredImageAt(
+  id: number,
+  mime: string,
+  folderPath: string,
+  fileName: string,
+  overwrite = false
+): Promise<NativeSaved & { bytes?: number }> {
+  if (!isNative) throw new Error('휴대폰 앱에서만 저장할 수 있습니다')
+  await getStorage()
+  const path = cleanFolderPath(folderPath)
+  const name = cleanExportFileName(fileName)
+  try {
+    const r = await NaipStorage.saveFileToGallery({ path: originalPath(id, mime), fileName: name, mimeType: mime, folderPath: path, overwrite })
+    return {
+      uri: r.uri,
+      name: r.name ?? name,
+      path: r.path ?? `${path ? `${path}/` : ''}${r.name ?? name}`,
+      overwritten: !!r.overwritten,
+      renamed: !!r.renamed,
+      ...(typeof r.bytes === 'number' ? { bytes: r.bytes } : {})
+    }
+  } catch (e) {
+    const err = e as { code?: string; message?: string }
+    if (err?.code === 'OVERWRITE_DENIED') throw new OverwriteDeniedError(err.message ?? 'overwrite denied')
+    throw e
+  }
 }
 
 /** 원본 파일을 클립보드로 (휴대폰 전용) */

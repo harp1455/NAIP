@@ -36,6 +36,14 @@ function exclusive<T>(fn: () => Promise<T>): Promise<T> {
   return run
 }
 
+/**
+ * 메타데이터 하나를 읽고-고쳐-쓰기를 즐겨찾기·저장 표시와 같은 차례에서 한다 (project/assign.ts 분류 표시).
+ * 이 차례 밖에서 읽고 쓰면 그 사이에 누른 즐겨찾기나 남긴 저장 표시를 옛 meta로 덮어 지운다
+ */
+export function historyWrite<T>(fn: () => Promise<T>): Promise<T> {
+  return exclusive(fn)
+}
+
 /** 뷰어가 넘겨 보는 목록 — 히스토리 탭(필터 적용)에서 열었는지, 결과 탭(최근 목록)에서 열었는지 */
 export type ViewSource = 'history' | 'recent'
 

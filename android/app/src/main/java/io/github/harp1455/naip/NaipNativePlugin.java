@@ -40,6 +40,8 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 /**
  * 웹뷰에서 할 수 없는 일을 맡는다 (src/lib/native.ts 와 짝):
@@ -61,6 +63,12 @@ import java.util.Map;
  */
 @CapacitorPlugin(name = "NaipNative")
 public class NaipNativePlugin extends Plugin {
+
+    /**
+     * 갤러리 저장·클립보드 복사는 여기서 한 줄로 한다 — Capacitor 플러그인 스레드(모든 플러그인이 함께 씀)에서 base64를 풀고
+     * 파일을 쓰면 그동안 다른 플러그인 호출(DB 조회·알림 갱신)이 밀린다. 한 줄이라 저장 순서(덮어쓰기·이름 겹침)는 그대로다
+     */
+    private final ExecutorService io = Executors.newSingleThreadExecutor();
 
     /**
      * 생성 서비스를 띄우고 내리는 결정은 GenerationJob 이 한 잠금 안에서 한다 (플러그인 스레드의 startJob/stopJob 과
@@ -179,21 +187,23 @@ public class NaipNativePlugin extends Plugin {
         }
         String sub = path != null ? cleanPath(path) : (folder != null ? folder : "");
         String relative = Environment.DIRECTORY_PICTURES + "/NAIP" + (sub.isEmpty() ? "" : "/" + sub);
-        try {
-            JSObject result = writeMedia(
-                MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY),
-                relative,
-                path != null ? cleanFileSegment(fileName) : fileName,
-                mimeType,
-                Base64.decode(base64, Base64.DEFAULT),
-                overwrite
-            );
-            call.resolve(result);
-        } catch (OverwriteDenied e) {
-            call.reject(e.getMessage(), "OVERWRITE_DENIED", e);
-        } catch (Exception e) {
-            call.reject("save failed: " + e.getMessage(), e);
-        }
+        io.execute(() -> {
+            try {
+                JSObject result = writeMedia(
+                    MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY),
+                    relative,
+                    path != null ? cleanFileSegment(fileName) : fileName,
+                    mimeType,
+                    Base64.decode(base64, Base64.DEFAULT),
+                    overwrite
+                );
+                call.resolve(result);
+            } catch (OverwriteDenied e) {
+                call.reject(e.getMessage(), "OVERWRITE_DENIED", e);
+            } catch (Exception e) {
+                call.reject("save failed: " + e.getMessage(), e);
+            }
+        });
     }
 
     // ── Phase 5: 내보내기 저장 도우미 ─────────────────────────────────────────
@@ -261,7 +271,7 @@ public class NaipNativePlugin extends Plugin {
      * "P/minji/x.png"가 있으면 "P/Minji/x.png"는 같은 파일이다. listSaved·내보내기 계획과 같은 기준).
      * 없으면 null (권한 없이 보이는 것은 이 앱 것뿐)
      */
-    private Uri findOwn(ContentResolver resolver, Uri collection, String relative, String fileName) {
+    private static Uri findOwn(ContentResolver resolver, Uri collection, String relative, String fileName) {
         String rel = relative.endsWith("/") ? relative : relative + "/";
         try (
             Cursor c = resolver.query(
@@ -305,11 +315,16 @@ public class NaipNativePlugin extends Plugin {
         return r;
     }
 
+    /** 새 항목에 쓸 내용 — 바이트 배열이나 앱 전용 폴더의 파일 (NaipStoragePlugin.saveFileToGallery) */
+    interface MediaSource {
+        void writeTo(OutputStream out) throws Exception;
+    }
+
     /**
      * 새 항목을 대기 상태로 만들어 내용을 다 쓰고 공개한다. 도중에 실패하면 만든 항목을 지우고 예외를 그대로 던진다
      * (반쯤 쓴·숨은 항목을 남기지 않는다 — 공개 실패도 성공으로 돌려주지 않는다)
      */
-    private static Uri insertPublished(ContentResolver resolver, Uri collection, String relative, String fileName, String mimeType, byte[] data)
+    private static Uri insertPublished(ContentResolver resolver, Uri collection, String relative, String fileName, String mimeType, MediaSource data)
         throws Exception {
         ContentValues values = new ContentValues();
         values.put(MediaStore.MediaColumns.DISPLAY_NAME, fileName);
@@ -321,11 +336,12 @@ public class NaipNativePlugin extends Plugin {
         try {
             try (OutputStream out = resolver.openOutputStream(uri)) {
                 if (out == null) throw new IllegalStateException("cannot open output stream");
-                out.write(data);
+                data.writeTo(out);
             }
             ContentValues publish = new ContentValues();
             publish.put(MediaStore.MediaColumns.IS_PENDING, 0);
-            resolver.update(uri, publish, null, null);
+            // 공개되지 않으면 대기 상태로 남아 갤러리에 보이지 않는다 — 실패로 본다 (아래에서 지운다)
+            if (resolver.update(uri, publish, null, null) < 1) throw new IllegalStateException("MediaStore publish failed");
         } catch (Exception e) {
             try {
                 resolver.delete(uri, null, null);
@@ -346,8 +362,20 @@ public class NaipNativePlugin extends Plugin {
      */
     private JSObject writeMedia(Uri collection, String relative, String fileName, String mimeType, byte[] data, boolean overwrite)
         throws Exception {
+        return writeMedia(getContext().getContentResolver(), collection, relative, fileName, mimeType, (out) -> out.write(data), overwrite);
+    }
+
+    /** writeMedia와 같고 내용을 MediaSource에서 쓴다 (NaipStoragePlugin이 앱 전용 폴더의 파일을 그대로 복사할 때) */
+    static JSObject writeMedia(
+        ContentResolver resolver,
+        Uri collection,
+        String relative,
+        String fileName,
+        String mimeType,
+        MediaSource data,
+        boolean overwrite
+    ) throws Exception {
         if (fileName.isEmpty()) throw new IllegalArgumentException("empty file name");
-        ContentResolver resolver = getContext().getContentResolver();
         String rel = relative.endsWith("/") ? relative : relative + "/";
         String pictures = Environment.DIRECTORY_PICTURES + "/NAIP/";
         String downloads = Environment.DIRECTORY_DOWNLOADS + "/NAIP/";
@@ -465,30 +493,32 @@ public class NaipNativePlugin extends Plugin {
             call.reject("base64 is required");
             return;
         }
-        try {
-            File dir = new File(getContext().getCacheDir(), "clipboard");
-            if (!dir.exists() && !dir.mkdirs()) throw new IllegalStateException("cannot create cache dir");
-            // 이전에 복사한 파일은 지운다 (붙여 넣는 앱이 읽는 중일 수 있어 가장 최근 것은 남긴다)
-            File[] old = dir.listFiles();
-            if (old != null && old.length > 1) {
-                java.util.Arrays.sort(old, (a, b) -> Long.compare(b.lastModified(), a.lastModified()));
-                for (int i = 1; i < old.length; i++) old[i].delete();
+        io.execute(() -> {
+            try {
+                File dir = new File(getContext().getCacheDir(), "clipboard");
+                if (!dir.exists() && !dir.mkdirs()) throw new IllegalStateException("cannot create cache dir");
+                // 이전에 복사한 파일은 지운다 (붙여 넣는 앱이 읽는 중일 수 있어 가장 최근 것은 남긴다)
+                File[] old = dir.listFiles();
+                if (old != null && old.length > 1) {
+                    java.util.Arrays.sort(old, (a, b) -> Long.compare(b.lastModified(), a.lastModified()));
+                    for (int i = 1; i < old.length; i++) old[i].delete();
+                }
+                String ext = "image/webp".equals(mimeType) ? ".webp" : ".png";
+                File file = new File(dir, "NAIP_" + System.currentTimeMillis() + ext);
+                try (OutputStream out = new FileOutputStream(file)) {
+                    out.write(Base64.decode(base64, Base64.DEFAULT));
+                }
+                Uri uri = FileProvider.getUriForFile(getContext(), getContext().getPackageName() + ".fileprovider", file);
+                ClipData clip = ClipData.newUri(getContext().getContentResolver(), "NAIP image", uri);
+                ClipboardManager clipboard = getContext().getSystemService(ClipboardManager.class);
+                if (clipboard == null) throw new IllegalStateException("clipboard unavailable");
+                // 시스템이 붙여 넣는 앱에 이 주소를 읽을 권한을 넘겨준다 (FileProvider grantUriPermissions)
+                clipboard.setPrimaryClip(clip);
+                call.resolve();
+            } catch (Exception e) {
+                call.reject("copy failed: " + e.getMessage(), e);
             }
-            String ext = "image/webp".equals(mimeType) ? ".webp" : ".png";
-            File file = new File(dir, "NAIP_" + System.currentTimeMillis() + ext);
-            try (OutputStream out = new FileOutputStream(file)) {
-                out.write(Base64.decode(base64, Base64.DEFAULT));
-            }
-            Uri uri = FileProvider.getUriForFile(getContext(), getContext().getPackageName() + ".fileprovider", file);
-            ClipData clip = ClipData.newUri(getContext().getContentResolver(), "NAIP image", uri);
-            ClipboardManager clipboard = getContext().getSystemService(ClipboardManager.class);
-            if (clipboard == null) throw new IllegalStateException("clipboard unavailable");
-            // 시스템이 붙여 넣는 앱에 이 주소를 읽을 권한을 넘겨준다 (FileProvider grantUriPermissions)
-            clipboard.setPrimaryClip(clip);
-            call.resolve();
-        } catch (Exception e) {
-            call.reject("copy failed: " + e.getMessage(), e);
-        }
+        });
     }
 
     @PluginMethod

@@ -10,9 +10,10 @@
  * - zip: 폴더 구조를 그대로 담은 ZIP 하나 (휴대폰은 저장할 곳을 고르고, 브라우저는 내려받기)
  */
 import * as db from '../lib/db'
-import { listSavedImages, OverwriteDeniedError, saveImageAt, saveTextAt } from '../lib/native'
+import { isNative, listSavedImages, OverwriteDeniedError, saveImageAt, saveTextAt } from '../lib/native'
 import { stripMetadata } from '../lib/strip'
 import { createFile } from '../backup/files'
+import { saveStoredImageAt } from '../storage/export'
 import { BufferedSink } from '../backup/io'
 import { writeZip, type ZipEntryInput } from '../backup/zip/writer'
 import { FORMAT_EXT, convertInWorker, formatBytes, type ConvertResult } from './convert'
@@ -101,7 +102,7 @@ function joinPath(folder: string, file: string): string {
 }
 
 /** 보낸 프롬프트 (메인 | 캐릭터: 프롬프트 …) — 목록의 prompt 열 */
-function sentPrompt(m: db.HistoryMeta): string {
+function sentPrompt(m: Pick<db.HistoryMeta, 'prompt' | 'sent'>): string {
   const sent = m.sent
   if (!sent) return m.prompt
   return [sent.prompt, ...sent.chars.map((c) => (c.name ? `${c.name}: ${c.prompt}` : c.prompt))].filter(Boolean).join(' | ')
@@ -188,6 +189,46 @@ interface Prepared {
   out?: ConvertResult
 }
 
+/** 한 번에 읽는 장수 — 목록의 prompt 열에 쓸 것만 (행 전체를 장마다 따로 읽지 않는다) */
+const PROMPT_CHUNK = 100
+
+type PromptInfo = Pick<db.HistoryMeta, 'id' | 'prompt' | 'mime' | 'sent'>
+
+/**
+ * 내보낼 순서(ids)대로 프롬프트·MIME을 조금씩 미리 읽는다 — 처음 묻는 id가 든 묶음을 한 번에 읽고, 없는 id는 null.
+ * 읽기에 실패하면 그 묶음은 빈 것으로 본다 (목록의 prompt 열만 비고, 내보내기는 이어 간다)
+ */
+export function promptLookup(ids: readonly number[], load: (ids: number[]) => Promise<PromptInfo[]> = db.getPrompts) {
+  const at = new Map<number, number>()
+  ids.forEach((id, i) => {
+    if (!at.has(id)) at.set(id, i)
+  })
+  const known = new Map<number, PromptInfo | null>()
+  const loading = new Map<number, Promise<void>>()
+  return async (id: number): Promise<PromptInfo | null> => {
+    if (known.has(id)) return known.get(id)!
+    const i = at.get(id)
+    const part = i === undefined ? [id] : ids.slice(i - (i % PROMPT_CHUNK), i - (i % PROMPT_CHUNK) + PROMPT_CHUNK)
+    const key = i === undefined ? -1 - id : Math.floor(i / PROMPT_CHUNK)
+    let job = loading.get(key)
+    if (!job) {
+      job = load([...part]).then(
+        (rows) => {
+          for (const pid of part) if (!known.has(pid)) known.set(pid, null)
+          for (const r of rows) known.set(r.id, r)
+        },
+        (e: unknown) => {
+          console.warn('내보낼 그림의 프롬프트를 읽지 못했습니다', e)
+          for (const pid of part) if (!known.has(pid)) known.set(pid, null)
+        }
+      )
+      loading.set(key, job)
+    }
+    await job
+    return known.get(id) ?? null
+  }
+}
+
 export async function runExport(
   project: Project,
   presets: readonly PlatformPreset[],
@@ -224,10 +265,12 @@ export async function runExport(
   const outputs = new Map<number, { width?: number; height?: number; bytes?: number }>()
   const prompts = new Map<number, string>()
 
+  const promptOf = promptLookup(todo.map((e) => e.candidate.image.id))
+
   /** 원본 읽기 → 변환 (실패하면 null, 이유는 errors에) */
   const prepare = async (entry: ExportPlanEntry): Promise<Prepared | null> => {
     const img = entry.candidate.image
-    const meta = (await db.getMetas([img.id]))[0]
+    const meta = await promptOf(img.id)
     if (meta) prompts.set(img.id, sentPrompt(meta))
     const original = await db.getBlob(img.id, img.mime ?? meta?.mime ?? 'image/png')
     if (!original) {
@@ -246,12 +289,30 @@ export async function runExport(
     return { entry, blob, fileName }
   }
 
-  const record = (p: Prepared, path: string): void => {
+  const record = (p: Pick<Prepared, 'entry' | 'out'>, path: string, bytes: number | undefined): void => {
     const img = p.entry.candidate.image
-    done.push({ key: p.entry.candidate.key, imageId: img.id, path, bytes: p.blob.size })
+    done.push({ key: p.entry.candidate.key, imageId: img.id, path, ...(bytes !== undefined ? { bytes } : {}) })
     doneEntries.push({ ...p.entry, path: { ...p.entry.path, path, fileName: path.slice(path.lastIndexOf('/') + 1) } })
-    outputs.set(img.id, { width: p.out?.width ?? img.width, height: p.out?.height ?? img.height, bytes: p.blob.size })
+    outputs.set(img.id, { width: p.out?.width ?? img.width, height: p.out?.height ?? img.height, ...(bytes !== undefined ? { bytes } : {}) })
     summary.saved++
+  }
+
+  /**
+   * 변환·메타데이터 지우기가 없는 휴대폰 갤러리 저장 — 원본 파일을 그대로 복사한다 (그림을 웹뷰로 읽어 base64로 넘기지 않는다).
+   * 원본이 없으면 prepare와 같은 실패로 센다 (null)
+   */
+  const saveOriginal = async (entry: ExportPlanEntry, overwrite: boolean) => {
+    const img = entry.candidate.image
+    const meta = await promptOf(img.id)
+    if (meta) prompts.set(img.id, sentPrompt(meta))
+    try {
+      return await saveStoredImageAt(img.id, img.mime ?? meta?.mime ?? 'image/png', entry.path.folder, entry.path.fileName, overwrite)
+    } catch (e) {
+      if (!(e instanceof Error && e.message.includes('원본 파일이 없습니다'))) throw e
+      summary.failed++
+      summary.errors.push(`${entry.path.path}: 원본을 찾을 수 없습니다 (히스토리에서 지워짐)`)
+      return null
+    }
   }
 
   const folder = commonFolder(todo.map((e) => e.path.folder))
@@ -305,7 +366,7 @@ export async function runExport(
     }
     out.push(...mine.values())
     if (earlier.length) {
-      const metas = await db.getMetas(earlier.map((e) => e.candidate.image.id)).catch(() => [] as db.HistoryMeta[])
+      const metas = await db.getPrompts(earlier.map((e) => e.candidate.image.id)).catch(() => [] as PromptInfo[])
       for (const m of metas) if (!prompts.has(m.id)) prompts.set(m.id, sentPrompt(m))
       for (const e of earlier) {
         const img = e.candidate.image
@@ -355,6 +416,8 @@ export async function runExport(
     summary.where = joinPath('Pictures/NAIP', folder)
     // 파일 이름에 코드가 들어갈 수 있으니 먼저 저장한다 (도중에 꺼져도 다음에 같은 코드)
     saveCodes()
+    // 변환도 메타데이터 지우기도 없으면 휴대폰에서는 원본 파일을 그대로 복사한다
+    const direct = isNative && !preset && !strip
     let n = 0
     for (const entry of todo) {
       if (o.signal.aborted) {
@@ -363,12 +426,27 @@ export async function runExport(
       }
       o.onProgress(n, total, entry.path.path)
       try {
-        const p = await prepare(entry)
-        if (p) {
-          const overwrite = entry.path.status === 'overwrite' || entry.path.status === 'update'
-          const saved = await saveImageAt(p.blob, entry.path.folder, p.fileName, overwrite)
+        const overwrite = entry.path.status === 'overwrite' || entry.path.status === 'update'
+        let saved: Awaited<ReturnType<typeof saveOriginal>> = null
+        let p: Pick<Prepared, 'entry' | 'out'> | null = null
+        let bytes: number | undefined
+        if (direct) {
+          saved = await saveOriginal(entry, overwrite)
+          if (saved) {
+            p = { entry }
+            bytes = saved.bytes
+          }
+        } else {
+          const prepared = await prepare(entry)
+          if (prepared) {
+            saved = await saveImageAt(prepared.blob, entry.path.folder, prepared.fileName, overwrite)
+            p = prepared
+            bytes = prepared.blob.size
+          }
+        }
+        if (p && saved) {
           if (saved.renamed) warn.add(`${entry.path.path}: 같은 이름의 다른 파일이 있어 기기가 "${saved.name}"(으)로 저장했습니다`)
-          record(p, saved.path)
+          record(p, saved.path, bytes)
           // 한 장마다 바로 기록 — 화면을 떠나거나 앱이 꺼져도 다음 내보내기가 이 파일을 다른 앱 것으로 보고 _2를 만들지 않게
           saveRecords(done.slice(-1))
         }
@@ -411,7 +489,7 @@ export async function runExport(
           if (p) {
             const path = joinPath(entry.path.folder, p.fileName)
             const data = new Uint8Array(await p.blob.arrayBuffer())
-            record(p, path)
+            record(p, path, p.blob.size)
             yield { path, data, compress: false }
           }
         } catch (e) {

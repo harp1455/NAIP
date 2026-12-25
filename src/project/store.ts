@@ -10,7 +10,7 @@
  *   그 배치는 돌지 않으므로, 저장된 대기열을 읽을 때(loadResume) 보내지 않은 장을 다시 대기로 센다.
  */
 import { create } from 'zustand'
-import { createJSONStorage, persist, type StateStorage } from 'zustand/middleware'
+import { persist, type PersistStorage, type StateStorage, type StorageValue } from 'zustand/middleware'
 import { toast } from '../stores/toast'
 import {
   AXIS_TEMPLATES,
@@ -179,6 +179,92 @@ function storage(): StateStorage {
 }
 
 type Persisted = Pick<ProjectsState, 'projects' | 'activeId' | 'presets' | 'protocolPresets'>
+
+/** 프로젝트 기록 쓰기를 모으는 시간 — 마지막 변경 뒤 이만큼 조용하면 쓴다 */
+export const PROJECTS_WRITE_DELAY_MS = 400
+/** 바뀌는 것이 이어져도(내보내기·빠른 선별) 이보다 오래 미루지 않는다 */
+export const PROJECTS_WRITE_MAX_WAIT_MS = 1000
+
+/**
+ * 쓰기를 모아서 하는 JSON 저장소. zustand persist는 set마다(바뀐 것이 없어도) 상태 전체를 JSON으로 만들어 쓰는데,
+ * 프로젝트 기록은 수천 장이면 수 MB라 한 번에 수십~수백 ms가 든다 (생성 한 장에 2~3번, 내보내기·선별 한 번마다).
+ * - 마지막 변경 뒤 delayMs 조용하면 한 번 쓴다 (이어서 바뀌어도 maxWaitMs보다 미루지 않는다)
+ * - 지난번에 받은 상태와 칸마다 같은 것(바뀐 것이 없는 set)은 쓰지 않는다
+ * - 앱이 뒤로 가거나 닫힐 때(visibilitychange·pagehide)는 바로 쓴다
+ * 아직 쓰지 않은 값은 getItem이 돌려준다 (다시 불러와도 최근 변경이 보인다)
+ */
+export function deferredJsonStorage<S extends object>(
+  base: StateStorage,
+  opts: { delayMs?: number; maxWaitMs?: number } = {}
+): PersistStorage<S, void> & { flush: () => void } {
+  const delayMs = opts.delayMs ?? PROJECTS_WRITE_DELAY_MS
+  const maxWaitMs = opts.maxWaitMs ?? PROJECTS_WRITE_MAX_WAIT_MS
+  const pending = new Map<string, StorageValue<S>>()
+  const last = new Map<string, StorageValue<S>>()
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let firstAt = 0
+  const same = (a: StorageValue<S> | undefined, b: StorageValue<S>): boolean => {
+    if (!a || a.version !== b.version) return false
+    const ka = Object.keys(a.state)
+    const kb = Object.keys(b.state)
+    return ka.length === kb.length && kb.every((k) => (a.state as Record<string, unknown>)[k] === (b.state as Record<string, unknown>)[k])
+  }
+  const flush = (): void => {
+    clearTimeout(timer)
+    timer = undefined
+    const list = [...pending]
+    pending.clear()
+    for (const [name, value] of list) {
+      let text: string
+      try {
+        text = JSON.stringify(value)
+      } catch (e) {
+        console.warn('프로젝트 기록을 글로 바꾸지 못했습니다', e)
+        continue
+      }
+      // base는 guardedStorage — 저장 한도 초과 등은 알리고 넘어간다
+      void base.setItem(name, text)
+    }
+  }
+  return {
+    flush,
+    getItem: (name) => {
+      const p = pending.get(name)
+      if (p) return p
+      const read = (raw: string | null): StorageValue<S> | null => (raw === null ? null : (JSON.parse(raw) as StorageValue<S>))
+      const raw = base.getItem(name)
+      return raw !== null && typeof raw === 'object' ? Promise.resolve(raw).then(read) : read(raw)
+    },
+    setItem: (name, value) => {
+      if (same(pending.get(name) ?? last.get(name), value)) return
+      last.set(name, value)
+      const now = Date.now()
+      if (!pending.size) firstAt = now
+      pending.set(name, value)
+      clearTimeout(timer)
+      timer = setTimeout(flush, Math.max(0, Math.min(delayMs, firstAt + maxWaitMs - now)))
+    },
+    removeItem: (name) => {
+      pending.delete(name)
+      last.delete(name)
+      void base.removeItem(name)
+    }
+  }
+}
+
+const projectsStorage = deferredJsonStorage<Persisted>(storage())
+
+/** 모아 둔 프로젝트 기록을 지금 쓴다 (앱이 뒤로 갈 때 저절로 부른다) */
+export function flushProjectsStorage(): void {
+  projectsStorage.flush()
+}
+
+if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') flushProjectsStorage()
+  })
+}
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') window.addEventListener('pagehide', flushProjectsStorage)
 
 /**
  * 이 실행(앱 프로세스)에서 조합에 넣은 그림 id — 디스크의 프로젝트 기록에 닿았는지 알 수 없다.
@@ -432,8 +518,10 @@ export const useProjects = create<ProjectsState>()(
           }),
         forgetImages: (historyIds) => {
           const ids = new Set(historyIds)
-          set((s) => ({
-            projects: s.projects.map((p) => {
+          set((s) => {
+            // 그 그림이 어느 프로젝트에도 없으면(보관 한도 정리 대부분) 아무것도 바꾸지 않는다 — 새 목록을 만들면 다시 그리고 저장한다
+            let any = false
+            const projects = s.projects.map((p) => {
               let changed = false
               let picks = p.picks
               if (picks?.some((x) => ids.has(x.id))) {
@@ -446,9 +534,12 @@ export const useProjects = create<ProjectsState>()(
                 items[k] = cur.removeImages(it, historyIds)
                 changed = true
               }
-              return changed ? { ...p, items, ...(picks ? { picks } : {}), updatedAt: Date.now() } : p
+              if (!changed) return p
+              any = true
+              return { ...p, items, ...(picks ? { picks } : {}), updatedAt: Date.now() }
             })
-          }))
+            return any ? { projects } : s
+          })
         },
 
         setMode: (projectId, mode) =>
@@ -498,7 +589,7 @@ export const useProjects = create<ProjectsState>()(
     {
       name: 'naip-projects',
       version: 1,
-      storage: createJSONStorage(storage),
+      storage: projectsStorage,
       partialize: (s): Persisted => ({ projects: s.projects, activeId: s.activeId, presets: s.presets, protocolPresets: s.protocolPresets }),
       // 빠진 칸 채우기 + 대기·생성 중 장수 초기화 (저장된 대기열의 장은 loadResume이 다시 센다)
       merge: (persisted, current) => {
