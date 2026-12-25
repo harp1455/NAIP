@@ -23,14 +23,48 @@ export function concatBytes(chunks: readonly Uint8Array[], total?: number): Uint
   return out
 }
 
-/** 큰 배열도 스택을 넘기지 않도록 조각내서 btoa */
+const B64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
+/** 12비트 → base64 두 글자 (Uint16 한 칸에 두 바이트) */
+let pairs: Uint16Array | null = null
+const ascii = new TextDecoder()
+
+type NativeBase64 = { toBase64?: (this: Uint8Array) => string }
+
+/**
+ * base64 — 백업 쓰기는 조각(1MB)마다 이것으로 네이티브에 넘긴다. 내장(Uint8Array.prototype.toBase64)이 있으면 그것으로,
+ * 없으면 표로 바로 글자 바이트를 만든다 (예전의 String.fromCharCode(...조각) + btoa 보다 열 배쯤 빠르다)
+ */
 export function toBase64(bytes: Uint8Array): string {
-  let out = ''
-  const STEP = 0x8000
-  for (let i = 0; i < bytes.length; i += STEP) {
-    out += String.fromCharCode(...bytes.subarray(i, i + STEP))
+  const native = (Uint8Array.prototype as NativeBase64).toBase64
+  if (typeof native === 'function') return native.call(bytes)
+  if (!pairs) {
+    // 메모리에 놓이는 바이트 순서대로 (거의 모든 기기는 리틀 엔디언)
+    const little = new Uint8Array(new Uint16Array([1]).buffer)[0] === 1
+    pairs = new Uint16Array(4096)
+    for (let i = 0; i < 4096; i++) {
+      const a = B64.charCodeAt(i >> 6)
+      const b = B64.charCodeAt(i & 63)
+      pairs[i] = little ? a | (b << 8) : (a << 8) | b
+    }
   }
-  return btoa(out)
+  const table = pairs
+  const n = bytes.length
+  const full = n - (n % 3)
+  const out = new Uint16Array((full / 3) * 2)
+  let o = 0
+  for (let i = 0; i < full; i += 3) {
+    const v = (bytes[i] << 16) | (bytes[i + 1] << 8) | bytes[i + 2]
+    out[o++] = table[v >> 12]
+    out[o++] = table[v & 4095]
+  }
+  // 글자 바이트는 모두 ASCII 라 UTF-8 로 읽어도 그대로다 (Uint16 두 칸 = 네 글자)
+  let s = full ? ascii.decode(new Uint8Array(out.buffer, 0, o * 2)) : ''
+  const rem = n - full
+  if (rem) {
+    const v = (bytes[full] << 16) | (rem === 2 ? bytes[full + 1] << 8 : 0)
+    s += B64[v >> 18] + B64[(v >> 12) & 63] + (rem === 2 ? B64[(v >> 6) & 63] : '=') + '='
+  }
+  return s
 }
 
 export function fromBase64(base64: string): Uint8Array {

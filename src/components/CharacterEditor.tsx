@@ -441,7 +441,7 @@ function GroupCard(props: {
                   : '한 배치(씬마다 따로 뽑기면 씬) 안에서는 같은 항목을 씁니다'
               }
             >
-              <Toggle label="배치마다 한 번만 뽑기" checked={!!g.perBatch} onChange={(perBatch) => set({ perBatch })} />
+              <Toggle label="배치마다 한 번만 뽑기" checked={!!g.perBatch} onChange={(perBatch) => set({ perBatch: perBatch || undefined })} />
             </Row>
           )}
           {g.items.length > 0 && (

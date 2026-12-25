@@ -16,6 +16,7 @@
  *   안쪽 목록(출연 슬롯 후보·예전 cast·폴더, 프로젝트 조합 항목)의 그런 항목은 migrateCharacters·normalizeProject 가
  *   읽으면서 뺀다 — 백업을 열거나 적용하다 멈추지 않게 (따로 세어 알리지는 않는다).
  */
+import { emptyItem } from '../project/curation'
 import * as projectModel from '../project/model'
 import { useProjects } from '../project/store'
 import { normalizeProtocolPresets } from '../project/protocol'
@@ -330,13 +331,35 @@ export function withoutInvalidSections(data: BackupData): { data: BackupData; in
 
 // ── 스토어에 넣기 ──────────────────────────────────────────────────────
 
+/**
+ * 대기·생성 중 장수는 이 기기의 대기열 것이다 (백업하지 않는다) — 같은 id 프로젝트는 지금 스토어의 값을 조합마다 옮겨 담는다.
+ * 0으로 두면 저장된 대기열(이어서 할지 아직 고르지 않은 배치)이나 지금 도는 배치의 장을 "부족분만"이 또 넣어 두 번 생성(과금)한다.
+ * 복원한 프로젝트에 그 조합 항목이 없으면 빈 항목을 만들어 담는다
+ */
+function keepRuntime(p: Project, now: Project | undefined): Project {
+  if (!now) return p
+  let items: Project['items'] | null = null
+  for (const [key, cur] of Object.entries(now.items)) {
+    if (!cur.queued && !cur.generating) continue
+    items ??= { ...p.items }
+    items[key] = { ...(items[key] ?? emptyItem(key)), queued: cur.queued, generating: cur.generating }
+  }
+  return items ? { ...p, items } : p
+}
+
 function applyProjects(r: Obj): void {
+  const state = useProjects.getState()
+  const now = new Map(state.projects.map((p) => [p.id, p]))
   const projects = (Array.isArray(r.projects) ? r.projects : [])
     .filter((p): p is Obj => isObj(p) && typeof p.id === 'string')
-    // 스토어가 앱을 열 때 하는 것과 같게: 빠진 칸 채우기 + 대기·생성 중 장수 0 (대기열은 백업하지 않는다)
-    .map((p) => projectModel.resetRuntime(projectModel.normalizeProject({ ...(p as unknown as Project), name: typeof p.name === 'string' ? p.name : '프로젝트' })))
+    // 스토어가 앱을 열 때 하는 것과 같게: 빠진 칸 채우기 + 대기·생성 중 장수 0 (대기열은 백업하지 않는다) — 같은 id 는 지금 값을 옮긴다
+    .map((p) =>
+      keepRuntime(
+        projectModel.resetRuntime(projectModel.normalizeProject({ ...(p as unknown as Project), name: typeof p.name === 'string' ? p.name : '프로젝트' })),
+        now.get(p.id as string)
+      )
+    )
   const activeId = typeof r.activeId === 'string' && projects.some((p) => p.id === r.activeId) ? r.activeId : null
-  const state = useProjects.getState()
   // 프로토콜 프리셋도 모양이 맞는 것만 (예전 백업에는 없어 지금 것을 그대로 둔다)
   const extra = 'protocolPresets' in r ? { protocolPresets: normalizeProtocolPresets(r.protocolPresets) } : {}
   useProjects.setState(safePatch(state, { ...r, projects, activeId, ...extra }) as never)
@@ -347,12 +370,131 @@ export interface ApplyRestoreResult {
   applied: DataSectionId[]
   /** 모양이 잘못돼 넣지 않은 섹션과 이유 — 그 스토어는 그대로 둔다 */
   invalid: { section: DataSectionId; detail: string }[]
+  /**
+   * 넣다가 저장하지 못한 섹션과 이유 (저장 공간 부족 등) — 그 스토어는 복원 전 값으로 되돌렸다 (기기에 저장된 것과 같게).
+   * 한 섹션이 실패해도 나머지 섹션과 히스토리는 그대로 넣는다
+   */
+  failed: { section: DataSectionId; detail: string }[]
 }
 
-/** 복원 계획의 섹션 결과를 스토어에 넣는다 (부분 setState — 결과에 없는 키는 그대로) */
+type AnyStore = {
+  getState: () => object
+  setState: (state: never, replace: true) => void
+  persist?: { getOptions: () => { name?: string; version?: number; partialize?: (s: object) => unknown } }
+}
+
+/** 섹션이 바꾸는 스토어 */
+function storesOf(id: DataSectionId): AnyStore[] {
+  const map: Partial<Record<DataSectionId, unknown>> = {
+    settings: useSettings,
+    saveFolders: useSettings,
+    prompt: usePrompt,
+    presets: usePrompt,
+    characters: useCharacters,
+    scenes: useScenes,
+    fragments: useFragments,
+    vibes: useRefs,
+    charRefs: useRefs,
+    tagUsage: useTagUsage,
+    masks: useMasks,
+    projects: useProjects
+  }
+  return map[id] ? [map[id] as AnyStore] : []
+}
+
+/** localStorage 에 저장하는 스토어 (바이브·레퍼런스·마스크는 IndexedDB 에 나중에 써서 여기서 확인하지 못한다) */
+const LOCAL_STORES = new Set(['naip-settings', 'naip-prompt', 'naip-characters', 'naip-scenes', 'naip-fragments', 'naip-tag-usage', 'naip-projects'])
+
+function savedRaw(store: AnyStore): { name: string; raw: string | null } | null {
+  const name = store.persist?.getOptions().name
+  if (!name || !LOCAL_STORES.has(name)) return null
+  try {
+    return typeof localStorage === 'undefined' ? null : { name, raw: localStorage.getItem(name) }
+  } catch {
+    return null
+  }
+}
+
+/**
+ * 넣은 상태가 기기에 저장되지 않았는지 — 저장된 값이 넣기 전 그대로인데 지금 상태를 저장하면 다른 값이 될 때.
+ * 프로젝트 스토어는 저장 실패를 삼키고(알림만) 다른 스토어는 setState 가 예외를 던진다 — 어느 쪽이든 여기서 가린다
+ */
+function notSaved(store: AnyStore, before: { name: string; raw: string | null }): boolean {
+  let now: string | null
+  try {
+    now = localStorage.getItem(before.name)
+  } catch {
+    return false
+  }
+  if (now !== before.raw) return false
+  const o = store.persist!.getOptions()
+  const state = o.partialize ? o.partialize({ ...store.getState() }) : store.getState()
+  return JSON.stringify({ state, version: o.version ?? 0 }) !== before.raw
+}
+
+function isQuota(e: unknown): boolean {
+  const name = (e as { name?: unknown })?.name
+  return name === 'QuotaExceededError' || name === 'NS_ERROR_DOM_QUOTA_REACHED' || /quota/i.test(String((e as Error)?.message ?? ''))
+}
+
+/** 섹션 하나를 스토어에 넣는다. 넣을 곳이 없는 섹션이면 false */
+function putSection(id: DataSectionId, r: Obj): boolean {
+  switch (id) {
+    case 'settings':
+    case 'saveFolders':
+      // 토큰·비밀값은 백업에서 오지 않는다 (읽을 때 이미 지웠지만 한 번 더). 실행 중 상태(구독 정보 등)와
+      // 업데이트 받을 저장소도 넣지 않는다 (남이 만든 백업이 다른 APK를 설치하게 권하지 못하게)
+      useSettings.setState(safePatch(useSettings.getState(), withCleanResolutions(withoutTransient(stripCredentials(r).value))) as never)
+      // 해상도 목록이 비지 않게 (백업의 숨김과 지금 목록이 섞여도)
+      repairResolutionPrefs()
+      return true
+    case 'prompt':
+      usePrompt.setState(safePatch(usePrompt.getState(), promptPatch(r)) as never)
+      return true
+    case 'presets':
+      usePrompt.setState({ presets: r.presets as never })
+      return true
+    case 'characters':
+      // 계획의 결과도 한 번 더 지금 형식으로 (모르는 키·깨진 항목이 스토어에 들어가지 않게)
+      // 순서 자리가 바뀌면 지금 도는 배치가 그 자리를 넘기지 않는다 (replaceCharacters)
+      replaceCharacters(safePatch(useCharacters.getState(), normalizeCharactersSection(r)))
+      return true
+    case 'scenes':
+      useScenes.setState(safePatch(useScenes.getState(), r) as never)
+      return true
+    case 'fragments':
+      useFragments.setState(safePatch(useFragments.getState(), r) as never)
+      return true
+    case 'vibes':
+      useRefs.setState({ vibes: r.vibes as never })
+      return true
+    case 'charRefs':
+      useRefs.setState({ charRefs: r.charRefs as never })
+      return true
+    case 'tagUsage':
+      useTagUsage.setState(safePatch(useTagUsage.getState(), r) as never)
+      return true
+    case 'masks':
+      useMasks.setState(safePatch(useMasks.getState(), r) as never)
+      return true
+    case 'projects':
+      applyProjects(r)
+      return true
+    default:
+      // collections·exportTemplates: 아직 스토어가 없다
+      return false
+  }
+}
+
+/**
+ * 복원 계획의 섹션 결과를 스토어에 넣는다 (부분 setState — 결과에 없는 키는 그대로).
+ * 섹션마다 따로: 저장(localStorage)이 실패하면 그 스토어를 넣기 전 상태로 되돌리고 failed 에 남긴 뒤 다음 섹션으로 간다 —
+ * 예전에는 앞 섹션에서 예외로 멈춰 뒤 섹션·히스토리가 돌지 않았고, 실패를 삼키는 프로젝트는 "넣음"으로 나온 뒤 다시 켜면 사라졌다
+ */
 export function applyRestorePlan(plan: RestorePlan): ApplyRestoreResult {
   const applied: DataSectionId[] = []
   const invalid: ApplyRestoreResult['invalid'] = []
+  const failed: ApplyRestoreResult['failed'] = []
   for (const [id, section] of Object.entries(plan.sections) as [DataSectionId, NonNullable<RestorePlan['sections'][DataSectionId]>][]) {
     // 목록이 없거나 목록이 아닌 섹션은 넣지 않는다 — 스토어를 비우거나 undefined 를 넣지 않게
     const detail = sectionShapeProblem(id, section.result)
@@ -362,52 +504,23 @@ export function applyRestorePlan(plan: RestorePlan): ApplyRestoreResult {
     }
     // 목록 안의 쓸 수 없는 항목은 빼고 넣는다 (열 때 이미 빼고 알렸다 — 여기서는 한 번 더)
     const r = junkFree(id, section.result).value
-    switch (id) {
-      case 'settings':
-      case 'saveFolders':
-        // 토큰·비밀값은 백업에서 오지 않는다 (읽을 때 이미 지웠지만 한 번 더). 실행 중 상태(구독 정보 등)와
-        // 업데이트 받을 저장소도 넣지 않는다 (남이 만든 백업이 다른 APK를 설치하게 권하지 못하게)
-        useSettings.setState(safePatch(useSettings.getState(), withCleanResolutions(withoutTransient(stripCredentials(r).value))) as never)
-        // 해상도 목록이 비지 않게 (백업의 숨김과 지금 목록이 섞여도)
-        repairResolutionPrefs()
-        break
-      case 'prompt':
-        usePrompt.setState(safePatch(usePrompt.getState(), promptPatch(r)) as never)
-        break
-      case 'presets':
-        usePrompt.setState({ presets: r.presets as never })
-        break
-      case 'characters':
-        // 계획의 결과도 한 번 더 지금 형식으로 (모르는 키·깨진 항목이 스토어에 들어가지 않게)
-        // 순서 자리가 바뀌면 지금 도는 배치가 그 자리를 넘기지 않는다 (replaceCharacters)
-        replaceCharacters(safePatch(useCharacters.getState(), normalizeCharactersSection(r)))
-        break
-      case 'scenes':
-        useScenes.setState(safePatch(useScenes.getState(), r) as never)
-        break
-      case 'fragments':
-        useFragments.setState(safePatch(useFragments.getState(), r) as never)
-        break
-      case 'vibes':
-        useRefs.setState({ vibes: r.vibes as never })
-        break
-      case 'charRefs':
-        useRefs.setState({ charRefs: r.charRefs as never })
-        break
-      case 'tagUsage':
-        useTagUsage.setState(safePatch(useTagUsage.getState(), r) as never)
-        break
-      case 'masks':
-        useMasks.setState(safePatch(useMasks.getState(), r) as never)
-        break
-      case 'projects':
-        applyProjects(r)
-        break
-      default:
-        // collections·exportTemplates: 아직 스토어가 없다
-        continue
+    const stores = storesOf(id)
+    const before = stores.map((store) => ({ store, state: store.getState(), saved: savedRaw(store) }))
+    try {
+      if (!putSection(id, r)) continue
+      if (before.some((b) => b.saved && notSaved(b.store, b.saved))) throw Object.assign(new Error('저장 공간 부족'), { name: 'QuotaExceededError' })
+      applied.push(id)
+    } catch (e) {
+      // 기기에 저장된 것(넣기 전)과 화면이 같게 되돌린다 — 되돌리는 저장이 또 실패해도 메모리는 되돌린다
+      for (const b of before) {
+        try {
+          b.store.setState(b.state as never, true)
+        } catch {
+          /* 저장된 값은 넣기 전 그대로다 */
+        }
+      }
+      failed.push({ section: id, detail: isQuota(e) ? '저장 공간 부족' : `저장하지 못함: ${(e as Error)?.message ?? String(e)}` })
     }
-    applied.push(id)
   }
-  return { applied, invalid }
+  return { applied, invalid, failed }
 }

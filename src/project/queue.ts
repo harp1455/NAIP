@@ -160,7 +160,36 @@ export function adoptCutoff(): number | null {
       for (const img of it.images) if (!addedInThisRun(img.id)) newest = Math.max(newest, img.id)
     }
   }
-  return Math.max(newest, Number.isFinite(oldestProject) ? oldestProject - 1 : 0)
+  return Math.max(newest, Number.isFinite(oldestProject) ? oldestProject - 1 : 0, floorAtStart)
+}
+
+/**
+ * 복원이 히스토리를 넣은 뒤의 가장 새 그림 id (localStorage) — 빠진 그림 찾기는 이보다 새 그림만 본다.
+ * 복원으로 들어온 그림(다른 기기에서 같은 프로젝트 id 로 분류된 것)은 크래시로 빠진 그림이 아니다: 합치기는 같은 id 프로젝트를
+ * 지금 것으로 둔다고 알렸으니, 다음 실행에 "미검토"로 붙이지 않는다. 이번 실행의 찾기(앱을 열 때 한 번)는 앱을 연 때의 값을 쓴다 —
+ * 찾기가 늦게 돌아도 지난 실행에 빠진 그림을 놓치지 않게
+ */
+export const ADOPT_FLOOR_KEY = 'naip-adopt-floor'
+
+function readAdoptFloor(): number {
+  try {
+    const v = Number(typeof localStorage === 'undefined' ? 0 : (localStorage.getItem(ADOPT_FLOOR_KEY) ?? 0))
+    return Number.isFinite(v) && v > 0 ? v : 0
+  } catch {
+    return 0
+  }
+}
+
+const floorAtStart = readAdoptFloor()
+
+/** 복원이 히스토리를 넣은 뒤 부른다 — 이 id 까지의 그림은 다음 실행부터 프로젝트에 끌어오지 않는다 */
+export function raiseAdoptFloor(id: number): void {
+  if (!(Number.isFinite(id) && id > readAdoptFloor())) return
+  try {
+    localStorage.setItem(ADOPT_FLOOR_KEY, String(Math.floor(id)))
+  } catch {
+    /* 저장하지 못하면 예전처럼 다음 실행에 붙을 수 있을 뿐이다 */
+  }
 }
 
 /**

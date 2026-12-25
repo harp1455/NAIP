@@ -479,7 +479,9 @@ describe('restore planning', () => {
   it('previews contents and conflicts', () => {
     const preview = previewRestore(current(), sampleData())
     const ch = preview.find((p) => p.section === 'characters')!
-    expect(ch).toMatchObject({ incoming: 2, current: 2, idConflicts: 2, nameConflicts: 1, newItems: 1, removedOnOverwrite: 1 })
+    // 수는 주 목록(캐릭터) 것 — 내용이 다른 폴더 21 은 딸린 목록(others)으로 따로 센다
+    expect(ch).toMatchObject({ incoming: 2, current: 2, adds: 2, idConflicts: 1, nameConflicts: 1, newItems: 1, removedOnOverwrite: 1 })
+    expect(ch.others.find((o) => o.label === '폴더')).toMatchObject({ incoming: 1, current: 1, adds: 1, removed: 0 })
     expect(ch.conflicts.map((c) => c.kind).sort()).toEqual(['new-id', 'new-id', 'renamed'])
     expect(preview.find((p) => p.section === 'collections')!.mergeable).toBe(false)
     expect(preview.find((p) => p.section === 'projects')!.mergePolicy).toBe('keep-current')

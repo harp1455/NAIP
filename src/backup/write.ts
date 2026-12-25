@@ -53,6 +53,8 @@ export interface WriteBackupResult {
   entries: number
   /** 원본 파일이 사라져 기록만 담은 히스토리 */
   skippedOriginals: number
+  /** 백업하는 동안 지워진 그림 (보관 한도 정리 등) — 기록도 담지 않았다 */
+  removedDuringBackup: number
   /** 지운 자격 증명의 위치 (값은 담지 않는다) */
   removedCredentials: string[]
 }
@@ -72,6 +74,7 @@ interface EntryState {
   counts: Partial<Record<SectionId, number>>
   sections: SectionId[]
   skippedOriginals: number
+  removedDuringBackup: number
   removedCredentials: string[]
   done: number
   total: number | null
@@ -125,6 +128,10 @@ export async function* backupEntries(
           original = originalPath(raw.id, raw.mime, bytes)
           yield { path: original, data: bytes, compress: false, phase: 'originals', units: 1 }
           originals++
+        } else if (port.exists && !(await port.exists(raw.id).catch(() => true))) {
+          // 페이지를 읽은 뒤 지워진 그림 (같이 도는 생성의 보관 한도 정리가 가장 오래된 장부터 지운다) — 기록도 담지 않는다
+          state.removedDuringBackup++
+          continue
         } else {
           state.skippedOriginals++
           withoutOriginal++
@@ -157,7 +164,7 @@ export async function* backupEntries(
 export async function writeNaipBackup(data: BackupData, sink: ByteSink, opts: WriteBackupOptions): Promise<WriteBackupResult> {
   const out = new BufferedSink(sink, opts.chunkSize)
   const zip = new ZipWriter(out, { ...opts.zip, signal: opts.signal, date: opts.createdAt ? new Date(opts.createdAt) : undefined })
-  const state: EntryState = { counts: {}, sections: [], skippedOriginals: 0, removedCredentials: [], done: 0, total: null }
+  const state: EntryState = { counts: {}, sections: [], skippedOriginals: 0, removedDuringBackup: 0, removedCredentials: [], done: 0, total: null }
   const checksums: Checksums = {}
   try {
     const wanted = selectedSections(opts.mode, opts.sections)
@@ -190,6 +197,7 @@ export async function writeNaipBackup(data: BackupData, sink: ByteSink, opts: Wr
       bytes,
       entries: zip.entryCount,
       skippedOriginals: state.skippedOriginals,
+      removedDuringBackup: state.removedDuringBackup,
       removedCredentials: state.removedCredentials
     }
   } catch (error) {

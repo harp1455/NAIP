@@ -56,12 +56,16 @@ import {
 } from '../backup'
 import { lastBackupLines, recordBackup, useLastBackup } from '../lib/lastBackup'
 import { setKeepAwake } from '../lib/native'
+import { dismissLeftoverRestore, leftoverRestore, type UnfinishedRestore } from '../lib/unfinished'
 import { cx } from '../lib/util'
+import { useUploads } from '../remote/uploader'
 import { formatBytes, freeSpace } from '../storage'
 import { useGeneration } from '../stores/generation'
 import { useHistory } from '../stores/history'
 import { useSettings } from '../stores/settings'
+import { useStorageBoot } from '../stores/storage'
 import { toast } from '../stores/toast'
+import { useExportRun } from './project/ExportView'
 import { Segmented } from './SlotEditor'
 import { Button, IconButton, Row, Select, Sheet, Toggle } from './ui'
 
@@ -101,7 +105,7 @@ const RESTORE_PHASE: Record<RestorePhase, string> = {
 type Step =
   | { name: 'home' }
   | { name: 'writing'; fileName: string | null; progress: ProgressInfo | null }
-  | { name: 'written'; fileName: string; result: WriteBackupResult; unavailable: DataSectionId[] }
+  | { name: 'written'; fileName: string; result: WriteBackupResult; unavailable: DataSectionId[]; legacyLeft: number }
   | { name: 'failed'; title: string; message: string }
   | { name: 'opening'; fileName: string; progress: ProgressInfo | null }
   | { name: 'preview'; src: RestoreSource; preview: SectionPreview[]; free: number | null; initial: RestoreChoice & { safety: boolean } }
@@ -111,6 +115,36 @@ type Step =
   | { name: 'nais3'; data: BackupData; plan: Nais3ExportPlan; withRefs: boolean }
   | { name: 'nais3-writing' }
   | { name: 'nais3-done'; fileName: string; bytes: number }
+
+/**
+ * 복원을 지금 시작할 수 없는 까닭 (할 수 있으면 null). 뒤에서 도는 일이 복원과 같은 기록을 고친다 —
+ * 생성(누른 뒤 확인 중 포함)은 히스토리·프로젝트 대기 장수를, 프로젝트 내보내기·R2 올리기는 내보냄 표시·번호·코드를
+ */
+export function restoreBlocker(s: { generating: boolean; preparing: boolean; exporting: boolean; uploading: boolean }): string | null {
+  if (s.generating || s.preparing) return '생성 중에는 복원할 수 없습니다.'
+  if (s.exporting) return '프로젝트 내보내기가 끝난 뒤 복원할 수 있습니다.'
+  if (s.uploading) return 'R2 올리기가 끝나거나 멈춘 뒤 복원할 수 있습니다.'
+  return null
+}
+
+/**
+ * "마지막 백업" 기록에 담았다고 적을 섹션 — 아직 옮기지 않은 예전 히스토리가 있으면 히스토리를 담은 백업으로 치지 않는다
+ * (그 장들은 백업에 들어가지 않았는데 알림 카드가 히스토리 백업을 했다고 꺼지지 않게)
+ */
+export function recordedSections(sections: readonly SectionId[], legacyLeft: number): SectionId[] {
+  return legacyLeft > 0 ? sections.filter((id) => id !== 'history' && id !== 'historyOriginals') : [...sections]
+}
+
+/** 지금 스토어로 본 restoreBlocker */
+function restoreBlockedNow(): string | null {
+  const g = useGeneration.getState()
+  return restoreBlocker({
+    generating: g.running,
+    preparing: g.preparing,
+    exporting: !!useExportRun.getState().running,
+    uploading: !!useUploads.getState().job?.running
+  })
+}
 
 function errorText(e: unknown): string {
   return e instanceof Error ? e.message : String(e)
@@ -275,6 +309,9 @@ function CreateGroup(props: {
   const last = useLastBackup()
   // 히스토리가 한 장도 없으면 "히스토리를 담은 백업: 없음"을 보이지 않는다
   const historyTotal = useHistory((h) => h.total)
+  // "나중에"로 미룬 예전 히스토리는 예전 저장소에만 있어 백업에 들어가지 않는다
+  const legacyLeft = useStorageBoot((b) => (b.phase === 'ready' ? b.legacyLeft : 0))
+  const withHistory = mode === 'full' || (mode === 'custom' && picked.has('history'))
 
   return (
     <Group title="백업 만들기" testId="backup-create">
@@ -324,6 +361,16 @@ function CreateGroup(props: {
           <Note tone="warn">{unavailableText(est.unavailable)} — 이 백업에는 넣지 않습니다.</Note>
         </div>
       )}
+      {withHistory && legacyLeft > 0 && (
+        <div className="pb-2" data-testid="backup-legacy-left">
+          <Note tone="warn">
+            <p>아직 옮기지 않은 예전 히스토리 {legacyLeft.toLocaleString()}장은 이 백업에 들어가지 않습니다.</p>
+            <Button className="mt-1.5 w-full" disabled={props.busy} onClick={() => void useStorageBoot.getState().migrate()}>
+              예전 히스토리 옮기기
+            </Button>
+          </Note>
+        </div>
+      )}
       {tooBig && (
         <div className="pb-2">
           <Note tone="danger">예상 크기가 기기 남은 공간보다 큽니다. 다른 저장소(SD 카드·클라우드)를 고르거나 원본 이미지를 빼세요.</Note>
@@ -342,20 +389,23 @@ function CreateGroup(props: {
 
 // ── 복원 미리보기 ───────────────────────────────────────────────────────
 
-function sectionLine(p: SectionPreview, action: SectionAction): string {
+export function sectionLine(p: SectionPreview, action: SectionAction): string {
   if (action === 'skip') return '건너뜀'
   const itemless = ITEMLESS.includes(p.section)
   if (action === 'overwrite') {
     if (itemless) return '백업 값으로 바꿈'
-    return `지금 ${p.current}개 → 백업 ${p.incoming}개${p.removedOnOverwrite ? ` (사라지는 것 ${p.removedOnOverwrite}개)` : ''}`
+    // 폴더·세트 같은 딸린 목록에서 사라지는 것도 함께
+    const gone = [...(p.removedOnOverwrite ? [`${p.removedOnOverwrite}개`] : []), ...p.others.filter((o) => o.removed).map((o) => `${o.label} ${o.removed}개`)]
+    return `지금 ${p.current}개 → 백업 ${p.incoming}개${gone.length ? ` (사라지는 것 ${gone.join(', ')})` : ''}`
   }
   if (p.mergePolicy === 'none') return '합칠 수 없어 지금 것을 유지'
   if (itemless) return '지금 값을 유지하고 없는 값만 더함'
-  const adds = p.incoming - p.identical - (p.mergePolicy === 'keep-current' ? p.idConflicts : 0)
-  const parts = [`더할 것 ${Math.max(0, adds)}개`]
+  const extra = p.others.filter((o) => o.adds).map((o) => `${o.label} ${o.adds}개`)
+  const parts = p.adds || !extra.length ? [`더할 것 ${p.adds}개`] : []
   if (p.identical) parts.push(`같은 것 ${p.identical}개`)
   if (p.idConflicts) parts.push(p.mergePolicy === 'keep-current' ? `같은 id ${p.idConflicts}개는 지금 것 유지` : `id 충돌 ${p.idConflicts}개는 새 id로`)
   if (p.nameConflicts) parts.push(`이름 바뀜 ${p.nameConflicts}개`)
+  if (extra.length) parts.push(`${extra.join('·')}도 더함`)
   return parts.join(' · ')
 }
 
@@ -382,8 +432,10 @@ function PreviewView(props: {
   const actionOf = (id: DataSectionId): SectionAction => (mode === 'selective' ? (sections[id] ?? 'skip') : mode)
   const needSpace = h && history !== 'skip' && originals ? h.originalBytes : 0
   const lowSpace = props.free !== null && needSpace > props.free
-  // 백업에도 지금에도 항목이 없는 섹션은 바뀌는 것이 없어 보여 주지 않는다
-  const shown = preview.filter((p) => ITEMLESS.includes(p.section) || p.incoming > 0 || p.current > 0)
+  // 백업에도 지금에도 항목이 없는 섹션은 바뀌는 것이 없어 보여 주지 않는다 (폴더·변환 프리셋 같은 딸린 목록만 있어도 보여 준다)
+  const shown = preview.filter(
+    (p) => ITEMLESS.includes(p.section) || p.incoming > 0 || p.current > 0 || p.others.some((o) => o.incoming > 0 || o.current > 0)
+  )
   const nothing = !shown.some((p) => actionOf(p.section) !== 'skip') && history === 'skip'
 
   return (
@@ -404,7 +456,7 @@ function PreviewView(props: {
             </Note>
           ) : (
             <Note tone="ok" testId="integrity-ok">
-              모든 항목의 체크섬이 맞습니다
+              {h?.originals ? '체크섬이 맞습니다 (원본 그림은 넣을 때 한 장씩 확인합니다)' : '모든 항목의 체크섬이 맞습니다'}
             </Note>
           ))}
         {src.unknownSections.length > 0 && (
@@ -489,7 +541,7 @@ function PreviewView(props: {
           />
           <p className="py-1.5 text-xs leading-relaxed text-dim">
             {history === 'merge'
-              ? '지금 없는 그림만 더합니다 (같은 id 는 같은 그림으로 보고 건너뜁니다).'
+              ? '지금 없는 그림만 더합니다 (같은 id 는 같은 그림으로 보고 건너뛰되, 지금 원본이 없으면 원본만 채웁니다).'
               : history === 'replace'
                 ? '백업 그림을 모두 넣은 뒤, 하나도 실패하지 않았을 때만 백업에 없는 지금 그림을 지웁니다.'
                 : '히스토리는 그대로 둡니다.'}
@@ -536,7 +588,7 @@ function ConfirmView(props: { src: RestoreSource; plan: RestorePlan; safety: boo
   // 백업에도 지금에도 항목이 없어 바뀌는 것이 없는 섹션은 줄이지 않고 뺀다
   const planned = DATA_SECTION_IDS.filter((id) => {
     const s = plan.sections[id]
-    return s && (ITEMLESS.includes(id) || s.stats.incoming > 0 || s.stats.current > 0)
+    return s && (ITEMLESS.includes(id) || s.stats.incoming > 0 || s.stats.current > 0 || s.stats.added > 0 || s.stats.removed > 0)
   })
   const skipped = DATA_SECTION_IDS.filter((id) => !plan.sections[id] && src.data[id] != null)
   return (
@@ -585,7 +637,11 @@ function ConfirmView(props: { src: RestoreSource; plan: RestorePlan; safety: boo
             {plan.history.action === 'replace'
               ? `백업의 ${src.history?.records.toLocaleString()}장을 넣고, 모두 성공하면 백업에 없는 지금 그림을 지웁니다. 자동 백업에는 히스토리가 들어가지 않으니 필요하면 먼저 전체 백업을 파일로 만들어 두세요.`
               : `지금 없는 그림만 더합니다 (최대 ${src.history?.records.toLocaleString()}장).`}
-            {plan.history.originals ? ' 원본 이미지도 넣습니다.' : ' 원본 없이 기록과 썸네일만 넣습니다.'}
+            {plan.history.originals
+              ? plan.history.action === 'merge'
+                ? ' 원본 이미지도 넣고, 원본이 없는 지금 그림은 원본만 채웁니다.'
+                : ' 원본 이미지도 넣습니다.'
+              : ' 원본 없이 기록과 썸네일만 넣습니다.'}
           </p>
         </Group>
       )}
@@ -619,14 +675,14 @@ function SummaryView(props: { summary: RestoreSummary; onRollback: (b: SafetyBac
   const h = s.history
   return (
     <div className="flex flex-col gap-3" data-testid="restore-summary">
-      <Note tone={s.problems.length || s.historyError ? 'warn' : 'ok'}>
+      <Note tone={s.problems.length || s.historyError || s.failed.length ? 'warn' : 'ok'}>
         <p className="text-sm font-medium">
-          복원을 마쳤습니다{s.problems.length ? ` — 파일 문제 ${s.problems.length}개` : ''}
+          복원을 마쳤습니다{s.failed.length ? ` — 넣지 못한 항목 ${s.failed.length}개` : ''}{s.problems.length ? ` — 파일 문제 ${s.problems.length}개` : ''}
         </p>
       </Note>
       <Group title="넣은 것">
         <ul className="flex flex-col gap-1 text-sm">
-          {s.applied.filter((a) => ITEMLESS.includes(a.section) || a.stats.incoming > 0 || a.stats.current > 0).map((a) => (
+          {s.applied.filter((a) => ITEMLESS.includes(a.section) || a.stats.incoming > 0 || a.stats.current > 0 || a.stats.added > 0 || a.stats.removed > 0).map((a) => (
             <li key={a.section}>
               <Check size={14} className="mr-1 inline text-ok" />
               {LABEL[a.section]} —{' '}
@@ -652,6 +708,7 @@ function SummaryView(props: { summary: RestoreSummary; onRollback: (b: SafetyBac
           {h && (
             <p className="text-sm" data-testid="restore-history-result">
               {h.added.toLocaleString()}장 넣음
+              {h.filledOriginals ? ` · 원본 채움 ${h.filledOriginals.toLocaleString()}장` : ''}
               {h.skippedExisting ? ` · 이미 있어 건너뜀 ${h.skippedExisting.toLocaleString()}장` : ''}
               {h.missingOriginals ? ` · 원본 없이 기록만 ${h.missingOriginals}장` : ''}
               {h.failed ? ` · 넣지 못함 ${h.failed}장` : ''}
@@ -732,9 +789,15 @@ function Nais3View(props: { plan: Nais3ExportPlan; withRefs: boolean; onRefs: (v
 export default function BackupSheet(props: { onClose: () => void; initialMode?: BackupMode }): ReactNode {
   const [step, setStep] = useState<Step>({ name: 'home' })
   const [safetyList, setSafetyList] = useState<SafetyBackup[] | null>(null)
+  // 지난 실행에서 앱이 닫혀 끝나지 않은 복원 (일부만 들어갔을 수 있다)
+  const [unfinished, setUnfinished] = useState<UnfinishedRestore | null>(() => leftoverRestore())
   const abort = useRef<AbortController | null>(null)
   const openSrc = useRef<RestoreSource | null>(null)
   const generating = useGeneration((g) => g.running)
+  const preparing = useGeneration((g) => g.preparing)
+  const exporting = useExportRun((s) => !!s.running)
+  const uploading = useUploads((s) => !!s.job?.running)
+  const blocked = restoreBlocker({ generating, preparing, exporting, uploading })
   const busy = ['writing', 'opening', 'applying', 'nais3-writing'].includes(step.name)
   // 백업을 쓰거나 복원하는 동안 화면을 켜 둔다 ("생성 중 화면 켜 두기" 설정) — 화면이 꺼지면 원본까지 담는 전체 백업이 멈춘다
   const keepAwake = useSettings((x) => x.keepAwake)
@@ -790,8 +853,9 @@ export default function BackupSheet(props: { onClose: () => void; initialMode?: 
       if (!r) return setStep({ name: 'home' })
       // 이 기기의 "마지막 백업" (백업 파일에는 들어가지 않는다)
       // 실제로 담긴 섹션으로 센다 — 가벼운 백업은 히스토리를 빼므로 히스토리 알림을 거두지 않는다
-      recordBackup(r.result.manifest.createdAt, mode, r.result.manifest.sections)
-      setStep({ name: 'written', fileName: r.fileName, result: r.result, unavailable: r.unavailable })
+      const legacyLeft = useStorageBoot.getState().legacyLeft
+      recordBackup(r.result.manifest.createdAt, mode, recordedSections(r.result.manifest.sections, legacyLeft))
+      setStep({ name: 'written', fileName: r.fileName, result: r.result, unavailable: r.unavailable, legacyLeft })
     } catch (e) {
       setStep({
         name: 'failed',
@@ -808,6 +872,12 @@ export default function BackupSheet(props: { onClose: () => void; initialMode?: 
     file: { name: string; source: Parameters<typeof openRestoreSource>[0]['source']; close?: () => Promise<void> },
     init: { mode: RestoreMode; history: HistoryChoice }
   ): Promise<void> => {
+    const why = restoreBlockedNow()
+    if (why) {
+      await file.close?.().catch(() => {})
+      toast(why, true)
+      return
+    }
     const ctrl = new AbortController()
     abort.current = ctrl
     setStep({ name: 'opening', fileName: file.name, progress: null })
@@ -858,16 +928,23 @@ export default function BackupSheet(props: { onClose: () => void; initialMode?: 
     }
   }
 
-  const apply = async (src: RestoreSource, plan: RestorePlan, safety: boolean): Promise<void> => {
+  const apply = async (src: RestoreSource, plan: RestorePlan, safety: boolean, choice: RestoreChoice): Promise<void> => {
+    // 확인 화면을 보는 사이 생성·내보내기가 시작됐을 수 있다 — 누른 순간에 다시 본다 (아무것도 바꾸기 전)
+    const why = restoreBlockedNow()
+    if (why) {
+      toast(why, true)
+      return
+    }
     const ctrl = new AbortController()
     abort.current = ctrl
     setStep({ name: 'applying', phase: safety ? 'safety' : 'sections', progress: null })
     // 어디서 멈췄는지에 따라 안내가 다르다 (자동 백업 전에 멈췄으면 아무것도 바뀌지 않았다)
     let reached: RestorePhase = safety ? 'safety' : 'sections'
     try {
-      // 확인 화면에 보여 준 계획 그대로 넣는다
+      // 확인 화면에서 고른 그대로, 넣기 바로 전의 지금 데이터로 계획을 다시 세워 넣는다 (그 사이 바뀐 기록을 덮어쓰지 않게)
       const summary = await applyRestore(src, plan, {
         safety,
+        choice,
         signal: ctrl.signal,
         onPhase: (phase) => {
           reached = phase
@@ -876,6 +953,7 @@ export default function BackupSheet(props: { onClose: () => void; initialMode?: 
         onProgress: (progress) => setStep((s) => (s.name === 'applying' ? { ...s, progress } : s))
       })
       openSrc.current = null
+      setUnfinished(null)
       setStep({ name: 'restored', summary })
       refreshSafety()
     } catch (e) {
@@ -931,16 +1009,31 @@ export default function BackupSheet(props: { onClose: () => void; initialMode?: 
             <Lock size={13} className="mr-1 inline" />
             NovelAI 토큰과 GitHub 토큰은 백업 파일에 절대 넣지 않습니다. 복원해도 이 기기의 토큰은 그대로입니다.
           </Note>
+          {unfinished && (
+            <Note tone="warn" testId="restore-unfinished">
+              <p>
+                {when(unfinished.at)}에 시작한 복원({unfinished.file})이 끝나기 전에 앱이 닫혀 일부만 들어갔을 수 있습니다.{' '}
+                {unfinished.safetyAt ? `아래 "복원 전 자동 백업"(${when(unfinished.safetyAt)})으로 되돌리거나 ` : ''}같은 파일로 다시 복원하세요.
+              </p>
+              <Button
+                className="mt-1.5 w-full"
+                onClick={() => {
+                  dismissLeftoverRestore()
+                  setUnfinished(null)
+                }}
+              >
+                알겠습니다
+              </Button>
+            </Note>
+          )}
           <CreateGroup busy={busy} initialMode={props.initialMode} onCreate={(m, s) => void create(m, s)} />
           <Group title="복원" testId="backup-restore">
-            <Button className="w-full" disabled={busy || generating} onClick={() => void pickAndOpen()}>
+            <Button className="w-full" disabled={busy || !!blocked} onClick={() => void pickAndOpen()}>
               <FolderOpen size={18} />
               백업 파일 열기
             </Button>
             <p className="py-2 text-xs leading-relaxed text-dim">
-              {generating
-                ? '생성 중에는 복원할 수 없습니다.'
-                : 'NAIP 백업(.naipbackup), NAIS3 백업(.nais), 예전 JSON 백업을 열 수 있습니다. 고른 뒤 무엇이 들었고 무엇이 바뀌는지 먼저 보여 줍니다.'}
+              {blocked ?? 'NAIP 백업(.naipbackup), NAIS3 백업(.nais), 예전 JSON 백업을 열 수 있습니다. 고른 뒤 무엇이 들었고 무엇이 바뀌는지 먼저 보여 줍니다.'}
             </p>
           </Group>
           <Group title="NAIS3로 내보내기 (.nais)">
@@ -969,7 +1062,7 @@ export default function BackupSheet(props: { onClose: () => void; initialMode?: 
                       </div>
                     </div>
                     <div className="mt-1.5 flex gap-1.5">
-                      <Button className="flex-1" disabled={busy || generating} onClick={() => void rollback(b)}>
+                      <Button className="flex-1" disabled={busy || !!blocked} onClick={() => void rollback(b)}>
                         <RotateCcw size={16} />
                         되돌리기
                       </Button>
@@ -1044,7 +1137,15 @@ export default function BackupSheet(props: { onClose: () => void; initialMode?: 
               ))}
             </ul>
             {r.skippedOriginals > 0 && <p className="pt-1.5 text-xs text-danger">원본 파일이 없어 기록만 담은 그림 {r.skippedOriginals}장</p>}
+            {r.removedDuringBackup > 0 && (
+              <p className="pt-1.5 text-xs text-dim">백업하는 동안 지워진 그림 {r.removedDuringBackup}장(보관 한도 정리 등)은 담지 않았습니다.</p>
+            )}
             {step.unavailable.length > 0 && <p className="pt-1.5 text-xs text-danger">{unavailableText(step.unavailable)} — 이 백업에는 넣지 않았습니다.</p>}
+            {step.legacyLeft > 0 && r.manifest.sections.includes('history') && (
+              <p className="pt-1.5 text-xs text-danger">
+                아직 옮기지 않은 예전 히스토리 {step.legacyLeft.toLocaleString()}장은 이 백업에 들어가지 않았습니다 — 옮긴 뒤 다시 백업하세요.
+              </p>
+            )}
             <p className="pt-1.5 text-xs text-dim">토큰은 들어가지 않았습니다. 생성 대기열은 담지 않습니다.</p>
           </Group>
         </div>
@@ -1076,7 +1177,7 @@ export default function BackupSheet(props: { onClose: () => void; initialMode?: 
         <div className="flex flex-col gap-3" data-testid="restore-opening">
           <p className="text-sm break-all">{step.fileName}</p>
           <Progress progress={step.progress} label={step.progress ? undefined : '파일을 읽는 중…'} />
-          <p className="text-xs text-dim">모든 항목의 체크섬을 확인합니다. 아직 아무것도 바꾸지 않습니다.</p>
+          <p className="text-xs text-dim">체크섬을 확인합니다 (원본 그림은 넣을 때 한 장씩). 아직 아무것도 바꾸지 않습니다.</p>
         </div>
       )
       footer = (
@@ -1118,7 +1219,7 @@ export default function BackupSheet(props: { onClose: () => void; initialMode?: 
           >
             뒤로
           </Button>
-          <Button variant={destructive ? 'danger' : 'primary'} className="flex-1" onClick={() => void apply(step.src, step.plan, step.safety)}>
+          <Button variant={destructive ? 'danger' : 'primary'} className="flex-1" onClick={() => void apply(step.src, step.plan, step.safety, step.choice)}>
             복원 시작
           </Button>
         </>

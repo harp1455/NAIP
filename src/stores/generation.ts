@@ -33,6 +33,7 @@ import { cleanFileName, fileNameFor, job, setKeepAwake, wait } from '../lib/nati
 import { saveHistoryImageToGallery } from '../storage/export'
 import { randomSeed, uid } from '../lib/util'
 import { positionFor } from '../lib/position'
+import { isRestoring, RESTORING_NOTE } from '../lib/restoring'
 // ── Phase 2: 캐릭터 슬롯·변형 뽑기
 import {
   castSent,
@@ -1644,6 +1645,11 @@ export const useGeneration = create<GenerationState>()((set, get) => {
     // ── Phase 5: 미리 만든 배치 — buildBatch 대신 받은 배치를 그대로 runQueue/대기열에 (간격·중지·대기열 취소는 같다)
     enqueueBatches: async (batches) => {
       if (!batches.length) return false
+      if (isRestoring()) {
+        for (const b of batches) release(b.plan)
+        toast(RESTORING_NOTE, true)
+        return false
+      }
       const token = useSettings.getState().token
       if (!token) {
         for (const b of batches) release(b.plan)
@@ -1688,6 +1694,7 @@ export const useGeneration = create<GenerationState>()((set, get) => {
     start: async (opts) => {
       const token = useSettings.getState().token
       if (!token) return set({ error: 'API 토큰을 먼저 설정해 주세요 (설정 탭)' })
+      if (isRestoring()) return toast(RESTORING_NOTE, true)
       // 공간 확인을 기다리는 동안은 아직 running이 아니라 버튼이 "생성" 그대로다 — 그 사이 두 번 눌려도
       // 배치가 두 번(두 배 비용) 들어가지 않게 막는다. 생성 중 대기열 추가는 누를 때마다 넣는 게 맞다
       const fresh = !get().running
@@ -1774,6 +1781,7 @@ export const useGeneration = create<GenerationState>()((set, get) => {
     resume: async (entries, withUncertain) => {
       const token = useSettings.getState().token
       if (!token) return set({ error: 'API 토큰을 먼저 설정해 주세요 (설정 탭)' })
+      if (isRestoring()) return toast(RESTORING_NOTE, true)
       const batches: Batch[] = []
       for (const e of entries) {
         // 이미 돌거나 대기 중인 배치는 다시 넣지 않는다 (같은 장을 두 번 보내게 된다).
