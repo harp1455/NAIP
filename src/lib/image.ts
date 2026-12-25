@@ -2,7 +2,7 @@ import { toBase64 } from '../backup/bytes'
 import { planReferenceBucket } from '../nai/reference'
 import { NAI_MAX_GENERATION_PIXELS } from '../nai/resolution'
 import { flattenOnChecker, hasTransparentPixel } from './alpha'
-import { base64ImageType, bytesImageType, pngHeader } from './png'
+import { base64ImageType, bytesImageType, encodeRgbPng, expandBlockMask, pngHeader } from './png'
 
 /** 캔버스 기반 이미지 유틸 (NAIS3가 sharp로 하던 전처리를 WebView에서 수행) */
 
@@ -209,26 +209,24 @@ export async function normalizeInpaintMask(
   const img = await loadImage(maskDataUrl)
   const mw = Math.max(1, Math.round(width / 8))
   const mh = Math.max(1, Math.round(height / 8))
-  const [sc, sctx] = canvasOf(mw, mh)
+  const [, sctx] = canvasOf(mw, mh)
   sctx.fillStyle = '#000'
   sctx.fillRect(0, 0, mw, mh)
   sctx.imageSmoothingEnabled = true
   sctx.imageSmoothingQuality = 'high'
   sctx.drawImage(img, 0, 0, mw, mh)
-  const small = sctx.getImageData(0, 0, mw, mh)
+  const small = sctx.getImageData(0, 0, mw, mh).data
+  const blocks = new Uint8Array(mw * mh)
   let any = false
-  for (let i = 0; i < small.data.length; i += 4) {
-    const v = small.data[i] > 25 ? 255 : 0
-    if (v) any = true
-    small.data[i] = small.data[i + 1] = small.data[i + 2] = v
-    small.data[i + 3] = 255
+  for (let i = 0; i < blocks.length; i++) {
+    if (small[i * 4] > 25) {
+      blocks[i] = 1
+      any = true
+    }
   }
   if (!any) return null
-  sctx.putImageData(small, 0, 0)
-  const [c, ctx] = canvasOf(width, height)
-  ctx.imageSmoothingEnabled = false
-  ctx.drawImage(sc, 0, 0, mw, mh, 0, 0, mw * 8, mh * 8)
-  return stripDataUrl(c.toDataURL('image/png'))
+  // NAI는 RGB 마스크를 기대한다 (NAIS3) — 캔버스 toDataURL은 RGBA PNG라 알파 없는 PNG를 직접 만든다
+  return toBase64(encodeRgbPng(expandBlockMask(blocks, mw, mh, width, height), width, height))
 }
 
 export function pickImageFiles(multiple = false, accept = 'image/*'): Promise<File[]> {
