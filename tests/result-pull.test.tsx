@@ -107,6 +107,17 @@ describe('결과 끌어내리기 화면', () => {
     expect(html).toContain('새 결과 2장')
     expect(html).toContain('끌어내려 보기')
   })
+  it('프로젝트로 만든 그림·크게 보기로 본 그림은 "새 결과"로 세지 않는다', () => {
+    useHistory.setState({
+      recent: [{ ...(meta(1003) as object), project: { projectId: 'p', key: 'k', coords: {} } } as never, meta(1002), meta(1001)]
+    })
+    useResultSeen.setState({ seenId: 1000, viewed: new Set([1002]) })
+    try {
+      expect(render()).toContain('새 결과 1장')
+    } finally {
+      useResultSeen.setState({ viewed: new Set() })
+    }
+  })
   it('열려 있으면 결과 화면과 "위로 밀어 프롬프트로"가 덮고, 프롬프트 칸은 그 아래 그대로 있다', () => {
     useHistory.setState({ recent: [] })
     useResultPull.setState({ open: true })

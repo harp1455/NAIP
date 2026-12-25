@@ -36,6 +36,7 @@ import { useDirector } from '../stores/director'
 import { regenerateBusyNote, useGeneration } from '../stores/generation'
 import { useImporter } from '../stores/importer'
 import { useRefs, type RefType } from '../stores/refs'
+import { useResultSeen } from '../stores/resultSeen'
 import { Sheet } from './ui'
 import { AddToProjectSheet } from './project/AddToProjectSheet'
 import { RemoteLinks } from './remote/RemoteLinks'
@@ -181,6 +182,8 @@ export function ImageViewer(props: { onUseSource: () => void }): ReactNode {
     setZoomed(false)
     setLoaded(false)
     if (!meta) return
+    // 크게 본 그림은 결과 탭의 "안 본 그림"에서 뺀다 (히스토리에서 봤어도)
+    useResultSeen.getState().markViewed(meta.id)
     let live = true
     void imageUrl(meta.id, meta.mime).then((u) => live && setUrl(u))
     return () => {
