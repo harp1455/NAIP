@@ -4,6 +4,8 @@ import { uid } from '../lib/util'
 import {
   advanceCursors,
   cleanCursors,
+  comboCursorKey,
+  comboGroups,
   DEFAULT_CAST_OPTIONS,
   liveCursorKeys,
   referencedCharacterIds,
@@ -217,7 +219,7 @@ function normalizeItem(raw: unknown): VariationItem {
 function normalizeGroup(raw: unknown): VariationGroup {
   const r = (raw ?? {}) as Record<string, unknown>
   const kinds = ['outfit', 'expression', 'pose', 'action', 'accessory', 'custom']
-  const modes = ['fixed', 'random', 'sequential', 'off']
+  const modes = ['fixed', 'random', 'sequential', 'combo', 'off']
   return {
     id: num(r.id, uid()),
     kind: (kinds.includes(r.kind as string) ? r.kind : 'custom') as VariationGroup['kind'],
@@ -433,7 +435,11 @@ function pruneDead(
 /** 순서 자리의 열쇠가 가리키는 슬롯·변형 그룹이 아직 있는지 (열쇠는 resolveCast가 만드는 것과 같은 모양) */
 function cursorTargetExists(key: string, s: Pick<CharactersData, 'slots' | 'characters'>): boolean {
   if (key.startsWith('slot:')) return s.slots.some((x) => `slot:${x.id}` === key)
-  return s.characters.some((c) => key.startsWith(`var:${c.id}:`) && c.variations.some((g) => `var:${c.id}:${g.id}` === key))
+  return s.characters.some(
+    (c) =>
+      key.startsWith(`var:${c.id}:`) &&
+      (key === comboCursorKey(c.id) ? comboGroups(c).length > 0 : c.variations.some((g) => `var:${c.id}:${g.id}` === key))
+  )
 }
 
 /** 지운 슬롯·캐릭터의 순서 자리를 뺀다 (바뀐 것이 없으면 그대로) */

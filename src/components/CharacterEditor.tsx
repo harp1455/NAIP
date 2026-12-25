@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { ArrowDown, ArrowUp, ChevronDown, ChevronUp, ListPlus, Plus, RefreshCw, RotateCcw, Trash2, TriangleAlert } from 'lucide-react'
 import {
+  comboCursorKey,
+  comboGroups,
   createDrawState,
   DEFAULT_CAST_OPTIONS,
   fixedSlots,
@@ -14,6 +16,7 @@ import {
 } from '../nai/cast'
 import { dropDisabledLines } from '../nai/disabled'
 import {
+  comboSequenceNext,
   EMPTY_TEXT,
   groupSequenceNext,
   textExcerpt,
@@ -60,6 +63,7 @@ const MODE_HINT: Record<VariationGroup['mode'], string> = {
   fixed: '고른 항목 하나를 매번 씁니다',
   random: '비중에 따라 장마다 하나를 뽑습니다',
   sequential: '위에서부터 차례로 하나씩 씁니다 — 1장씩 생성해도 다음 항목으로 이어 갑니다',
+  combo: '조합으로 둔 그룹끼리 모든 조합을 한 번씩 차례로 씁니다 (앞 그룹이 천천히 바뀝니다)',
   off: '이 그룹은 넣지 않습니다'
 }
 
@@ -330,6 +334,8 @@ function GroupCard(props: {
   count: number
   /** 라이브러리에 저장된 캐릭터의 id (새 캐릭터면 없음) — 순차의 다음 차례를 보여 준다 */
   charId?: number
+  /** 조합 그룹들의 조합 수와 다음 조합 (groups = 조합 그룹 수) */
+  combo?: { at: number; total: number; next: string; groups: number } | null
   /** 캐릭터 패널에서 이 그룹을 눌러 열었다 — 펼쳐서 보이는 곳으로 */
   focus?: boolean
   onChange: (g: VariationGroup) => void
@@ -403,6 +409,21 @@ function GroupCard(props: {
           </div>
           <Segmented label={`${label} 모드`} value={g.mode} options={VARIATION_MODES} onChange={(mode) => set({ mode })} />
           <p className="text-xs text-dim">{MODE_HINT[g.mode]}</p>
+          {g.mode === 'combo' && props.combo && (
+            <p className="text-xs text-accent">
+              {props.combo.groups > 1
+                ? `조합 ${props.combo.total}가지 — ${props.combo.total}장이면 모두 한 번씩 나옵니다`
+                : `항목 ${props.combo.total}개 — 다른 그룹도 조합으로 두면 함께 곱합니다`}
+            </p>
+          )}
+          {g.mode === 'combo' && props.combo && props.combo.at > 0 && props.charId !== undefined && (
+            <Row label={`다음 조합: ${props.combo.next}`} hint="다음 생성은 이 조합부터 씁니다 (조합 그룹 모두 함께)">
+              <Button onClick={() => resetCursors([comboCursorKey(props.charId!)])}>
+                <RotateCcw size={16} />
+                처음부터
+              </Button>
+            </Row>
+          )}
           {seq && seq.at > 0 && (
             <Row label={`다음 차례: ${seq.next}`} hint="다음 생성은 이 항목부터 씁니다">
               <Button onClick={() => resetCursors([`var:${props.charId}:${g.id}`])}>
@@ -562,6 +583,10 @@ export function CharacterEditor(props: { initial: Partial<Character>; onClose: (
     // roll: "다시 뽑기"
   }, [id, name, folderId, base, additional, detail, negative, variations, roll, cursors]) // eslint-disable-line react-hooks/exhaustive-deps
 
+  // 조합 그룹의 조합 수와 다음 조합 — 고친 내용 기준 (새 캐릭터는 저장한 자리가 없어 첫 조합부터)
+  const comboNext = comboSequenceNext({ id: id ?? -1, variations }, id === undefined ? {} : cursors)
+  const combo = comboNext && { ...comboNext, groups: comboGroups({ variations }).length }
+
   const patchGroup = (gid: number, g: VariationGroup): void =>
     setVariations((vs) => vs.map((x) => (x.id === gid ? g : x)))
 
@@ -643,6 +668,7 @@ export function CharacterEditor(props: { initial: Partial<Character>; onClose: (
                     index={i}
                     count={variations.length}
                     charId={id}
+                    combo={combo}
                     focus={g.id === props.focusGroup}
                     onChange={(next) => patchGroup(g.id, next)}
                     onMove={(dir) =>

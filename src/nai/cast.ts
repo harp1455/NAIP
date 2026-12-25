@@ -38,13 +38,17 @@ export const VARIATION_KINDS: readonly { value: VariationKind; label: string }[]
   { value: 'custom', label: '사용자 정의' }
 ]
 
-/** fixed = 정한 항목 하나, random = 가중치 무작위, sequential = 차례로, off = 쓰지 않음 */
-export type VariationMode = 'fixed' | 'random' | 'sequential' | 'off'
+/**
+ * fixed = 정한 항목 하나, random = 가중치 무작위, sequential = 차례로, off = 쓰지 않음,
+ * combo = 같은 캐릭터의 조합 그룹끼리 모든 조합을 한 번씩 차례로 (복장 4 × 표정 4 = 16장이면 빠짐없이)
+ */
+export type VariationMode = 'fixed' | 'random' | 'sequential' | 'combo' | 'off'
 
 export const VARIATION_MODES: readonly { value: VariationMode; label: string }[] = [
   { value: 'fixed', label: '고정' },
   { value: 'random', label: '무작위' },
   { value: 'sequential', label: '순차' },
+  { value: 'combo', label: '조합' },
   { value: 'off', label: '미사용' }
 ]
 
@@ -177,8 +181,43 @@ export function liveCursorKeys(
 ): Set<string> {
   const keys = new Set<string>()
   for (const s of slots) if (slotCarriesOver(s, options)) keys.add(`slot:${s.id}`)
-  for (const c of characters) for (const g of c.variations) if (g.mode === 'sequential') keys.add(`var:${c.id}:${g.id}`)
+  for (const c of characters) {
+    for (const g of c.variations) if (g.mode === 'sequential') keys.add(`var:${c.id}:${g.id}`)
+    if (comboGroups(c).length) keys.add(comboCursorKey(c.id))
+  }
   return keys
+}
+
+/** 캐릭터의 조합 그룹들이 함께 쓰는 순서 자리 열쇠 (그룹 id는 숫자라 겹치지 않는다) */
+export function comboCursorKey(charId: number): string {
+  return `var:${charId}:combo`
+}
+
+/** 조합으로 둔 그룹 중 항목이 있는 것 (목록 순서 — 앞 그룹이 천천히, 마지막 그룹이 가장 빨리 바뀐다) */
+export function comboGroups(c: Pick<CastCharacter, 'variations'>): VariationGroup[] {
+  return c.variations.filter((g) => g.mode === 'combo' && g.items.length > 0)
+}
+
+/** 조합 수 — 조합 그룹 항목 수의 곱 (조합 그룹이 없으면 0) */
+export function comboCount(c: Pick<CastCharacter, 'variations'>): number {
+  const groups = comboGroups(c)
+  return groups.length ? groups.reduce((n, g) => n * g.items.length, 1) : 0
+}
+
+/**
+ * n번째 조합에서 그룹마다 쓸 항목 위치 — 곱 순서(앞 그룹이 바깥 고리): 정장+평상시, 정장+미소, …, 작업복+평상시 …
+ * 모든 조합을 지나면 처음 조합으로 돌아간다
+ */
+export function comboIndices(sizes: readonly number[], n: number): number[] {
+  const total = sizes.reduce((a, b) => a * b, 1)
+  let rest = total > 0 ? ((Math.floor(n) % total) + total) % total : 0
+  const out = sizes.map(() => 0)
+  for (let i = sizes.length - 1; i >= 0; i--) {
+    if (sizes[i] <= 0) continue
+    out[i] = rest % sizes[i]
+    rest = Math.floor(rest / sizes[i])
+  }
+  return out
 }
 
 /** 저장소·백업에서 읽은 자리를 믿을 수 있는 것만 남긴다 (0 이상 정수, 아는 열쇠만) */
@@ -217,7 +256,7 @@ export function advanceCursors(cursors: CastCursors, advance: CastCursors | unde
 
 /** 배치(또는 씬) 하나 동안 이어지는 뽑기 상태 */
 export interface DrawState {
-  /** 순차 카운터 — `slot:<슬롯 id>`, `var:<캐릭터 id>:<그룹 id>` */
+  /** 순차 카운터 — `slot:<슬롯 id>`, `var:<캐릭터 id>:<그룹 id>`, 조합 그룹은 `var:<캐릭터 id>:combo` */
   seq: Record<string, number>
   /** "배치에 한 번" 뽑은 슬롯 결과 (캐릭터 id, null = 이번 배치엔 안 나옴) */
   slots: Record<string, number | null>
@@ -473,12 +512,27 @@ function drawSlot(
 
 function drawVariations(c: CastCharacter, state: DrawState, rng: Rng, advance: CastCursors): ResolvedVariation[] {
   const out: ResolvedVariation[] = []
+  // 조합 그룹은 한 장에 한 조합 — 열쇠 하나를 함께 넘기고, 그 차례를 곱 순서로 풀어 그룹마다 항목을 정한다
+  const combos = comboGroups(c)
+  let comboAt: number[] = []
+  if (combos.length) {
+    const key = comboCursorKey(c.id)
+    const n = state.seq[key] ?? cursorAt(state.cursors, key)
+    state.seq[key] = n + 1
+    advance[key] = n + 1
+    comboAt = comboIndices(
+      combos.map((g) => g.items.length),
+      n
+    )
+  }
   for (const g of c.variations) {
     if (g.mode === 'off' || !g.items.length) continue
     const key = `var:${c.id}:${g.id}`
     let item: VariationItem | undefined
     if (g.mode === 'fixed') {
       item = g.items.find((x) => x.id === g.fixedId) ?? g.items[0]
+    } else if (g.mode === 'combo') {
+      item = g.items[comboAt[combos.indexOf(g)] ?? 0]
     } else if (g.perBatch && key in state.vars) {
       const id = state.vars[key]
       item = id === null ? undefined : g.items.find((x) => x.id === id)
