@@ -26,7 +26,7 @@ import {
   processCharRefImageV5,
   resizeToPngBase64
 } from '../lib/image'
-import type { HistoryMeta, SettingsSnapshot } from '../lib/db'
+import type { HistoryMeta, ImageKind, SettingsSnapshot } from '../lib/db'
 import type { FragmentSource } from '../nai/fragments'
 import { processWildcards, restoreSequentialCounters, sequentialCounterEntries } from '../nai/fragments'
 import { cleanFileName, fileNameFor, job, setKeepAwake, wait } from '../lib/native'
@@ -55,7 +55,16 @@ import { cursorEpochOf, sequenceStart, snapshotCastPlan, useCharacters } from '.
 import { fragmentLibrary, fragmentSourceFrom, type FragmentLibrary } from './fragments'
 import { appendPrompt, useScenes } from './scenes'
 import { primeImageUrl, useHistory } from './history'
-import { cancelSavedProject, newRequestId, QueueRecordError, queueStore, resumeDrawFor, savedBatchCancelled, type ResumeEntry } from './queue-persist'
+import {
+  cancelSavedProject,
+  newRequestId,
+  QueueRecordError,
+  queueStore,
+  resumeDrawFor,
+  savedBatchCancelled,
+  type DrawRecord,
+  type ResumeEntry
+} from './queue-persist'
 import { lowSpaceWarning } from '../storage'
 import { mergePromptParts, usePrompt } from './prompt'
 import { countPromptTokens, type TokenCounts } from '../lib/tokens'
@@ -242,37 +251,6 @@ function anlasNote(request: GenerationRequest, model: string, refs: { charRefs: 
 
 /** 중간 미리보기를 그리는 최소 간격 — 매 단계 디코딩하면 발열·배터리 소모가 크다 */
 const PREVIEW_INTERVAL_MS = 250
-let controller: AbortController | null = null
-/** 이 세션에서 스트리밍 엔드포인트가 지원되지 않는다고 확인되면 zip 방식으로만 요청한다 */
-let streamUnsupported = false
-let previewSeq = 0
-let lastPreviewAt = 0
-/** 대기열에 들어간 배치의 실제 내용 (상태에는 표시용 요약만 둔다) */
-const pendingBatches: Batch[] = []
-/** 멈춰 있을 때 누른 "생성"이 공간 확인을 기다리는 중 (두 번 눌림 방지) — 화면에는 상태의 preparing으로 보인다 */
-let preparingFresh = false
-/** 지금 도는 배치 */
-let current: Batch | null = null
-/** 보낸 요청(생성·바이브 인코딩)의 응답을 기다리는 중 — 이때 누른 중지는 끊지 않고 받은 뒤 멈춘다 */
-let inFlight = false
-/** 중지를 눌렀다 — 지금 장을 받은 뒤 다음 장을 보내지 않는다 */
-let stopAfterCurrent = false
-/** 이번 실행(대기열이 빌 때까지)에서 무료였던 장을 유료로 보내도 된다고 답했다 */
-let paidApproved = false
-/** 유료가 돼 멈추기로 했다 (끝난 알림의 말) */
-let paidStopped = false
-/** 마지막으로 다시 읽기 시작한 잔액 — 다음 장의 무료 여부를 이것이 들어온 뒤에 본다 */
-let balanceReading: Promise<void> | null = null
-/** 지금 배치만 멈추고 대기열은 이어서 돌린다 (프로젝트 삭제로 그 프로젝트 배치만 취소할 때) */
-let skipCurrent = false
-/** 마지막으로 서버 응답(성공·실패)을 받은 시각 (performance.now, 0 = 아직 없음) — 배치가 바뀌어도 요청 간격을 지킨다 */
-let lastResponseAt = 0
-/**
- * 그림 없이 끝난 장이 연달아 몇 장인지 (MAX_FAIL_STREAK) — 배치를 넘어 센다: +로 한두 장씩 넣은 배치가 이어져도 멈추게.
- * 그림을 받거나 새 실행이 시작되면 0
- */
-let failStreak = 0
-
 let lastSaveWarning = 0
 
 /**
@@ -296,14 +274,6 @@ function warnNotSaved(e: unknown): void {
   lastSaveWarning = now
   const full = name === 'QuotaExceededError' || name === 'NS_ERROR_DOM_QUOTA_REACHED'
   toast(`${full ? '저장 공간이 가득 차 ' : ''}설정 일부를 저장하지 못했습니다 — 앱을 닫으면 최근 변경이 사라질 수 있습니다`, true)
-}
-
-/** 잔액을 다시 읽는다 — 읽은 값을 저장하지 못해도(저장 공간) 처리되지 않은 오류로 남기지 않는다 */
-function refreshBalance(): void {
-  balanceReading = useSettings
-    .getState()
-    .refreshSubscription()
-    .catch((e: unknown) => warnNotSaved(e))
 }
 
 /** 이 장들 중 이 프로젝트의 장이 있는지 */
@@ -432,13 +402,19 @@ export type { Batch as QueueBatch, PlanItem as QueuePlanItem }
 
 type BatchOutcome = 'done' | 'stopped' | 'fatal'
 
-function isAbort(e: unknown): boolean {
-  return e instanceof DOMException && e.name === 'AbortError'
+type I2iBase = Omit<NonNullable<BuildOptions['i2i']>, 'extraNoiseSeed'>
+
+/** 배치마다 한 번 준비하는 것 — 실제로 보낼 모델(인페인트면 인페인트 모델)과 종류, 바이브 인코딩, i2i 소스, 정밀 레퍼런스 */
+interface BatchInputs {
+  model: string
+  kind: ImageKind
+  vibes: VibeOptions[]
+  i2iBase: I2iBase | null
+  characterReferences: CharacterReferenceOptions[]
 }
 
-/** 중지를 눌렀으면(받던 장은 받았다) 다음 요청을 보내지 않고 멈춘다 */
-function untilStopped(): void {
-  if (stopAfterCurrent) throw new DOMException('중지', 'AbortError')
+function isAbort(e: unknown): boolean {
+  return e instanceof DOMException && e.name === 'AbortError'
 }
 
 /**
@@ -580,6 +556,79 @@ export function composeItem(batch: Batch, item: PlanItem, model: string, seed: n
     useCoords: characterPrompts.some((c) => c.enabled && c.center)
   }
   return { request, snap, castPlan: castPlan ?? null, castRes, ...(countFix ? { countFix } : {}), notes }
+}
+
+/** 받은 그림 — 보낸 요청의 결과, 미리보기 번호, 마지막으로 "보냄"을 남긴 요청 id */
+interface Received {
+  result: Awaited<ReturnType<typeof generateImage>>
+  seq: number
+  reqId: string
+}
+
+/**
+ * 받은 그림의 히스토리 기록 — 보낸 그대로의 문장·캐릭터(sent)와, "설정 적용"·"재추첨 생성"이 되살릴 원문(snap).
+ * 이번 장에 뽑힌 캐릭터(조각 치환 전)로 기록해야 "설정 적용"이 같은 출연을 되살린다.
+ * 슬롯 설정·캐릭터 원문(씬이면 씬 프롬프트 원문)도 남겨 "재추첨 생성"이 같은 조건으로 다시 뽑게 한다.
+ * 해상도는 실제로 보낸 것(씬 해상도 등)으로, 씬 프롬프트 원문도 남겨 "설정 적용"이 그 장대로 되살린다
+ */
+function receivedRecord(
+  batch: Batch,
+  item: PlanItem,
+  c: ComposedItem,
+  x: { id: number; ts: number; thumb: string; seed: number; model: string; kind: ImageKind; got: Received }
+): HistoryMeta {
+  const { request, snap, castPlan, castRes, countFix } = c
+  const { image, payload } = x.got.result
+  const source = batch.source
+  return {
+    id: x.id,
+    ts: x.ts,
+    thumb: x.thumb,
+    width: request.width,
+    height: request.height,
+    seed: x.seed,
+    model: x.model,
+    kind: x.kind,
+    prompt: payload.input,
+    negative: String(payload.parameters.negative_prompt ?? ''),
+    mime: image.type,
+    snap: recordedSnap(
+      castRes && castPlan
+        ? {
+            ...snap,
+            chars: castRes.chars.map((ch) => ({
+              name: ch.name,
+              prompt: ch.prompt,
+              negative: ch.negative,
+              ...(ch.center ? { center: ch.center } : {})
+            })),
+            cast: {
+              plan: castPlan,
+              ...(item.scene ? { scene: { prompt: item.scene.prompt, negative: item.scene.negative } } : {})
+            }
+          }
+        : snap,
+      request,
+      item.scene
+    ),
+    sent: {
+      prompt: request.prompt,
+      negative: request.negativePrompt,
+      chars: request.characterPrompts
+        .filter((ch) => ch.enabled)
+        .map((ch) => ({
+          name: ch.name ?? '',
+          prompt: ch.prompt,
+          negative: ch.negativePrompt,
+          ...(ch.center ? { center: ch.center } : {})
+        })),
+      ...(castRes ? { cast: castSent(castRes, countFix) } : batch.castSent ? { cast: batch.castSent } : {})
+    },
+    ...(item.scene ? { sceneId: item.scene.id, sceneName: item.scene.name } : {}),
+    ...(item.project ? { project: item.project.tag } : {}), // ── Phase 5: 분류 표시
+    ...(x.kind !== 't2i' && source.originId !== null ? { parentId: source.originId } : {}),
+    requestId: x.got.reqId
+  }
 }
 
 /**
@@ -770,6 +819,16 @@ function withTimeout<T>(p: Promise<T | null>, ms: number): Promise<T | null> {
 }
 
 const NO_RESERVED_SCENE = '예약된 씬이 없습니다. 씬 카드에서 장수를 정해 주세요'
+const NO_TOKEN = 'API 토큰을 먼저 설정해 주세요 (설정 탭)'
+
+/** 저장 공간이 모자랄 것 같으면 물을 말 (알아보지 못하면 묻지 않는다) — 생성·프로젝트 배치가 보내기 전에 */
+async function spaceWarning(images: number): Promise<string | null> {
+  try {
+    return await lowSpaceWarning(images)
+  } catch {
+    return null
+  }
+}
 
 /** 씬 배치 이름 — 씬 하나면 그 이름, 여럿이면 개수 */
 function sceneBatchLabel(plan: readonly PlanItem[]): string {
@@ -785,6 +844,52 @@ export function tokenOverflowMessage(o: TokenOverflow): string {
 }
 
 export const useGeneration = create<GenerationState>()((set, get) => {
+  // ── 생성 엔진의 실행 상태 — 이 스토어(생성 엔진 하나)가 가진다. 화면에 보일 것만 zustand 상태로 낸다
+  let controller: AbortController | null = null
+  /** 이 세션에서 스트리밍 엔드포인트가 지원되지 않는다고 확인되면 zip 방식으로만 요청한다 */
+  let streamUnsupported = false
+  let previewSeq = 0
+  let lastPreviewAt = 0
+  /** 대기열에 들어간 배치의 실제 내용 (상태에는 표시용 요약만 둔다) */
+  const pendingBatches: Batch[] = []
+  /** 멈춰 있을 때 누른 "생성"이 공간 확인을 기다리는 중 (두 번 눌림 방지) — 화면에는 상태의 preparing으로 보인다 */
+  let preparingFresh = false
+  /** 지금 도는 배치 */
+  let current: Batch | null = null
+  /** 보낸 요청(생성·바이브 인코딩)의 응답을 기다리는 중 — 이때 누른 중지는 끊지 않고 받은 뒤 멈춘다 */
+  let inFlight = false
+  /** 마지막으로 서버 응답(성공·실패)을 받은 시각 (performance.now, 0 = 아직 없음) — 배치가 바뀌어도 요청 간격을 지킨다 */
+  let lastResponseAt = 0
+  /** 마지막으로 다시 읽기 시작한 잔액 — 다음 장의 무료 여부를 이것이 들어온 뒤에 본다 */
+  let balanceReading: Promise<void> | null = null
+  // 한 번의 실행(대기열이 빌 때까지)이나 한 배치에만 쓰는 것 — runQueue가 실행·배치를 시작할 때 되돌린다
+  /** 중지를 눌렀다 — 지금 장을 받은 뒤 다음 장을 보내지 않는다 */
+  let stopAfterCurrent = false
+  /** 이번 실행에서 무료였던 장을 유료로 보내도 된다고 답했다 */
+  let paidApproved = false
+  /** 유료가 돼 멈추기로 했다 (끝난 알림의 말) */
+  let paidStopped = false
+  /** 지금 배치만 멈추고 대기열은 이어서 돌린다 (프로젝트 삭제로 그 프로젝트 배치만 취소할 때) */
+  let skipCurrent = false
+  /**
+   * 그림 없이 끝난 장이 연달아 몇 장인지 (MAX_FAIL_STREAK) — 배치를 넘어 센다: +로 한두 장씩 넣은 배치가 이어져도 멈추게.
+   * 그림을 받거나 새 실행이 시작되면 0
+   */
+  let failStreak = 0
+
+  /** 잔액을 다시 읽는다 — 읽은 값을 저장하지 못해도(저장 공간) 처리되지 않은 오류로 남기지 않는다 */
+  const refreshBalance = (): void => {
+    balanceReading = useSettings
+      .getState()
+      .refreshSubscription()
+      .catch((e: unknown) => warnNotSaved(e))
+  }
+
+  /** 중지를 눌렀으면(받던 장은 받았다) 다음 요청을 보내지 않고 멈춘다 */
+  const untilStopped = (): void => {
+    if (stopAfterCurrent) throw new DOMException('중지', 'AbortError')
+  }
+
   /** 씬 예약을 배치가 가져가거나(+) 돌려줄 때(−) 진행 중 표시를 맞춘다 */
   const claim = (sceneId: number, delta: number): void =>
     set((s) => {
@@ -900,6 +1005,34 @@ export const useGeneration = create<GenerationState>()((set, get) => {
 
   const syncQueue = (): void =>
     set({ queue: pendingBatches.map((b) => ({ id: b.id, label: b.label, count: b.plan.length })) })
+
+  /**
+   * 생성을 받을 수 있는지 — 생성·이어서 하기·프로젝트 배치가 같이 쓴다. 토큰이 없으면 막대에, 복원 중이면 알림으로 알리고 null
+   * (refuse를 먼저 부른다 — 받지 않은 장을 돌려주기). 받을 수 있으면 토큰.
+   * restoringFirst: 복원 중인지를 먼저 본다 (프로젝트 배치 — 토큰도 없으면 복원 중이라고 알린다)
+   */
+  const preflight = (refuse?: () => void, restoringFirst = false): string | null => {
+    const token = useSettings.getState().token
+    const why = restoringFirst && isRestoring() ? 'restoring' : !token ? 'token' : isRestoring() ? 'restoring' : null
+    if (!why) return token
+    refuse?.()
+    if (why === 'token') set({ error: NO_TOKEN })
+    else toast(RESTORING_NOTE, true)
+    return null
+  }
+
+  /** 배치를 대기열 뒤에 넣는다 (화면의 대기열 표시도) */
+  const enqueue = (...batches: Batch[]): void => {
+    pendingBatches.push(...batches)
+    syncQueue()
+  }
+
+  /** 아무것도 돌지 않으면(누른 생성의 확인 중도 아니면) 대기열의 첫 배치부터 돌린다 (다 돈 뒤에 끝난다) */
+  const runIfIdle = async (token: string): Promise<void> => {
+    if (get().running || preparingFresh) return
+    const next = pendingBatches.shift()
+    if (next) await runQueue(next, token)
+  }
 
   /** 중지 — 대기 중인 배치를 모두 취소하고 씬 예약을 돌려준다 */
   const dropQueue = (): void => {
@@ -1076,10 +1209,298 @@ export const useGeneration = create<GenerationState>()((set, get) => {
   // "보낼 문장 보기"가 메인 프롬프트 배치를 같은 함수로 만들어 본다 (만들기만 해서는 씬 예약을 가져가지 않는다)
   mainBatchBuilder = () => buildBatch()
 
+  /**
+   * 배치마다 한 번 보내기 전에 준비한다 — 바이브 인코딩, i2i·인페인트 소스, 정밀 레퍼런스. 실제로 보낼 모델(인페인트면 인페인트 모델)도 정한다
+   */
+  const prepareInputs = async (batch: Batch, token: string, signal: AbortSignal): Promise<BatchInputs> => {
+    const { base, source } = batch
+    // ── 레퍼런스 준비 (배치당 1회). 바이브 인코딩은 앞 배치가 저장했을 수 있어 최신 값을 다시 본다
+    const vibes: VibeOptions[] = []
+    for (const snapshotVibe of batch.vibes) {
+      const v = useRefs.getState().vibes.find((x) => x.id === snapshotVibe.id) ?? snapshotVibe
+      const key = vibeKey(base.model, snapshotVibe.infoExtracted)
+      // 지금 바이브에서 오래된 인코딩을 정리했어도 이 배치를 넣을 때의 것이 있으면 그대로 쓴다 (다시 인코딩하지 않는다)
+      let encoded = v.encodings[key] ?? snapshotVibe.encodings?.[key]
+      if (!encoded) {
+        const image = v.image
+        if (!image) throw new Error(`"${v.name}" 바이브에 ${base.model} 인코딩이 없습니다`)
+        // 서버가 처리하지 않고 거절했으면(408·429·503) 생성처럼 기다렸다 다시 보낸다 — 거절한 요청은 과금되지 않았다.
+        // 처리했는지 모르는 오류(통신 끊김·500·502·504)와 그 밖의 4xx는 예전처럼 배치를 멈춘다
+        let attempt = 0
+        while (!encoded) {
+          await pace(signal)
+          untilStopped()
+          try {
+            inFlight = true
+            encoded = await encodeVibe(token, image, snapshotVibe.infoExtracted, base.model, signal).finally(() => {
+              inFlight = false
+            })
+            lastResponseAt = performance.now()
+          } catch (e) {
+            lastResponseAt = performance.now()
+            const delay = isAbort(e) ? null : retryDelay(e, attempt, true)
+            if (delay === null) throw e
+            // 받는 중에 중지를 눌렀다 — 기다렸다 다시 보내지 않고 바로 멈춘다
+            untilStopped()
+            set({ phase: 'retrying', error: retryNote(e as NaiHttpError, attempt, delay) })
+            await wait(delay, signal)
+            attempt++
+          }
+        }
+        if (attempt) set({ phase: 'preparing', error: null })
+        const done = encoded
+        keepGoing(() => useRefs.getState().setVibeEncoding(v.id, key, done))
+      }
+      vibes.push({ strength: snapshotVibe.strength, encodedVibeBase64: encoded })
+    }
+    // ── i2i / 인페인트 소스 준비
+    let i2iBase: I2iBase | null = null
+    let model = base.model
+    if (source.image) {
+      // 배경 투명으로 보내지 않으면 소스의 투명한 곳은 흰색 위에 합쳐 보낸다 (그대로 두면 검게 들어갈 수 있다)
+      const keepAlpha = !!base.transparentBackground && sendsTransparentBackground(base.model, !!source.mask)
+      const imageBase64 = await resizeToPngBase64(source.image, base.width, base.height, { opaque: !keepAlpha })
+      const maskBase64 = source.mask
+        ? await normalizeInpaintMask(source.mask, base.width, base.height)
+        : null
+      // 칠한 곳이 8px 블록 기준에 못 미쳐 마스크가 비면 — 말없이 그림 전체 i2i로 보내지 않고 보내기 전에 멈춘다
+      if (source.mask && !maskBase64) throw new Error('칠한 부분이 너무 작아 인페인트할 곳이 없습니다 — 마스크를 조금 더 크게 칠해 주세요')
+      if (maskBase64) model = inpaintingModelFor(model)
+      i2iBase = {
+        strength: source.strength,
+        noise: source.noise,
+        colorCorrect: false,
+        imageBase64,
+        ...(maskBase64 ? { maskBase64 } : {})
+      }
+    }
+    const kind: ImageKind = i2iBase ? (i2iBase.maskBase64 ? 'inpaint' : 'i2i') : 't2i'
+
+    // ── 정밀 레퍼런스 준비 (배치당 1회). 실제로 보낼 모델(인페인트면 인페인트 모델)이 받는 종류만, 그 모델에 맞는
+    // 크기·강도로 보낸다 — V5 Curated 인페인트는 V4.5 Curated 인페인트 모델이라 V4.5 규칙으로 (NAIS3 referenceModel)
+    const sentCaps = modelCapabilities(model)
+    const characterReferences: CharacterReferenceOptions[] = []
+    for (const r of referencesForModel(batch.charRefs, model, kind === 'inpaint')) {
+      characterReferences.push({
+        referenceType: referenceCaption(r.type, r.sameOutfit, sentCaps)!,
+        strength: clampReferenceStrength(r.strength, sentCaps),
+        // Fidelity가 없는 모델(V5)은 secondary strength가 0이 되도록 1로 보낸다
+        fidelity: sentCaps.referenceFidelity ? r.fidelity : 1,
+        imageBase64:
+          sentCaps.referencePreprocess === 'bucket'
+            ? await processCharRefImageV5(r.image)
+            : await processCharRefImage(r.image)
+      })
+    }
+    return { vibes, i2iBase, model, kind, characterReferences }
+  }
+
+  /**
+   * 받은(과금한) 그림을 남긴다 — 히스토리에 넣고(넣지 못하면 들고 있다가 "다시 저장" — addReceived가 거절해 생성은 멈춘다),
+   * 진행 기록을 "끝남"으로, 결과 화면·자동 저장·잔액을 고친다. 다음 장을 기다리는 간격과 겹쳐서 돈다
+   */
+  const keepReceived = async (
+    batch: Batch,
+    item: PlanItem,
+    x: {
+      key: number
+      i: number
+      seed: number
+      composed: ComposedItem
+      inputs: BatchInputs
+      got: Received
+      /** 장마다 걸린 시간 — 처리(썸네일·저장)에 든 시간을 더한다 */
+      timing: { processMs: number }
+      received: number
+    }
+  ): Promise<void> => {
+    const { key, i, seed, composed, inputs, got, timing, received } = x
+    const { image } = got.result
+    const { request } = composed
+    const id = uid()
+    // 히스토리에 들어간 뒤 — 결과 화면 주소를 미리 만들고, ── Phase 5: 그림을 프로젝트 조합에 넣는다.
+    // 저장하지 못해 들고 있던 그림을 나중에 "다시 저장"으로 넣었을 때도 (unsaved.ts)
+    const landed = (): void => {
+      primeImageUrl(id, image)
+      projectItemLanded(item, { id, ts: Date.now(), seed, width: request.width, height: request.height, mime: image.type })
+    }
+    const ts = Date.now()
+    // 썸네일을 못 만들어도(그림을 읽지 못했다·메모리) 받은 그림은 넣는다 — 빈 썸네일은 목록이 원본으로 다시 만든다
+    const thumb = await makeThumb(image).catch(() => '')
+    await addReceived(receivedRecord(batch, item, composed, { id, ts, thumb, seed, model: inputs.model, kind: inputs.kind, got }), image, landed)
+    queueStore.done(batch.id, key, got.reqId, id)
+    landed()
+    set((s) => {
+      // 결과 탭에서 지난 그림을 골라 보는 중이면 그 그림을 그대로 둔다 (고른 그림이 지워졌으면 새 그림으로)
+      const keep = s.pinned && useHistory.getState().recent.some((m) => m.id === s.latestId)
+      return keep
+        ? { done: s.done + 1, error: null, newSincePin: s.newSincePin + 1 }
+        : { done: s.done + 1, error: null, latestId: id, pinned: false, newSincePin: 0 }
+    })
+    // 완성본이 결과 화면에 올라간 뒤에 미리보기를 거둔다 (그 사이 다음 장 미리보기가 왔으면 그대로 둔다)
+    clearPreview(got.seq)
+    // 자동 저장·씬 폴더·메타데이터 지우기는 장마다 지금 설정으로 (생성 중에 꺼도 다음 장부터 따른다)
+    const live = useSettings.getState()
+    if (live.autoSave) {
+      const folder = live.sceneFolders ? item.scene?.name || undefined : undefined
+      const rule = outputRule(null, live.stripMeta)
+      // 메타데이터를 지우면 PNG로 다시 만든다 (WebP 원본이어도)
+      const fileName = fileNameFor(id, seed, outputFormat(rule, image.type).mime)
+      void saveHistoryImageToGallery(id, image, fileName, folder, rule)
+        .then((saved) => useHistory.getState().markSaved(id, saved?.path ?? `${folder ? `${cleanFileName(folder)}/` : ''}${fileName}`))
+        .catch((e: Error) => set({ error: `갤러리 저장 실패: ${e.message}` }))
+    }
+    // V5는 할당량 게이지가 장마다 줄어드는 것이 보이도록 매번, 그 밖에는 10장마다 잔액을 새로 읽는다
+    if (isV5Model(inputs.model) || (i + 1) % 10 === 0) refreshBalance()
+    timing.processMs += performance.now() - received
+  }
+
+  /**
+   * 한 장을 보낸다 — 받은 그림(got), 또는 그림 없이 끝났으면 null. fatal: 배치를 멈춘다 (영구 오류·무료가 끝나 다시 보내지 않음).
+   * 중지와 "보냄"을 남기지 못함(QueueRecordError)은 던진다. 과금 안전 규칙:
+   * - 보낼 때마다(다시 보낼 때도) 새 요청 id로 "보냄"을 먼저 남긴다 — 응답 전에 앱이 죽으면 이어서 하기가 다시 보내지 않고 묻는다
+   * - 다시 보내는 것은 서버가 상태 번호로 답한 408·429·5xx뿐 (retryDelay). 응답이 시작된 뒤 끊겼거나 응답 전에 통신이 끊긴 장은
+   *   서버가 이미 그렸을(과금했을) 수 있어 다시 보내지 않는다. 받는 중에 중지를 눌렀으면 거절된 장도 다시 보내지 않는다
+   * - 누를 때 무료였던 장은 다시 보내기 전에 유료가 됐는지 다시 본다 (paidOk)
+   */
+  const sendItem = async (
+    batch: Batch,
+    item: PlanItem,
+    x: {
+      i: number
+      count: number
+      key: number
+      seed: number
+      request: GenerationRequest
+      buildOpts: BuildOptions
+      inputs: BatchInputs
+      /** "보냄"과 함께 남길 이 장의 뽑기 전·후 상태 (이어서 생성이 같은 자리에서 이어 뽑게) */
+      draw: DrawRecord | undefined
+      /** 실패하면 "다시 생성"이 이어 뽑을 상태 */
+      retryDraw: DrawSnapshot | null
+      /** 실패한 장을 여기에 남긴다 (계획 위치 → 그때의 시드·뽑기 상태) */
+      failedAt: Map<number, Omit<FailedItem, 'item' | 'sent'>>
+      /** 보낸 장을 중지로 끊었다 (이미 Anlas가 빠졌을 수 있다) */
+      onCutOff: () => void
+    },
+    token: string,
+    signal: AbortSignal
+  ): Promise<{ got: Received | null; fatal: boolean }> => {
+    const { i, count, key, seed, request, buildOpts, retryDraw, failedAt } = x
+    const { model, characterReferences, vibes, i2iBase } = x.inputs
+    let reqId = ''
+    /** 이 장의 요청을 실제로 보냈다 (끊으면 과금됐을 수 있다) */
+    let out = false
+    for (let attempt = 0; ; attempt++) {
+      await untilOnline(signal)
+      set({ phase: attempt === 0 ? 'generating' : 'retrying' })
+      try {
+        // 보내기 전에 "보냄"을 먼저 남긴다 — 응답 전에 앱이 죽으면 이 장은 다시 보내지 않고 확인을 받는다
+        reqId = newRequestId()
+        await queueStore.sending(batch.id, key, reqId, seed, x.draw)
+        const useStream = useSettings.getState().streaming && !streamUnsupported
+        const seq = ++previewSeq
+        const totalSteps = effectiveSteps(request.model, request.steps)
+        // 이제 보낸다 — 이 동안 누른 중지는 끊지 않고 이 장을 받은 뒤 멈춘다 (requestStop)
+        out = !signal.aborted
+        inFlight = true
+        let result: Received['result']
+        try {
+          result = useStream
+            ? await generateImageStream(
+                token,
+                request,
+                buildOpts,
+                (step, frame) => showPreview(seq, step + 1, totalSteps, frame),
+                signal
+              ).catch((e) => {
+                // 스트리밍 자체를 받지 않는 경우에만(헤더 단계 404·405·501 — 생성 시작 전) 이번부터 zip으로
+                if (e instanceof NaiHttpError && [404, 405, 501].includes(e.status)) {
+                  streamUnsupported = true
+                  return generateImage(token, request, buildOpts, signal)
+                }
+                throw e
+              })
+            : await generateImage(token, request, buildOpts, signal)
+        } finally {
+          inFlight = false
+        }
+        lastResponseAt = performance.now()
+        return { got: { result, seq, reqId }, fatal: false }
+      } catch (e) {
+        lastResponseAt = performance.now()
+        // "보냄"을 남기지 못했으면 보내지 않았다 — 기록 없이 보내지 않고 배치를 멈춘다 (이 장은 보내지 못한 장으로 남는다)
+        if (isAbort(e) || e instanceof QueueRecordError) {
+          // 보낸 장을 끊었다 (멈추는 중에 중지를 한 번 더 등) — 이미 Anlas가 빠졌을 수 있어 알린다
+          if (isAbort(e) && out && !skipCurrent) x.onCutOff()
+          throw e
+        }
+        if (e instanceof StreamInterruptedError || !(e instanceof NaiHttpError)) {
+          // 생성이 시작된 뒤 끊겼거나(스트림) 응답을 받기 전에 통신이 끊겼다 — 서버가 이미 그렸을(과금했을) 수 있어
+          // 같은 장을 다시 요청하지 않는다 (zip 방식은 서버가 다 그린 뒤에야 응답 헤더를 보낸다)
+          queueStore.failed(batch.id, key, reqId)
+          failedAt.set(i, { seed, draw: retryDraw, interrupted: true })
+          // fetch는 통신 오류를 TypeError로 던진다 — 그 밖의 알 수 없는 오류도 보냈는지 모르니 다시 보내지 않는다
+          const what =
+            e instanceof StreamInterruptedError
+              ? e.message
+              : `${e instanceof TypeError ? '통신이 끊겼습니다' : '생성 실패'} (${e instanceof Error ? e.message : String(e)})`
+          set((s) => ({
+            failed: s.failed + 1,
+            error: `${what} — 이미 과금됐을 수 있어 이 장은 다시 요청하지 않았습니다`
+          }))
+          clearPreview(previewSeq)
+          projectItemFailed(item) // ── Phase 5
+          return { got: null, fatal: false }
+        }
+        const status = e.status
+        // 408·429·5xx는 기다렸다 같은 장을 다시 보낸다 (retryDelay — 거절이 이어지면 더 오래). 그 밖의 4xx는 영구 오류.
+        // 보낸 장을 받는 중에 중지를 눌렀으면 다시 보내지 않는다 — 이 장은 실패로 두고 멈춘다 (500·502·504는 다시 보내면 또 과금될 수 있다)
+        const retryIn = retryDelay(e, attempt)
+        const delay = stopAfterCurrent ? null : retryIn
+        /** 기다리는 사이 무료가 끝나 다시 보내지 않기로 했다 */
+        let paidNo = false
+        if (delay !== null) {
+          // 서버가 알려 준 대기(Retry-After)가 짧아도(0, 지난 시각) 설정한 요청 간격보다 빨리 다시 보내지 않는다
+          const { delayMin, delayMax } = useSettings.getState()
+          const gap = Math.round((delayMin + Math.random() * (delayMax - delayMin)) * 1000)
+          set({ phase: 'retrying', error: retryNote(e, attempt, delay) })
+          await wait(Math.max(delay, gap), signal)
+          // 기다리는 사이 V5 게이지가 바닥났을 수 있다 (잠금 429는 같은 계정의 다른 기기가 생성 중이다) — 잔액을 다시 읽고,
+          // 누를 때 무료였던 장이 유료가 됐으면 다시 보내기 전에 묻는다
+          if (freeAtPress(batch, item)) refreshBalance()
+          if (await paidOk(batch, item, i, count, signal)) continue
+          paidNo = true
+        }
+        const short =
+          status === 402
+            ? anlasNote(request, model, { charRefs: characterReferences.length, vibes: vibes.length, strength: i2iBase ? batch.source.strength : 1 })
+            : null
+        set((s) => ({ failed: s.failed + 1, error: short ? httpErrorMessage('생성 실패', status, e.detail, short) : e.message }))
+        queueStore.failed(batch.id, key, reqId)
+        failedAt.set(i, { seed, draw: retryDraw, status })
+        projectItemFailed(item) // ── Phase 5
+        if (paidNo) {
+          paidStopped = true
+          const rest = count - i - 1
+          set({ error: `무료로 생성할 수 없게 돼 멈췄습니다 — 이 장은 다시 보내지 않았${rest ? `고 남은 ${rest}장도 보내지 않았` : ''}습니다` })
+          return { got: null, fatal: true }
+        }
+        // 영구 오류(토큰·Anlas 부족·잘못된 요청)는 남은 장과 대기열도 같은 이유로 실패하므로 모두 멈춘다
+        if (status < 500 && !RETRYABLE_STATUS.has(status)) return { got: null, fatal: true }
+        if (stopAfterCurrent) {
+          if (retryIn !== null) set({ error: `${e.message} — 중지해 다시 보내지 않았습니다` })
+          throw new DOMException('중지', 'AbortError')
+        }
+        return { got: null, fatal: false }
+      }
+    }
+  }
+
   /** 배치 하나를 끝까지(또는 멈출 때까지) 돌린다 */
   const runBatch = async (batch: Batch, token: string, signal: AbortSignal): Promise<BatchOutcome> => {
     const settings = useSettings.getState()
-    const { base, fixedSeed, source, plan } = batch // ── Phase 5: snap은 장마다 정한다 (아래 루프)
+    const { fixedSeed, plan } = batch // ── Phase 5: snap은 장마다 정한다 (아래 루프)
     const count = plan.length
     const generated = new Set<number>()
     /** 실패한 장 (계획 위치 → 그때의 시드·뽑기 상태) — 끝난 뒤 "실패 N장 다시 생성"에 남긴다 */
@@ -1118,84 +1539,8 @@ export const useGeneration = create<GenerationState>()((set, get) => {
     try {
       // 휴대폰에서 생성 서비스 없이 뒤에 있어 멈췄으면(시간 한도 등) 앱을 열 때까지 기다린다 — 대기열은 그대로 (lib/jobHold.ts)
       await job.ready(signal)
-      // ── 레퍼런스 준비 (배치당 1회). 바이브 인코딩은 앞 배치가 저장했을 수 있어 최신 값을 다시 본다
-      const vibes: VibeOptions[] = []
-      for (const snapshotVibe of batch.vibes) {
-        const v = useRefs.getState().vibes.find((x) => x.id === snapshotVibe.id) ?? snapshotVibe
-        const key = vibeKey(base.model, snapshotVibe.infoExtracted)
-        // 지금 바이브에서 오래된 인코딩을 정리했어도 이 배치를 넣을 때의 것이 있으면 그대로 쓴다 (다시 인코딩하지 않는다)
-        let encoded = v.encodings[key] ?? snapshotVibe.encodings?.[key]
-        if (!encoded) {
-          const image = v.image
-          if (!image) throw new Error(`"${v.name}" 바이브에 ${base.model} 인코딩이 없습니다`)
-          // 서버가 처리하지 않고 거절했으면(408·429·503) 생성처럼 기다렸다 다시 보낸다 — 거절한 요청은 과금되지 않았다.
-          // 처리했는지 모르는 오류(통신 끊김·500·502·504)와 그 밖의 4xx는 예전처럼 배치를 멈춘다
-          let attempt = 0
-          while (!encoded) {
-            await pace(signal)
-            untilStopped()
-            try {
-              inFlight = true
-              encoded = await encodeVibe(token, image, snapshotVibe.infoExtracted, base.model, signal).finally(() => {
-                inFlight = false
-              })
-              lastResponseAt = performance.now()
-            } catch (e) {
-              lastResponseAt = performance.now()
-              const delay = isAbort(e) ? null : retryDelay(e, attempt, true)
-              if (delay === null) throw e
-              // 받는 중에 중지를 눌렀다 — 기다렸다 다시 보내지 않고 바로 멈춘다
-              untilStopped()
-              set({ phase: 'retrying', error: retryNote(e as NaiHttpError, attempt, delay) })
-              await wait(delay, signal)
-              attempt++
-            }
-          }
-          if (attempt) set({ phase: 'preparing', error: null })
-          const done = encoded
-          keepGoing(() => useRefs.getState().setVibeEncoding(v.id, key, done))
-        }
-        vibes.push({ strength: snapshotVibe.strength, encodedVibeBase64: encoded })
-      }
-      // ── i2i / 인페인트 소스 준비
-      let i2iBase: Omit<NonNullable<BuildOptions['i2i']>, 'extraNoiseSeed'> | null = null
-      let model = base.model
-      if (source.image) {
-        // 배경 투명으로 보내지 않으면 소스의 투명한 곳은 흰색 위에 합쳐 보낸다 (그대로 두면 검게 들어갈 수 있다)
-        const keepAlpha = !!base.transparentBackground && sendsTransparentBackground(base.model, !!source.mask)
-        const imageBase64 = await resizeToPngBase64(source.image, base.width, base.height, { opaque: !keepAlpha })
-        const maskBase64 = source.mask
-          ? await normalizeInpaintMask(source.mask, base.width, base.height)
-          : null
-        // 칠한 곳이 8px 블록 기준에 못 미쳐 마스크가 비면 — 말없이 그림 전체 i2i로 보내지 않고 보내기 전에 멈춘다
-        if (source.mask && !maskBase64) throw new Error('칠한 부분이 너무 작아 인페인트할 곳이 없습니다 — 마스크를 조금 더 크게 칠해 주세요')
-        if (maskBase64) model = inpaintingModelFor(model)
-        i2iBase = {
-          strength: source.strength,
-          noise: source.noise,
-          colorCorrect: false,
-          imageBase64,
-          ...(maskBase64 ? { maskBase64 } : {})
-        }
-      }
-      const kind = i2iBase ? (i2iBase.maskBase64 ? 'inpaint' : 'i2i') : 't2i'
-
-      // ── 정밀 레퍼런스 준비 (배치당 1회). 실제로 보낼 모델(인페인트면 인페인트 모델)이 받는 종류만, 그 모델에 맞는
-      // 크기·강도로 보낸다 — V5 Curated 인페인트는 V4.5 Curated 인페인트 모델이라 V4.5 규칙으로 (NAIS3 referenceModel)
-      const sentCaps = modelCapabilities(model)
-      const characterReferences: CharacterReferenceOptions[] = []
-      for (const r of referencesForModel(batch.charRefs, model, kind === 'inpaint')) {
-        characterReferences.push({
-          referenceType: referenceCaption(r.type, r.sameOutfit, sentCaps)!,
-          strength: clampReferenceStrength(r.strength, sentCaps),
-          // Fidelity가 없는 모델(V5)은 secondary strength가 0이 되도록 1로 보낸다
-          fidelity: sentCaps.referenceFidelity ? r.fidelity : 1,
-          imageBase64:
-            sentCaps.referencePreprocess === 'bucket'
-              ? await processCharRefImageV5(r.image)
-              : await processCharRefImage(r.image)
-        })
-      }
+      const inputs = await prepareInputs(batch, token, signal)
+      const { vibes, i2iBase, model, characterReferences } = inputs
 
       // ── 1장씩 count번 요청 (요청당 n_samples: 1)
       loopStarted = performance.now()
@@ -1204,7 +1549,6 @@ export const useGeneration = create<GenerationState>()((set, get) => {
         const item = plan[i]
         // 진행 기록의 열쇠 (이어서 돌리는 배치는 원래 위치)
         const key = item.key ?? i
-        let reqId = ''
         // 이 장을 뽑기 전 뽑기 상태 — "보냄"과 함께 남겨, 앱이 죽어도 이어서 생성이 같은 자리에서 이어 뽑는다
         const drawBefore = batch.verbatim ? null : drawSnapshot(drawStates, sequence)
         drawing = { pos: i, draw: drawBefore }
@@ -1213,12 +1557,13 @@ export const useGeneration = create<GenerationState>()((set, get) => {
             ? randomSeed()
             : (fixedSeed + item.offset) % 4294967296
         // 이 장의 요청 — 프롬프트·조각·출연 뽑기는 composeItem (보낼 문장 보기와 같은 함수)
-        const { request, snap, castPlan, castRes, countFix, notes } = composeItem(batch, item, model, seed, {
+        const composed = composeItem(batch, item, model, seed, {
           rng: Math.random,
           peek: false,
           drawStates,
           ...(cursors ? { cursors } : {})
         })
+        const { request, snap, castRes, notes } = composed
         // 이 장을 뽑은 뒤 상태 — "보냄" 기록과, 실패하면 다시 생성이 이 장의 "배치에 한 번" 결과를 그대로 쓰게 (retry.ts withBatchPicks)
         const drawAfter = drawBefore ? drawSnapshot(drawStates, sequence) : null
         const retryDraw = drawBefore && drawAfter ? withBatchPicks(drawBefore, drawAfter) : drawBefore
@@ -1248,126 +1593,33 @@ export const useGeneration = create<GenerationState>()((set, get) => {
         }
         // 재시도 대상은 네트워크 요청뿐 — 응답을 받은 뒤의 저장 오류로 다시 요청(이중 과금)하지 않는다
         projectItemStarted(item) // ── Phase 5
-        let result: Awaited<ReturnType<typeof generateImage>> | null = null
-        let resultSeq = 0
-        /** 이 장의 요청을 실제로 보냈다 (끊으면 과금됐을 수 있다) */
-        let out = false
-        for (let attempt = 0; ; attempt++) {
-          await untilOnline(signal)
-          set({ phase: attempt === 0 ? 'generating' : 'retrying' })
-          try {
-            // 보내기 전에 "보냄"을 먼저 남긴다 — 응답 전에 앱이 죽으면 이 장은 다시 보내지 않고 확인을 받는다
-            reqId = newRequestId()
-            await queueStore.sending(
-              batch.id,
-              key,
-              reqId,
-              seed,
-              drawBefore && drawAfter ? { idx: key, before: drawBefore, after: drawAfter } : undefined
-            )
-            const useStream = useSettings.getState().streaming && !streamUnsupported
-            const seq = ++previewSeq
-            const totalSteps = effectiveSteps(request.model, request.steps)
-            // 이제 보낸다 — 이 동안 누른 중지는 끊지 않고 이 장을 받은 뒤 멈춘다 (requestStop)
-            out = !signal.aborted
-            inFlight = true
-            try {
-              result = useStream
-                ? await generateImageStream(
-                    token,
-                    request,
-                    buildOpts,
-                    (step, frame) => showPreview(seq, step + 1, totalSteps, frame),
-                    signal
-                  ).catch((e) => {
-                    // 스트리밍 자체를 받지 않는 경우에만(헤더 단계 404·405·501 — 생성 시작 전) 이번부터 zip으로
-                    if (e instanceof NaiHttpError && [404, 405, 501].includes(e.status)) {
-                      streamUnsupported = true
-                      return generateImage(token, request, buildOpts, signal)
-                    }
-                    throw e
-                  })
-                : await generateImage(token, request, buildOpts, signal)
-            } finally {
-              inFlight = false
+        const { got, fatal } = await sendItem(
+          batch,
+          item,
+          {
+            i,
+            count,
+            key,
+            seed,
+            request,
+            buildOpts,
+            inputs,
+            draw: drawBefore && drawAfter ? { idx: key, before: drawBefore, after: drawAfter } : undefined,
+            retryDraw,
+            failedAt,
+            onCutOff: () => {
+              cutOff = true
             }
-            lastResponseAt = performance.now()
-            resultSeq = seq
-            break
-          } catch (e) {
-            lastResponseAt = performance.now()
-            // "보냄"을 남기지 못했으면 보내지 않았다 — 기록 없이 보내지 않고 배치를 멈춘다 (이 장은 보내지 못한 장으로 남는다)
-            if (isAbort(e) || e instanceof QueueRecordError) {
-              // 보낸 장을 끊었다 (멈추는 중에 중지를 한 번 더 등) — 이미 Anlas가 빠졌을 수 있어 알린다
-              if (isAbort(e) && out && !skipCurrent) cutOff = true
-              throw e
-            }
-            if (e instanceof StreamInterruptedError || !(e instanceof NaiHttpError)) {
-              // 생성이 시작된 뒤 끊겼거나(스트림) 응답을 받기 전에 통신이 끊겼다 — 서버가 이미 그렸을(과금했을) 수 있어
-              // 같은 장을 다시 요청하지 않는다 (zip 방식은 서버가 다 그린 뒤에야 응답 헤더를 보낸다)
-              queueStore.failed(batch.id, key, reqId)
-              failedAt.set(i, { seed, draw: retryDraw, interrupted: true })
-              // fetch는 통신 오류를 TypeError로 던진다 — 그 밖의 알 수 없는 오류도 보냈는지 모르니 다시 보내지 않는다
-              const what =
-                e instanceof StreamInterruptedError
-                  ? e.message
-                  : `${e instanceof TypeError ? '통신이 끊겼습니다' : '생성 실패'} (${e instanceof Error ? e.message : String(e)})`
-              set((s) => ({
-                failed: s.failed + 1,
-                error: `${what} — 이미 과금됐을 수 있어 이 장은 다시 요청하지 않았습니다`
-              }))
-              clearPreview(previewSeq)
-              projectItemFailed(item) // ── Phase 5
-              break
-            }
-            const status = e.status
-            // 408·429·5xx는 기다렸다 같은 장을 다시 보낸다 (retryDelay — 거절이 이어지면 더 오래). 그 밖의 4xx는 영구 오류.
-            // 보낸 장을 받는 중에 중지를 눌렀으면 다시 보내지 않는다 — 이 장은 실패로 두고 멈춘다 (500·502·504는 다시 보내면 또 과금될 수 있다)
-            const retryIn = retryDelay(e, attempt)
-            const delay = stopAfterCurrent ? null : retryIn
-            /** 기다리는 사이 무료가 끝나 다시 보내지 않기로 했다 */
-            let paidNo = false
-            if (delay !== null) {
-              // 서버가 알려 준 대기(Retry-After)가 짧아도(0, 지난 시각) 설정한 요청 간격보다 빨리 다시 보내지 않는다
-              const { delayMin, delayMax } = useSettings.getState()
-              const gap = Math.round((delayMin + Math.random() * (delayMax - delayMin)) * 1000)
-              set({ phase: 'retrying', error: retryNote(e, attempt, delay) })
-              await wait(Math.max(delay, gap), signal)
-              // 기다리는 사이 V5 게이지가 바닥났을 수 있다 (잠금 429는 같은 계정의 다른 기기가 생성 중이다) — 잔액을 다시 읽고,
-              // 누를 때 무료였던 장이 유료가 됐으면 다시 보내기 전에 묻는다
-              if (freeAtPress(batch, item)) refreshBalance()
-              if (await paidOk(batch, item, i, count, signal)) continue
-              paidNo = true
-            }
-            const short =
-              status === 402
-                ? anlasNote(request, model, { charRefs: characterReferences.length, vibes: vibes.length, strength: i2iBase ? source.strength : 1 })
-                : null
-            set((s) => ({ failed: s.failed + 1, error: short ? httpErrorMessage('생성 실패', status, e.detail, short) : e.message }))
-            queueStore.failed(batch.id, key, reqId)
-            failedAt.set(i, { seed, draw: retryDraw, status })
-            projectItemFailed(item) // ── Phase 5
-            if (paidNo) {
-              paidStopped = true
-              const rest = count - i - 1
-              set({ error: `무료로 생성할 수 없게 돼 멈췄습니다 — 이 장은 다시 보내지 않았${rest ? `고 남은 ${rest}장도 보내지 않았` : ''}습니다` })
-              outcome = 'fatal'
-              return outcome
-            }
-            // 영구 오류(토큰·Anlas 부족·잘못된 요청)는 남은 장과 대기열도 같은 이유로 실패하므로 모두 멈춘다
-            if (status < 500 && !RETRYABLE_STATUS.has(status)) {
-              outcome = 'fatal'
-              return outcome
-            }
-            if (stopAfterCurrent) {
-              if (retryIn !== null) set({ error: `${e.message} — 중지해 다시 보내지 않았습니다` })
-              throw new DOMException('중지', 'AbortError')
-            }
-            break
-          }
+          },
+          token,
+          signal
+        )
+        if (fatal) {
+          outcome = 'fatal'
+          return outcome
         }
         // 그림 없이 끝난 장이 연달아 이어지면(서버·통신이 계속 안 된다) 남은 장·대기열을 다 실패로 넘기지 않고 멈춘다 (앞 배치에서 이어 센다)
-        if (result) failStreak = 0
+        if (got) failStreak = 0
         else if (++failStreak >= MAX_FAIL_STREAK && (i < count - 1 || pendingBatches.length > 0)) {
           set((s) => ({ error: `${MAX_FAIL_STREAK}장 연달아 실패해 멈췄습니다 — ${s.error ?? '생성 실패'}` }))
           outcome = 'fatal'
@@ -1377,8 +1629,8 @@ export const useGeneration = create<GenerationState>()((set, get) => {
         // 결과 저장은 다음 장을 기다리는 간격과 겹쳐서 한다 — 저장이 끝난 뒤에야 간격을 세면 그만큼 느려진다
         const received = performance.now()
         let post: Promise<void> = Promise.resolve()
-        if (result) {
-          const { image, payload } = result
+        if (got) {
+          const { result } = got
           generated.add(i)
           // 아래의 저장(최근 가변 프롬프트·순서 자리)이 저장 공간 때문에 실패해도 받은 그림은 기록에 넣는다 (keepGoing)
           if (!item.project) keepGoing(() => rememberGeneratedAdditional(snap.additional))
@@ -1399,97 +1651,7 @@ export const useGeneration = create<GenerationState>()((set, get) => {
           timing.downloadMs += result.stats.downloadMs
           timing.sentBytes += result.stats.sentBytes
           timing.receivedBytes += result.stats.receivedBytes
-          const id = uid()
-          // 히스토리에 들어간 뒤 — 결과 화면 주소를 미리 만들고, ── Phase 5: 그림을 프로젝트 조합에 넣는다.
-          // 저장하지 못해 들고 있던 그림을 나중에 "다시 저장"으로 넣었을 때도 (unsaved.ts)
-          const landed = (): void => {
-            primeImageUrl(id, image)
-            projectItemLanded(item, { id, ts: Date.now(), seed, width: request.width, height: request.height, mime: image.type })
-          }
-          post = (async () => {
-            await addReceived(
-              {
-                id,
-                ts: Date.now(),
-                // 썸네일을 못 만들어도(그림을 읽지 못했다·메모리) 받은 그림은 넣는다 — 빈 썸네일은 목록이 원본으로 다시 만든다
-                thumb: await makeThumb(image).catch(() => ''),
-                width: request.width,
-                height: request.height,
-                seed,
-                model,
-                kind,
-                prompt: payload.input,
-                negative: String(payload.parameters.negative_prompt ?? ''),
-                mime: image.type,
-                // 이번 장에 뽑힌 캐릭터(조각 치환 전)로 기록해야 "설정 적용"이 같은 출연을 되살린다.
-                // 슬롯 설정·캐릭터 원문(씬이면 씬 프롬프트 원문)도 남겨 "재추첨 생성"이 같은 조건으로 다시 뽑게 한다
-                // 해상도는 실제로 보낸 것(씬 해상도 등)으로, 씬 프롬프트 원문도 남겨 "설정 적용"이 그 장대로 되살린다
-                snap: recordedSnap(
-                  castRes && castPlan
-                    ? {
-                        ...snap,
-                        chars: castRes.chars.map((c) => ({
-                          name: c.name,
-                          prompt: c.prompt,
-                          negative: c.negative,
-                          ...(c.center ? { center: c.center } : {})
-                        })),
-                        cast: {
-                          plan: castPlan,
-                          ...(item.scene ? { scene: { prompt: item.scene.prompt, negative: item.scene.negative } } : {})
-                        }
-                      }
-                    : snap,
-                  request,
-                  item.scene
-                ),
-                sent: {
-                  prompt: request.prompt,
-                  negative: request.negativePrompt,
-                  chars: request.characterPrompts
-                    .filter((c) => c.enabled)
-                    .map((c) => ({
-                      name: c.name ?? '',
-                      prompt: c.prompt,
-                      negative: c.negativePrompt,
-                      ...(c.center ? { center: c.center } : {})
-                    })),
-                  ...(castRes ? { cast: castSent(castRes, countFix) } : batch.castSent ? { cast: batch.castSent } : {})
-                },
-                ...(item.scene ? { sceneId: item.scene.id, sceneName: item.scene.name } : {}),
-                ...(item.project ? { project: item.project.tag } : {}), // ── Phase 5: 분류 표시
-                ...(kind !== 't2i' && source.originId !== null ? { parentId: source.originId } : {}),
-                requestId: reqId
-              },
-              image,
-              landed
-            )
-            queueStore.done(batch.id, key, reqId, id)
-            landed()
-            set((s) => {
-              // 결과 탭에서 지난 그림을 골라 보는 중이면 그 그림을 그대로 둔다 (고른 그림이 지워졌으면 새 그림으로)
-              const keep = s.pinned && useHistory.getState().recent.some((m) => m.id === s.latestId)
-              return keep
-                ? { done: s.done + 1, error: null, newSincePin: s.newSincePin + 1 }
-                : { done: s.done + 1, error: null, latestId: id, pinned: false, newSincePin: 0 }
-            })
-            // 완성본이 결과 화면에 올라간 뒤에 미리보기를 거둔다 (그 사이 다음 장 미리보기가 왔으면 그대로 둔다)
-            clearPreview(resultSeq)
-            // 자동 저장·씬 폴더·메타데이터 지우기는 장마다 지금 설정으로 (생성 중에 꺼도 다음 장부터 따른다)
-            const live = useSettings.getState()
-            if (live.autoSave) {
-              const folder = live.sceneFolders ? item.scene?.name || undefined : undefined
-              const rule = outputRule(null, live.stripMeta)
-              // 메타데이터를 지우면 PNG로 다시 만든다 (WebP 원본이어도)
-              const fileName = fileNameFor(id, seed, outputFormat(rule, image.type).mime)
-              void saveHistoryImageToGallery(id, image, fileName, folder, rule)
-                .then((saved) => useHistory.getState().markSaved(id, saved?.path ?? `${folder ? `${cleanFileName(folder)}/` : ''}${fileName}`))
-                .catch((e: Error) => set({ error: `갤러리 저장 실패: ${e.message}` }))
-            }
-            // V5는 할당량 게이지가 장마다 줄어드는 것이 보이도록 매번, 그 밖에는 10장마다 잔액을 새로 읽는다
-            if (isV5Model(model) || (i + 1) % 10 === 0) refreshBalance()
-            timing.processMs += performance.now() - received
-          })()
+          post = keepReceived(batch, item, { key, i, seed, composed, inputs, got, timing, received })
           // 중지로 기다림이 먼저 끝난 뒤 저장이 실패해도 처리되지 않은 오류로 남지 않게 한다
           post.catch(() => projectItemFailed(item)) // ── Phase 5: 저장 실패면 그 장은 실패 (그 밖에는 그대로 무시)
         }
@@ -1503,7 +1665,7 @@ export const useGeneration = create<GenerationState>()((set, get) => {
             post,
             wait(Math.round((delayMin + Math.random() * (delayMax - delayMin)) * 1000), signal)
           ])
-          if (result) {
+          if (got) {
             timing.gapMs += performance.now() - received
             timing.gaps++
           }
@@ -1677,17 +1839,10 @@ export const useGeneration = create<GenerationState>()((set, get) => {
     // ── Phase 5: 미리 만든 배치 — buildBatch 대신 받은 배치를 그대로 runQueue/대기열에 (간격·중지·대기열 취소는 같다)
     enqueueBatches: async (batches) => {
       if (!batches.length) return false
-      if (isRestoring()) {
+      const token = preflight(() => {
         for (const b of batches) release(b.plan)
-        toast(RESTORING_NOTE, true)
-        return false
-      }
-      const token = useSettings.getState().token
-      if (!token) {
-        for (const b of batches) release(b.plan)
-        set({ error: 'API 토큰을 먼저 설정해 주세요 (설정 탭)' })
-        return false
-      }
+      }, true)
+      if (!token) return false
       // 배치는 id로 찾고(취소·대기열 저장) 지운다 — 대기·실행 중인 배치와 겹치면 새 id를 준다 (아직 저장 전이라 바꿔도 된다)
       const taken = new Set([...pendingBatches.map((b) => b.id), ...(current ? [current.id] : [])])
       for (const b of batches) {
@@ -1701,32 +1856,24 @@ export const useGeneration = create<GenerationState>()((set, get) => {
       // 공간 확인을 기다리는 사이 다른 "생성"이 시작될 수 있어, 대기열에 넣은 뒤 아무도 돌리지 않을 때만 직접 돌린다
       const fresh = !get().running && !preparingFresh
       if (fresh) setPreparing(true)
-      let warning: string | null = null
-      try {
-        warning = await lowSpaceWarning(images)
-      } catch {
-        warning = null
-      }
+      const warning = await spaceWarning(images)
       const declined = !!warning && !window.confirm(warning)
       if (fresh) setPreparing(false)
       if (declined) for (const b of batches) release(b.plan)
       else {
         for (const b of batches) void queueStore.save(b)
-        pendingBatches.push(...batches)
-        syncQueue()
+        enqueue(...batches)
       }
       if (get().running || preparingFresh) {
         if (!declined) toast(`대기열에 추가했습니다 — 배치 ${batches.length}개 · ${images}장`)
         return !declined
       }
-      const first = pendingBatches.shift()
-      if (first) await runQueue(first, token)
+      await runIfIdle(token)
       return !declined
     },
     start: async (opts) => {
-      const token = useSettings.getState().token
-      if (!token) return set({ error: 'API 토큰을 먼저 설정해 주세요 (설정 탭)' })
-      if (isRestoring()) return toast(RESTORING_NOTE, true)
+      const token = preflight()
+      if (!token) return
       // 공간 확인을 기다리는 동안은 아직 running이 아니라 버튼이 "생성" 그대로다 — 그 사이 두 번 눌려도
       // 배치가 두 번(두 배 비용) 들어가지 않게 막는다. 생성 중 대기열 추가는 누를 때마다 넣는 게 맞다
       const fresh = !get().running
@@ -1740,9 +1887,7 @@ export const useGeneration = create<GenerationState>()((set, get) => {
       // 확인하는 사이 들어온 배치(실패한 장 다시 생성·프로젝트 생성)는 "대기열에 추가했습니다"라고 했다 — 이 생성을 그만둬도
       // 그것은 돌린다 (그대로 두면 아무도 돌리지 않고, 다음 생성이 새 배치부터 보낸 뒤에야 돈다)
       const runWaiting = async (): Promise<void> => {
-        if (!fresh || get().running || preparingFresh) return
-        const next = pendingBatches.shift()
-        if (next) await runQueue(next, token)
+        if (fresh) await runIfIdle(token)
       }
       // 저장 공간이 모자랄 것 같으면 묻는다 (설정은 이미 누른 순간의 것으로 묶였다).
       // 묻는 동안은 씬 예약을 가져가지 않는다 — 그만두면 돌려줄 것이 없고, 앱이 죽어도 예약이 남는다
@@ -1784,7 +1929,7 @@ export const useGeneration = create<GenerationState>()((set, get) => {
             if (!go || check?.cancelled) cancelled = true
           }
         }
-        if (!cancelled) warning = await lowSpaceWarning(built.plan.length)
+        if (!cancelled) warning = await spaceWarning(built.plan.length)
         if (check?.cancelled) cancelled = true
       } catch {
         warning = null
@@ -1803,17 +1948,15 @@ export const useGeneration = create<GenerationState>()((set, get) => {
       // 앱이 죽어도 이어서 할 수 있게 배치를 저장한다 (첫 장의 "보냄" 기록보다 먼저 쓰인다)
       void queueStore.save(batch)
       if (get().running) {
-        pendingBatches.push(batch)
-        syncQueue()
+        enqueue(batch)
         toast(`대기열에 추가했습니다 — ${pendingBatches.length}번째 (${batch.label})`)
         return
       }
       await runQueue(batch, token)
     },
     resume: async (entries, withUncertain) => {
-      const token = useSettings.getState().token
-      if (!token) return set({ error: 'API 토큰을 먼저 설정해 주세요 (설정 탭)' })
-      if (isRestoring()) return toast(RESTORING_NOTE, true)
+      const token = preflight()
+      if (!token) return
       const batches: Batch[] = []
       for (const e of entries) {
         // 이미 돌거나 대기 중인 배치는 다시 넣지 않는다 (같은 장을 두 번 보내게 된다).
@@ -1843,8 +1986,7 @@ export const useGeneration = create<GenerationState>()((set, get) => {
       }
       if (!batches.length) return
       if (get().running) {
-        pendingBatches.push(...batches)
-        syncQueue()
+        enqueue(...batches)
         toast(`이어서 할 배치 ${batches.length}개를 대기열에 넣었습니다`)
         return
       }
