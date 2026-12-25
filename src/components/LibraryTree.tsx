@@ -7,6 +7,7 @@ import { cx } from '../lib/util'
 import { useCharacters, type CharFolder, type Character } from '../stores/characters'
 import { toast } from '../stores/toast'
 import { charactersUsage } from './CharacterEditor'
+import { matchesLibraryQuery } from './SlotEditor'
 import { Button, Empty, IconButton, settleSuggestOffset } from './ui'
 
 /**
@@ -259,9 +260,8 @@ export function LibraryTree(props: LibraryTreeProps): ReactNode {
     }
   })
 
-  const q = props.query.trim().toLowerCase()
-  if (q) {
-    const shown = characters.filter((c) => c.name.toLowerCase().includes(q) || c.base.toLowerCase().includes(q))
+  if (props.query.trim()) {
+    const shown = characters.filter((c) => matchesLibraryQuery(c, props.query))
     if (!shown.length) return <Empty>찾는 캐릭터가 없습니다</Empty>
     return (
       <ul className="flex flex-col gap-1.5">

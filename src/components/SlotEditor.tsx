@@ -118,6 +118,12 @@ export function slotSummary(
 /** 폴더 필터: 'all' = 전체, null = 미분류, number = 폴더 id */
 type FolderFilter = 'all' | null | number
 
+/** 라이브러리 찾기 — 이름이나 고정 프롬프트에 찾는 말이 들어 있는가 (대소문자 무시, 빈 말이면 모두) */
+export function matchesLibraryQuery(c: Pick<Character, 'name' | 'base'>, query: string): boolean {
+  const q = query.trim().toLowerCase()
+  return !q || c.name.toLowerCase().includes(q) || c.base.toLowerCase().includes(q)
+}
+
 /** 라이브러리 목록을 이름·프롬프트로 찾고 폴더로 거른다 */
 export function useLibraryFilter(characters: readonly Character[]): {
   query: string
@@ -128,12 +134,7 @@ export function useLibraryFilter(characters: readonly Character[]): {
 } {
   const [query, setQuery] = useState('')
   const [folder, setFolder] = useState<FolderFilter>('all')
-  const q = query.trim().toLowerCase()
-  const shown = characters.filter(
-    (c) =>
-      (folder === 'all' || c.folderId === folder) &&
-      (!q || c.name.toLowerCase().includes(q) || c.base.toLowerCase().includes(q))
-  )
+  const shown = characters.filter((c) => (folder === 'all' || c.folderId === folder) && matchesLibraryQuery(c, query))
   return { query, setQuery, folder, setFolder, shown }
 }
 
@@ -144,13 +145,14 @@ export function chipClass(active: boolean): string {
   )
 }
 
-export function SearchBox(props: { value: string; onChange: (v: string) => void; label: string }): ReactNode {
+export function SearchBox(props: { value: string; onChange: (v: string) => void; label: string; autoFocus?: boolean }): ReactNode {
   return (
     <div className="relative">
       <Search size={15} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-dim" />
       <input
         aria-label={props.label}
         type="search"
+        autoFocus={props.autoFocus}
         value={props.value}
         placeholder="이름·프롬프트로 찾기"
         spellCheck={false}
