@@ -40,11 +40,16 @@ export async function addHistoryToProject(projectId: string, ids: readonly numbe
     const m = known.get(id)
     return m ? [m] : []
   })
-  const r = useProjects.getState().addPicks(projectId, metas.map(pickFromMeta))
+  // 다른 화면에서 골라 넣은 그림은 남김으로 시작한다 (프로젝트 설정에서 끌 수 있음)
+  const keep = useProjects.getState().projects.find((p) => p.id === projectId)?.sortAddKept !== false
+  const r = useProjects.getState().addPicks(
+    projectId,
+    metas.map((m) => ({ ...pickFromMeta(m), ...(keep ? { mark: 'kept' as const } : {}) }))
+  )
   rememberProject(projectId)
   const gone = ids.length - metas.length
   const name = useProjects.getState().projects.find((p) => p.id === projectId)?.name ?? '프로젝트'
-  return `"${name}"에 ${describeAdded(r)}${gone ? ` · 지워진 그림 ${gone}장 건너뜀` : ''}`
+  return `"${name}"에 ${describeAdded(r)}${keep && r.added ? ' (남김)' : ''}${gone ? ` · 지워진 그림 ${gone}장 건너뜀` : ''}`
 }
 
 export function AddToProjectSheet(props: {

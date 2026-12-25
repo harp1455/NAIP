@@ -101,6 +101,15 @@ export function SortSettings(props: { project: Project; onPicks: () => void }): 
             선별 화면으로
           </Button>
         </section>
+        <section className="rounded-xl border border-line bg-panel px-3 py-1 text-sm">
+          <Row label="골라 넣은 그림은 남김으로" hint="결과·히스토리·크게 보기의 폴더 단추로 넣은 그림. 끄면 미선별로 넣습니다">
+            <Toggle
+              label="골라 넣은 그림은 남김으로"
+              checked={p.sortAddKept !== false}
+              onChange={(on) => useProjects.getState().patch(p.id, { sortAddKept: on })}
+            />
+          </Row>
+        </section>
       </div>
     </div>
   )
@@ -503,7 +512,7 @@ function HistoryPickSheet(props: { project: Project; onClose: () => void }): Rea
       const m = pickedMetas.current.get(id)
       return m ? [m] : []
     })
-    const r = useProjects.getState().addPicks(p.id, chosen.map(pickFromMeta))
+    const r = useProjects.getState().addPicks(p.id, chosen.map((m) => pickFromMeta(m)))
     toast(`히스토리: ${describeAdded(r)}`)
     props.onClose()
   }

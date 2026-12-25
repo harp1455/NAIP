@@ -26,6 +26,10 @@ export interface NewPick {
   mime?: string
   /** 그림의 NAIP 캐릭터 이름 (있으면 미리 채운다) */
   character?: string
+  /** 짐작한 상황 이름 — 뽑힌 변형·조합·씬 이름 (있으면 미리 채운다) */
+  situation?: string
+  /** 처음 선별 표시 (없으면 미선별) — 결과·히스토리에서 골라 넣은 그림은 남김으로 */
+  mark?: PickMark
 }
 
 /** 이 프로젝트에 이미 넣은 파일의 해시 */
@@ -47,6 +51,7 @@ export function addPicks(p: Project, list: readonly NewPick[], now = Date.now())
     have.add(n.id)
     if (n.hash) hashes.add(n.hash)
     const character = n.character?.trim()
+    const situation = n.situation?.trim()
     fresh.push({
       id: n.id,
       added: now,
@@ -56,8 +61,9 @@ export function addPicks(p: Project, list: readonly NewPick[], now = Date.now())
       ...(n.width ? { width: n.width } : {}),
       ...(n.height ? { height: n.height } : {}),
       ...(n.mime ? { mime: n.mime } : {}),
-      mark: 'unreviewed',
-      ...(character ? { character } : {})
+      mark: n.mark ?? 'unreviewed',
+      ...(character ? { character } : {}),
+      ...(situation ? { situation } : {})
     })
   }
   if (!fresh.length) return { project: p, added: 0, duplicates }

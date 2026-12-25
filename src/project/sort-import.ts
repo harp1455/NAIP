@@ -12,6 +12,7 @@ import { useHistory } from '../stores/history'
 import type { NewPick } from './sort'
 import { pickHashes } from './sort'
 import { useProjects } from './store'
+import { CHARACTER_AXIS, type Project } from './types'
 
 /** 받는 파일 형식 */
 export const PICK_FILE_TYPES = ['image/png', 'image/jpeg', 'image/webp']
@@ -23,9 +24,43 @@ export function metaCharacterName(m: Pick<HistoryMeta, 'sent' | 'snap'>): string
   return chars.map((c) => c.name?.trim()).find((n) => !!n) || undefined
 }
 
-export function pickFromMeta(m: HistoryMeta): NewPick {
-  const character = metaCharacterName(m)
-  return { id: m.id, source: 'history', width: m.width, height: m.height, mime: m.mime, ...(character ? { character } : {}) }
+const joinParts = (parts: readonly (string | undefined)[]): string => parts.map((x) => x?.trim()).filter(Boolean).join('_')
+
+/** 생성해서 고르기 프로젝트에서 만든 그림이면 그 프로젝트와 조합 */
+function metaProject(m: Pick<HistoryMeta, 'project'>, projects: readonly Project[]): Project | undefined {
+  const tag = m.project
+  return tag?.coords ? projects.find((p) => p.id === tag.projectId) : undefined
+}
+
+/**
+ * 히스토리 meta에서 상황 이름을 짐작한다 (정리 방식에 넣을 때 미리 채움) — 첫 캐릭터에게 뽑힌 변형 이름(복장_표정 …),
+ * 프로젝트 조합의 캐릭터 밖 값 이름(정장_미소 …), 씬 이름 순. 없으면 undefined
+ */
+export function metaSituation(m: Pick<HistoryMeta, 'sent' | 'sceneName' | 'project'>, projects: readonly Project[] = []): string | undefined {
+  const at = (m.sent?.chars ?? []).findIndex((c) => !!c.name?.trim())
+  const fromCast = joinParts((at >= 0 ? m.sent?.cast?.chars?.[at]?.variations : undefined)?.map((v) => v.label) ?? [])
+  if (fromCast) return fromCast
+  const p = metaProject(m, projects)
+  if (p && m.project) {
+    const fromCombo = joinParts(p.axes.filter((a) => a.id !== CHARACTER_AXIS).map((a) => a.values.find((v) => v.id === m.project!.coords[a.id])?.label))
+    if (fromCombo) return fromCombo
+  }
+  return m.sceneName?.trim() || undefined
+}
+
+export function pickFromMeta(m: HistoryMeta, projects: readonly Project[] = useProjects.getState().projects): NewPick {
+  const p = metaProject(m, projects)
+  const character = metaCharacterName(m) || p?.characters.find((c) => c.id === m.project?.coords[CHARACTER_AXIS])?.name?.trim() || undefined
+  const situation = metaSituation(m, projects)
+  return {
+    id: m.id,
+    source: 'history',
+    width: m.width,
+    height: m.height,
+    mime: m.mime,
+    ...(character ? { character } : {}),
+    ...(situation ? { situation } : {})
+  }
 }
 
 /** 파일 확장자로 형식을 짐작 (브라우저가 형식을 비워 줄 때) */

@@ -485,6 +485,8 @@ export interface Project {
   sortCodes?: SortCodeSettings
   /** sort 방식에서 비워 둔 이미지 코드 (sort.assignPickCodes) */
   retiredCodes?: RetiredCode[]
+  /** sort 방식: 결과·히스토리·크게 보기에서 골라 넣은 그림을 남김으로 시작 (없으면 켬, false면 미선별) */
+  sortAddKept?: boolean
   /** sort 방식 외부 저장소 경로 (없으면 DEFAULT_SORT_REMOTE) */
   sortRemote?: SortRemoteSettings
   /** 외부 저장소(R2) 선택 — 두 방식 공통 */
