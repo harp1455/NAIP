@@ -13,6 +13,7 @@ import { ResolutionListSheet } from './ResolutionListSheet'
 import { V5Gauge } from './V5Gauge'
 import { StorageGroup } from './StorageSettings'
 import { R2Settings } from './remote/R2Settings'
+import { askNotifications, NotifyRow } from './NotifyRow'
 import { Button, IconButton, Row, Select, SliderRow, TextInput, Toggle } from './ui'
 
 // ── Phase 4: 백업·복원 화면은 열 때만 불러온다 (src/backup 이 첫 화면 번들에 들어가지 않게)
@@ -334,8 +335,17 @@ export function SettingsPane(): ReactNode {
             label="백그라운드에서 계속 생성"
             hint="다른 앱을 쓰거나 화면을 꺼도 알림을 띄우고 이어서 생성합니다. 다만 Android가 멈출 수 있습니다(Android 15부터는 앱을 열지 않고 6시간쯤 지나면 멈춤). 멈췄으면 앱을 열 때 남은 장을 이어서 할 수 있습니다"
           >
-            <Toggle label="백그라운드에서 계속 생성" checked={s.background} onChange={(background) => s.patch({ background })} />
+            <Toggle
+              label="백그라운드에서 계속 생성"
+              checked={s.background}
+              onChange={(background) => {
+                s.patch({ background })
+                // 켤 때 한 번 알림 권한을 묻는다 (진행 알림·"중지" 단추가 보이게). 꺼져 있으면 아래 줄에서 켠다
+                if (background) askNotifications(false)
+              }}
+            />
           </Row>
+          <NotifyRow />
           <Row label="완료 시 진동" hint="여러 장 생성이 끝나면 진동으로 알립니다">
             <Toggle label="완료 시 진동" checked={s.vibrate} onChange={(vibrate) => s.patch({ vibrate })} />
           </Row>

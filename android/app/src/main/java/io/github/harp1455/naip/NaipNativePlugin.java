@@ -12,22 +12,28 @@ import android.content.pm.PackageInfo;
 import android.database.Cursor;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
-import androidx.core.app.ActivityCompat;
+import androidx.core.app.NotificationCompat;
+import androidx.core.app.NotificationManagerCompat;
 import androidx.core.content.FileProvider;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.MediaStore;
+import android.provider.Settings;
 import android.util.Base64;
 import android.view.HapticFeedbackConstants;
 import android.view.WindowManager;
 import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
+import com.getcapacitor.PermissionState;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
+import com.getcapacitor.annotation.Permission;
+import com.getcapacitor.annotation.PermissionCallback;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
@@ -58,8 +64,12 @@ import java.util.Map;
  * - readClipboard: 프롬프트 칸의 붙여넣기 버튼 (웹뷰는 클립보드 읽기 권한이 없음)
  * - startJob / updateJob / stopJob: 백그라운드 생성용 포그라운드 서비스와 진행·완료 알림. 생성 중인데 서비스 없이 뒤에
  *   있으면(시간 한도 등) jobHold 이벤트로 웹뷰의 새 요청을 멈추고, 앱을 열면 서비스를 다시 띄운 뒤 풀어 준다 (GenerationJob)
+ * - notificationStatus / requestNotifications: 알림 권한 상태와 켜기 (설정 화면, 첫 백그라운드 생성 때 한 번)
  */
-@CapacitorPlugin(name = "NaipNative")
+@CapacitorPlugin(
+    name = "NaipNative",
+    permissions = { @Permission(strings = { Manifest.permission.POST_NOTIFICATIONS }, alias = "notifications") }
+)
 public class NaipNativePlugin extends Plugin {
 
     /**
@@ -130,13 +140,57 @@ public class NaipNativePlugin extends Plugin {
 
     @PluginMethod
     public void startJob(PluginCall call) {
-        if (!GenerationService.canNotify(getContext())) {
-            // 알림을 거부해도 서비스는 돈다 (알림만 안 보임). 한 번 물어본다.
-            ActivityCompat.requestPermissions(getActivity(), new String[] { Manifest.permission.POST_NOTIFICATIONS }, 7001);
-        }
+        // 알림을 거부해도 서비스는 돈다 (알림만 안 보임). 권한은 여기서 묻지 않는다 — 설정 화면과 첫 생성 때 한 번 (requestNotifications)
         if (GenerationJob.get().start(call.getString("text", ""))) call.resolve();
         // 띄우지 못했다 — 앱을 연 동안은 생성이 이어지고, 뒤로 가면 멈췄다가 앱을 열 때 다시 띄운다 (GenerationJob)
         else call.reject("foreground service not started");
+    }
+
+    // ── 알림 권한 (src/lib/native.ts, components/NotifyRow.tsx) ───────────────
+
+    /**
+     * granted: 알림이 보인다 · prompt: 시스템 창으로 물어볼 수 있다 ·
+     * denied: 두 번 거부했거나 앱 알림을 꺼 둠 — 앱 알림 설정 화면에서만 켤 수 있다
+     */
+    private String notificationState() {
+        if (NotificationManagerCompat.from(getContext()).areNotificationsEnabled()) return "granted";
+        // Android 12 이하는 권한 없이 앱 알림 설정으로만 끈다. 13+ 도 권한은 있는데 알림을 꺼 둔 경우가 있다
+        if (Build.VERSION.SDK_INT < 33) return "denied";
+        PermissionState permission = getPermissionState("notifications");
+        return permission == PermissionState.GRANTED || permission == PermissionState.DENIED ? "denied" : "prompt";
+    }
+
+    @PluginMethod
+    public void notificationStatus(PluginCall call) {
+        JSObject result = new JSObject();
+        result.put("state", notificationState());
+        call.resolve(result);
+    }
+
+    /** 물어볼 수 있으면 시스템 창으로 묻는다. 물을 수 없고(denied) openSettings 면 이 앱의 알림 설정 화면을 연다 */
+    @PluginMethod
+    public void requestNotifications(PluginCall call) {
+        String state = notificationState();
+        if ("prompt".equals(state)) {
+            requestPermissionForAlias("notifications", call, "notificationsAnswered");
+            return;
+        }
+        if ("denied".equals(state) && Boolean.TRUE.equals(call.getBoolean("openSettings", false))) {
+            Intent settings = new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                .putExtra(Settings.EXTRA_APP_PACKAGE, getContext().getPackageName())
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            getActivity().startActivity(settings);
+        }
+        JSObject result = new JSObject();
+        result.put("state", state);
+        call.resolve(result);
+    }
+
+    @PermissionCallback
+    private void notificationsAnswered(PluginCall call) {
+        JSObject result = new JSObject();
+        result.put("state", notificationState());
+        call.resolve(result);
     }
 
     @PluginMethod

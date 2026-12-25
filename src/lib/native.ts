@@ -14,7 +14,11 @@ interface NaipNativePlugin extends Plugin {
     bodyBase64?: string
     timeoutMs?: number
   }): Promise<{ status: number; headers: Record<string, string>; body: string }>
-  installUpdate(opts: { url: string; token?: string }): Promise<void>
+  /** sha256: 릴리스 자산의 digest — 주면 받은 파일이 같아야 설치한다. launched=false: 앱이 뒤에 있어 알림으로 넘김 */
+  installUpdate(opts: { url: string; token?: string; sha256?: string }): Promise<{ launched?: boolean }>
+  notificationStatus(): Promise<{ state: NotifyState }>
+  /** 물어볼 수 있으면 묻고, 물을 수 없으면(denied) openSettings일 때 앱 알림 설정 화면을 연다 */
+  requestNotifications(opts: { openSettings?: boolean }): Promise<{ state: NotifyState }>
   saveToGallery(opts: {
     base64: string
     fileName: string
@@ -37,6 +41,9 @@ interface NaipNativePlugin extends Plugin {
   updateJob(opts: { text: string; done: number; total: number }): Promise<void>
   stopJob(opts: { text?: string; vibrate: boolean }): Promise<void>
 }
+
+/** granted: 알림이 보인다 · prompt: 물어볼 수 있다 · denied: 앱 알림 설정에서만 켤 수 있다 */
+export type NotifyState = 'granted' | 'prompt' | 'denied'
 
 const NaipNative = registerPlugin<NaipNativePlugin>('NaipNative')
 export const isNative = Capacitor.isNativePlatform()
@@ -137,6 +144,7 @@ export const job = {
     setJobHeld(false)
     if (!isNative) return
     wireHold()
+    askNotificationsOnce()
     void NaipNative.startJob({ text }).catch(() => {})
   },
   update(text: string, done: number, total: number): void {
@@ -155,6 +163,34 @@ export const job = {
   ready(signal?: AbortSignal): Promise<void> {
     return whenJobAllowed(signal)
   }
+}
+
+const NOTIFY_ASKED = 'naip.notifyAsked'
+
+/**
+ * 첫 백그라운드 생성 때 한 번만 알림 권한을 묻는다 (진행 알림·"중지" 단추·멈춤 알림이 보이게). 그 뒤로는 묻지 않는다 —
+ * 꺼져 있으면 설정 → 생성에 알림 줄이 나와 거기서 켠다 (components/NotifyRow.tsx)
+ */
+function askNotificationsOnce(): void {
+  try {
+    if (localStorage.getItem(NOTIFY_ASKED)) return
+    localStorage.setItem(NOTIFY_ASKED, '1')
+  } catch {
+    return
+  }
+  void NaipNative.requestNotifications({ openSettings: false }).catch(() => {})
+}
+
+/** 알림 권한 상태 (웹은 늘 granted — 알림을 쓰지 않는다) */
+export async function notificationStatus(): Promise<NotifyState> {
+  if (!isNative) return 'granted'
+  return (await NaipNative.notificationStatus()).state
+}
+
+/** 알림 켜기 — 물어볼 수 있으면 묻고, 아니면(openSettings) 앱 알림 설정 화면을 연다. 그 뒤 상태 */
+export async function requestNotifications(openSettings: boolean): Promise<NotifyState> {
+  if (!isNative) return 'granted'
+  return (await NaipNative.requestNotifications({ openSettings })).state
 }
 
 /** 클립보드의 텍스트. 웹뷰는 clipboard-read 권한이 없어 네이티브로 읽는다 */
