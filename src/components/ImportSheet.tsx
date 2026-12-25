@@ -88,7 +88,7 @@ export function ImportSheet(): ReactNode {
         : drawn.length
           ? drawn.map((c, i) => `${c.name || i + 1}: ${c.prompt}`).join('\n')
           : '이 그림에는 캐릭터가 없습니다 (슬롯을 비웁니다)',
-    model: MODELS.find((m) => m.value === p.model)?.label ?? p.model ?? '',
+    model: `${MODELS.find((m) => m.value === p.model)?.label ?? p.model ?? ''}${data.modelGuessed ? ' (추정 — 그림에서 버전만 확인, Full·Curated 등은 모름)' : ''}`,
     size: `${p.width}×${p.height}`,
     sampling: [
       p.steps !== undefined && `스텝 ${p.steps}`,
@@ -110,8 +110,14 @@ export function ImportSheet(): ReactNode {
     seed: String(data.seed ?? ''),
     vibes: `${data.vibes?.length ?? 0}개 (강도 ${(data.vibes ?? []).map((v) => v.strength.toFixed(2)).join(', ')}) — 원본 그림 없이 그대로 다시 켭니다`
   }
+  // 네거티브만 골라도 UC 프리셋은 그림대로 바뀐다 (apply.ts importPatch) — 지금과 다를 때만 알린다
+  const ucLabel = UC_PRESET_OPTIONS.find((o) => o.value === p.ucPreset)?.label
+  const ucChange = !checked.has('quality') && p.ucPreset !== undefined && p.ucPreset !== prompt.params.ucPreset
   /** 항목 아래에 덧붙이는 설명 (체크했을 때만) */
   const note: Partial<Record<ImportPart, ReactNode>> = {
+    ...(ucChange
+      ? { negative: `UC 프리셋도 이 그림대로(${ucLabel ?? p.ucPreset}) 바꿉니다 — 이 네거티브는 그 프리셋 뒤에 붙어 갔습니다.` }
+      : {}),
     scene: (
       <>
         {data.scene?.prompt.trim() || data.scene?.negative.trim()

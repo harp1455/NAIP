@@ -9,6 +9,8 @@ export interface ImportedSettings {
   qualityToggle: boolean
   ucPreset: UcPresetIndex
   model?: string
+  /** model을 Source 해시로 확인하지 못해 버전만 맞춰 추정했는지 (변형 Full·Curated 등은 모름) */
+  modelGuessed?: boolean
   seed?: number
   steps?: number
   cfgScale?: number
@@ -43,6 +45,7 @@ const BASE64 = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$
 /** 바이브 인코딩은 모델별이라 정확히 확인된 Source 문자열만 모델로 인정한다 (NAIS3 metadata-vibes.ts) */
 const VIBE_SOURCE_MODELS: Record<string, string> = {
   'NovelAI Diffusion V4.5 1229B44F': 'nai-diffusion-4-5-full',
+  'NovelAI Diffusion V4.5 4BDE2A90': 'nai-diffusion-4-5-full',
   'NovelAI Diffusion V4.5 C02D4F98': 'nai-diffusion-4-5-curated'
 }
 
@@ -63,12 +66,36 @@ function parseVibes(c: Record<string, unknown>): MetadataVibe[] {
   return out
 }
 
-const SOURCE_TO_MODEL: [RegExp, string][] = [
-  [/4\.5.*curated|4-5-curated/i, 'nai-diffusion-4-5-curated'],
-  [/4\.5|4-5/i, 'nai-diffusion-4-5-full'],
-  [/V4.*curated|4-curated/i, 'nai-diffusion-4-curated-preview'],
-  [/V4|diffusion-4/i, 'nai-diffusion-4-full']
+/**
+ * NovelAI PNG Source(`<모델 이름> <해시>`) → 모델 id (NAIS3 src/shared/search-extract.ts SOURCE_MODELS).
+ * 같은 버전의 변형(Full·Curated·Medium)은 해시로만 갈리므로 실제 출력에서 확인한 값만 둔다.
+ * 같은 모델의 해시가 바뀐 적이 있어(V4.5 Full 1229B44F → 4BDE2A90) 예전 값도 남긴다. 키는 대문자로 맞춘 Source 전체
+ */
+const SOURCE_MODELS: Record<string, string> = {
+  'NOVELAI DIFFUSION V5 DB276663': 'nai-diffusion-5-curated',
+  'NOVELAI DIFFUSION V5 0ADF9AB7': 'nai-diffusion-5-full',
+  'NOVELAI DIFFUSION V5 70AB5786': 'nai-diffusion-5-full-medium',
+  'NOVELAI DIFFUSION V4.5 C02D4F98': 'nai-diffusion-4-5-curated',
+  'NOVELAI DIFFUSION V4.5 4BDE2A90': 'nai-diffusion-4-5-full',
+  'NOVELAI DIFFUSION V4.5 1229B44F': 'nai-diffusion-4-5-full',
+  'NOVELAI DIFFUSION V4 7ABFFA2A': 'nai-diffusion-4-curated-preview',
+  'NOVELAI DIFFUSION V4 37442FCA': 'nai-diffusion-4-full'
+}
+
+/** 해시를 모를 때 — 버전만 맞춘 추정 (변형은 모르므로 그 버전의 Full) */
+const SOURCE_FAMILIES: [RegExp, string][] = [
+  [/^NovelAI Diffusion V5(?=\s|$)/i, 'nai-diffusion-5-full'],
+  [/^NovelAI Diffusion V4\.5(?=\s|$)/i, 'nai-diffusion-4-5-full'],
+  [/^NovelAI Diffusion V4(?=\s|$)/i, 'nai-diffusion-4-full']
 ]
+
+/** Source 글로 모델을 찾는다. 해시를 모르면 버전 단위 추정(guessed), 버전도 모르면 undefined */
+export function modelFromSource(source: string): { model: string; guessed: boolean } | undefined {
+  const exact = SOURCE_MODELS[source.trim().replace(/\s+/g, ' ').toUpperCase()]
+  if (exact) return { model: exact, guessed: false }
+  const family = SOURCE_FAMILIES.find(([re]) => re.test(source.trim()))?.[1]
+  return family ? { model: family, guessed: true } : undefined
+}
 
 function pngTextChunks(buf: Uint8Array): Record<string, string> {
   const out: Record<string, string> = {}
@@ -159,12 +186,14 @@ export async function readImageSettings(blob: Blob): Promise<ImportedSettings | 
   const useCoords = v4?.use_coords === true
   const negChars = v4n?.caption?.char_captions ?? []
   const source = text.Source ?? ''
+  const fromSource = modelFromSource(source)
   return {
     prompt: transparentBackground ? stripTransparentTag(userPrompt) : userPrompt,
     negative: uc.rest,
     qualityToggle,
     ucPreset: uc.preset,
-    model: SOURCE_TO_MODEL.find(([re]) => re.test(source))?.[1],
+    model: fromSource?.model,
+    ...(fromSource?.guessed ? { modelGuessed: true } : {}),
     seed: num('seed'),
     steps: num('steps'),
     cfgScale: num('scale'),
