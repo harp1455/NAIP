@@ -105,13 +105,13 @@ interface ProjectsState {
   setCodes: (projectId: string, codes: readonly { key: string; slot: number; code: string }[]) => void
   /**
    * onDevice: 경로가 기기의 파일 하나(갤러리) — 다른 조합에서 같은 경로를 가리키던 기록도 지운다
-   * (ZIP은 내보낼 때마다 다른 파일이라 그대로 둔다)
+   * (ZIP은 내보낼 때마다 다른 파일이라 그대로 둔다). zip: ZIP 안 경로 — 기록에 zip 표시를 붙인다 (curation.markExported)
    */
   markExported: (
     projectId: string,
     done: readonly { key: string; imageId: number; path: string; bytes?: number }[],
     counters?: Record<string, number>,
-    opts?: { onDevice?: boolean }
+    opts?: { onDevice?: boolean; zip?: boolean }
   ) => void
   /** 히스토리에서 지운 그림을 모든 프로젝트에서 뺀다 */
   forgetImages: (historyIds: number[]) => void
@@ -411,7 +411,7 @@ export const useProjects = create<ProjectsState>()(
           update(projectId, (p) => {
             const at = Date.now()
             let next = done.reduce(
-              (acc, d) => model.withItem(acc, d.key, (i) => cur.markExported(i, d.imageId, d.path, at, d.bytes)),
+              (acc, d) => model.withItem(acc, d.key, (i) => cur.markExported(i, d.imageId, d.path, at, d.bytes, !!opts?.zip)),
               p
             )
             if (opts?.onDevice) {

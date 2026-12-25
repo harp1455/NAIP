@@ -205,8 +205,8 @@ export interface AssetImage {
   supersededBy?: number
   /** 사용자 설명 (채팅 프롬프트용 목록의 {description}) */
   description?: string
-  /** 마지막으로 내보낸 경로·시각·크기 */
-  exported?: { path: string; at: number; bytes?: number }
+  /** 마지막으로 내보낸 경로·시각·크기. zip: ZIP으로만 받았다 (기기에 이 경로의 파일이 없음 — 내보내기 완료로 치지 않는다) */
+  exported?: { path: string; at: number; bytes?: number; zip?: true }
 }
 
 /** 조합 하나 = 에셋 항목 하나 */

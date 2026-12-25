@@ -44,8 +44,9 @@ export function itemStatus(item: AssetItem | undefined, target: number): AssetSt
   const c = curationCounts(item)
   const goal = Math.max(1, target)
   if (c.adopted >= goal) {
+    // 내보내기 완료는 기기(갤러리)에 저장한 것만 — ZIP으로만 받은 그림은 휴대폰에 파일이 없다
     const adopted = item.images.filter((i) => i.mark === 'adopted')
-    return adopted.every((i) => i.exported) ? 'exported' : 'adopted'
+    return adopted.every((i) => i.exported && !i.exported.zip) ? 'exported' : 'adopted'
   }
   if (c.unreviewed > 0 || c.hold > 0) return 'review'
   if (c.total === 0) return item.failed > 0 ? 'redo' : 'pending'
@@ -223,24 +224,28 @@ export function removeImages(item: AssetItem, ids: readonly number[]): AssetItem
 /**
  * 내보낸 경로 기록 (채택 칸이 있으면 그 칸의 경로도 — 다음에 그 칸을 받는 그림이 같은 파일을 쓴다).
  * 같은 파일을 가리키던 다른 그림의 기록은 지운다 — 그 파일은 이제 이 그림이라, 남겨 두면 그 그림을 다시
- * 채택했을 때 "새 것만"에서 빠지고 목록에 한 파일이 두 그림(두 코드)으로 실린다
+ * 채택했을 때 "새 것만"에서 빠지고 목록에 한 파일이 두 그림(두 코드)으로 실린다.
+ * zip: ZIP 안 경로 (기기에 이 경로의 파일이 없다) — zip 표시를 붙이고, 갤러리에 쓴 기록이 있으면 그것을 지킨다
+ * (갤러리 기록이 기기 파일을 "제 것"으로 알아보는 근거라, ZIP 기록으로 덮으면 다음 갤러리 저장이 _2를 만든다).
+ * 다른 그림의 기록은 같은 종류(기기·ZIP)끼리만 지우고, 칸 경로(slotPaths)는 기기 기록만 남긴다
  */
-export function markExported(item: AssetItem, id: number, path: string, at: number, bytes?: number): AssetItem {
+export function markExported(item: AssetItem, id: number, path: string, at: number, bytes?: number, zip = false): AssetItem {
   const image = item.images.find((i) => i.id === id)
   if (!image) return item
+  if (zip && image.exported && !image.exported.zip) return item
   const same = pathKey(path)
   const next: AssetItem = {
     ...item,
     images: item.images.map((i) => {
-      if (i.id === id) return { ...i, exported: { path, at, ...(bytes !== undefined ? { bytes } : {}) } }
-      if (i.exported && pathKey(i.exported.path) === same) {
+      if (i.id === id) return { ...i, exported: { path, at, ...(bytes !== undefined ? { bytes } : {}), ...(zip ? { zip: true as const } : {}) } }
+      if (i.exported && !!i.exported.zip === zip && pathKey(i.exported.path) === same) {
         const { exported: _, ...rest } = i
         return rest
       }
       return i
     })
   }
-  if (image.mark === 'adopted' && image.slot !== undefined) next.slotPaths = { ...(item.slotPaths ?? {}), [String(image.slot)]: path }
+  if (!zip && image.mark === 'adopted' && image.slot !== undefined) next.slotPaths = { ...(item.slotPaths ?? {}), [String(image.slot)]: path }
   return next
 }
 
@@ -252,7 +257,8 @@ export function markExported(item: AssetItem, id: number, path: string, at: numb
  */
 export function forgetExportedPath(item: AssetItem, path: string, keep: number): AssetItem {
   const same = pathKey(path)
-  const hit = (i: AssetImage): boolean => i.id !== keep && i.exported !== undefined && pathKey(i.exported.path) === same
+  // ZIP 안 경로 기록은 기기 파일이 아니라 그대로 둔다
+  const hit = (i: AssetImage): boolean => i.id !== keep && i.exported !== undefined && !i.exported.zip && pathKey(i.exported.path) === same
   const keepSlot = item.images.find((i) => i.id === keep && i.mark === 'adopted')?.slot
   const staleSlots = Object.entries(item.slotPaths ?? {})
     .filter(([slot, p]) => pathKey(p) === same && slot !== String(keepSlot))
