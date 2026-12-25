@@ -69,6 +69,11 @@ describe('CI 권한', () => {
     expect(build).toMatch(/actions\/setup-java@v\d+\n {8}with:[\s\S]*?cache: gradle/)
     expect(wf).not.toMatch(/actions\/[\w-]+@v[1-4]\b/)
   })
+
+  it('JDK를 깐 뒤 단위 테스트를 돌려, JDK가 없으면 건너뛰는 Java 시험도 CI에서는 돈다', () => {
+    expect(build.indexOf('actions/setup-java@')).toBeGreaterThan(0)
+    expect(build.indexOf('run: npm test')).toBeGreaterThan(build.indexOf('actions/setup-java@'))
+  })
 })
 
 describe('버전 표기가 한 곳도 어긋나지 않는다', () => {

@@ -97,19 +97,23 @@ npm run apk        # 웹 빌드 → cap sync → android/app/build/outputs/apk/d
 ```
 
 APK 빌드에는 JDK 21과 Android SDK(platform 35)가 필요합니다 (`ANDROID_HOME` 지정).
+`npm test`의 Java 시험(생성 서비스 순서·Keystore 저장소·`NativeLogic`)은 `javac`가 있을 때만 돌고, 없으면 건너뜁니다(skipped로 표시).
+CI는 JDK를 깐 뒤 돌립니다. 변환 점검만 따로 돌리려면 `node tests/convert.browser.cjs --preview`.
 
 구조: `src/nai/`(NAIS3에서 이식한 payload·모델·프리셋·Anlas·토크나이저), `src/stores/`(zustand 상태와 생성 큐),
 `src/storage/`(히스토리·대기열 저장소: SQL 계층, 파일 보관, 스키마, 예전 IndexedDB 옮기기), `src/backup/`(백업 형식·복원 계획·NAIS3 변환),
-`src/project/`(에셋 제작: 행렬·선별·이름 템플릿·변환·목록), `src/components/`(화면),
-`android/`(Capacitor 프로젝트 + 갤러리 저장/화면 켜짐 유지, Keystore 비밀값, SQLite·파일 저장소, SAF 파일 플러그인).
+`src/project/`(에셋 제작: 행렬·선별·이름 템플릿·변환·목록), `src/remote/`(R2 연결·서명·요청·올리기·사용량),
+`src/components/`(화면, R2 화면은 `components/remote/`),
+`android/`(Capacitor 프로젝트 + 갤러리 저장/화면 켜짐 유지, Keystore 비밀값, SQLite·파일 저장소, SAF 파일 플러그인,
+R2 요청을 웹뷰 CORS 없이 보내는 네이티브 HTTP, JVM에서 시험하는 순수 Java `NativeLogic`).
 브라우저 개발 빌드와 테스트는 같은 SQL을 sql.js(WASM)로 실행합니다.
 
 ## 알아 둘 점
 
 - 이전 버전에서 업데이트하면 처음 한 번 히스토리를 새 저장소로 옮깁니다(진행 화면 표시). 모두 옮기고 장수와 파일 크기를
   확인한 뒤에만 예전 데이터를 지우고, 중간에 꺼져도 다음에 이어서 합니다. 옮기는 동안 히스토리 크기만큼 빈 공간이 더 필요합니다.
-- 0.12.0(릴리스 `build-18`)으로 되돌릴 수 있지만 앱을 지우고 다시 설치해야 하고, 0.12.0은 새 백업·저장소를 읽지 못합니다.
-  자세한 내용은 [docs/DATA.md](docs/DATA.md#이전-버전으로-돌아가기)를 보세요.
+- 옛 버전으로 되돌리려면 앱을 지우고 다시 설치해야 합니다. 0.16 이하는 0.17부터의 히스토리 저장소(스키마 2)를 열지 못하고,
+  새 백업을 복원하면 모르는 칸(이미지 코드·R2·프로토콜 설정)을 버립니다. 자세한 내용은 [docs/DATA.md](docs/DATA.md#이전-버전으로-돌아가기)를 보세요.
 
 - 생성은 웹뷰 안에서 돌고, 백그라운드에서는 포그라운드 서비스가 프로세스를 붙잡아 둡니다.
   제조사 배터리 최적화가 강한 기기에서는 그래도 멈출 수 있으니, 그럴 때는 앱의 배터리 사용을 "제한 없음"으로 바꾸세요.
