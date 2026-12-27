@@ -32,7 +32,7 @@ export const tools = {
     true
   ],
   get_options: [
-    '고를 수 있는 모델(모델별 기본값·캐릭터 수·위치 방식·토큰 한도. Medium의 기본값은 늘 보내는 고정값), 샘플러, 노이즈 스케줄, UC 프리셋 이름, 값 범위, 앱의 해상도 목록(Opus 무료 여부)을 읽습니다.',
+    '고를 수 있는 모델(모델별 기본값·캐릭터 수·위치 방식·토큰 한도. Medium의 steps·sampler·ucPreset·cfgRescale은 늘 보내는 고정값이고 cfgScale은 바꿀 수 있음), 샘플러, 노이즈 스케줄, UC 프리셋 이름, 값 범위, 앱의 해상도 목록(Opus 무료 여부)을 읽습니다.',
     {}
   ],
   preview_send: [

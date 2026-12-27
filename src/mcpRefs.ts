@@ -79,6 +79,8 @@ function encodedByModel(v: Pick<Vibe, 'encodings'>): Record<string, number[]> {
 }
 
 const modelLabel = (m: string): string => MODELS.find((x) => x.value === m)?.label ?? m
+/** 바이브를 보내는 모델 */
+const VIBE_MODELS = MODELS.map((m) => m.value).filter((m) => modelCapabilities(m).vibes)
 
 const encodedNow = (v: Vibe, c: Ctx): boolean => !!v.encodings[vibeKey(c.model, v.infoExtracted)]
 
@@ -439,15 +441,18 @@ const setReferences: Handler = async (a, { ask }) => {
   if (refList.some((p) => p.strength !== undefined && p.strength > max))
     callNotes.push(`강도는 이 모델에서 ${max}까지만 보냅니다 (저장값은 그대로).`)
   if (vibePatches.size && !c.sendsVibes) callNotes.push('V5 모델은 바이브를 보내지 않습니다 — 바꾼 값은 V4·V4.5로 생성할 때 씁니다.')
-  // 원본이 없으면 그 값을 인코딩해 둔 모델에서만 생성된다 (V5 화면은 어느 모델 것이든 받는다)
+  // 원본이 없으면 그 값을 인코딩해 둔 모델에서만 생성된다 (V5 화면은 어느 모델 것이든 받고, V4·V4.5 화면도 다른 모델·에셋 프로젝트에는 없을 수 있다)
   for (const v of r0.vibes) {
     const value = vibePatches.get(v.id)?.infoExtracted
-    if (value === undefined || v.image || c.sendsVibes) continue
-    const models = Object.entries(encodedByModel(v))
-      .filter(([, list]) => list.includes(value))
-      .map(([m]) => modelLabel(m))
+    if (value === undefined || v.image) continue
+    const byModel = encodedByModel(v)
+    const has = (m: string): boolean => (byModel[m] ?? []).includes(value)
+    // 바이브를 보내는 모델(V4·V4.5) 중 그 값이 없는 것 — 모두 있으면 알릴 것이 없다
+    const missing = VIBE_MODELS.filter((m) => !has(m))
+    if (!missing.length) continue
+    const models = Object.keys(byModel).filter(has).map(modelLabel)
     callNotes.push(
-      `「${short(v.name, 40)}」 바이브는 원본이 없어 정보 추출 ${value}로는 ${models.join('·')}에서만 생성할 수 있습니다 (다른 V4·V4.5 모델로는 생성이 멈춤).`
+      `「${short(v.name, 40)}」 바이브는 원본이 없어 정보 추출 ${value}로는 ${models.join('·')}에서만 생성할 수 있습니다 (${missing.map(modelLabel).join('·')}로는 생성이 멈춤, 에셋 프로젝트 포함).`
     )
   }
   // 프로젝트는 꺼 둔 레퍼런스·바이브도 골라 쓰므로 켜기와 이름 말고는 그쪽에도 미친다 (project/batches.ts)

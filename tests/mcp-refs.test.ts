@@ -374,6 +374,29 @@ describe('set_references approval and effects', () => {
     expect(byId(d.vibes, 1).encodedByModel).toBeUndefined()
   })
 
+  it('V4.5 screen: a vibe without its original names the models that hold the new value too', async () => {
+    const V4 = 'nai-diffusion-4-full'
+    useRefs.setState({
+      vibes: [vibe(1, { image: '', infoExtracted: 1, encodings: { [vibeKey(V45, 1)]: 'E', [vibeKey(V45, 0.5)]: 'E', [vibeKey(V4, 1)]: 'E' } })]
+    })
+    const { ask, c } = ctx()
+    const d = await call('set_references', { vibes: [{ id: 1, infoExtracted: 0.5 }] }, c)
+    expect(vibeOf(1).infoExtracted).toBe(0.5)
+    // V4 Full에는 0.5 인코딩이 없다 — 에셋 프로젝트·다른 모델로는 생성이 멈춘다
+    expect(ask.mock.calls[0][0]).toMatch(/정보 추출 0\.5로는 V4\.5 Full에서만 생성할 수 있습니다/)
+    expect(d.notes.join('\n')).toMatch(/V4\.5 Full에서만/)
+  })
+
+  it('a vibe without its original gets no note when every V4·V4.5 model holds the new value', async () => {
+    const all = ['nai-diffusion-4-5-full', 'nai-diffusion-4-5-curated', 'nai-diffusion-4-full', 'nai-diffusion-4-curated-preview']
+    const encodings = Object.fromEntries(all.flatMap((m) => [[vibeKey(m, 1), 'E'], [vibeKey(m, 0.5), 'E']]))
+    useRefs.setState({ vibes: [vibe(1, { image: '', infoExtracted: 1, encodings })] })
+    const { ask, c } = ctx()
+    const d = await call('set_references', { vibes: [{ id: 1, infoExtracted: 0.5 }] }, c)
+    expect(ask.mock.calls[0][0]).not.toMatch(/에서만 생성할 수 있습니다/)
+    expect(d.notes.join('\n')).not.toMatch(/생성이 멈춤/)
+  })
+
   it('only=true keeps just the listed ones on, per given list', async () => {
     useRefs.setState({
       vibes: [vibe(1), vibe(2)],

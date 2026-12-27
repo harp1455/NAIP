@@ -1,4 +1,5 @@
 /** 승인 창 요약에 쓰는 글 비교 */
+import { removeComments } from './nai/presets'
 
 /** 두 쪽이 다 이 길이 이하면 그대로 보인다 */
 const FULL = 120
@@ -57,9 +58,70 @@ export function textChange(before: string, after: string): string {
   }
   if (isHigh(before, p - 1)) p--
   if (isLow(before, end(s))) s--
-  if (!p && !s) return `${span(before) || '(빈 칸)'} → ${span(after) || '(빈 칸)'}`
+  // 바뀐 곳이 길어 가운데를 줄이면 그 가운데에서 바뀐 태그가 안 보인다 — 보내는 문장으로 견줘 더한·뺀 태그를 따로 적는다
+  const elided = before.length - s - p > SPAN_MAX || after.length - s - p > SPAN_MAX
+  const hidden = elided ? tagChange(before, after) : ''
+  if (!p && !s) return `${span(before) || '(빈 칸)'} → ${span(after) || '(빈 칸)'}${hidden}`
   const head = p > CONTEXT ? '…' + cut(before, p - CONTEXT, p) : before.slice(0, p)
   const tail = s > CONTEXT ? cut(before, end(s), end(s) + CONTEXT) + '…' : before.slice(end(s))
   const side = (x: string): string => `${head}「${span(x.slice(p, x.length - s))}」${tail}`
-  return `${side(before)} → ${side(after)}`
+  return `${side(before)} → ${side(after)}${hidden}`
+}
+
+/** 한 목록에 적는 태그 수 */
+const TAG_LIST = 40
+/** 태그 하나를 보이는 길이 (넘으면 …) */
+const TAG_SHOWN = 200
+/** 짝이 되는 태그와 이만큼 앞이 같으면 다른 곳부터 보인다 (긴 문장 태그의 뒤를 고친 것이 보이게) */
+const TAG_SHARED = 60
+
+/** 태그 둘의 같은 앞 길이 */
+function sharedStart(a: string, b: string): number {
+  let i = 0
+  while (i < a.length && i < b.length && a[i] === b[i]) i++
+  return i
+}
+
+/** 목록에 보일 태그 — 반대쪽에 앞이 긴 짝이 있으면 다른 곳 조금 앞부터, 길면 줄이고 …를 붙인다 */
+function shownTag(t: string, others: readonly string[]): string {
+  // 펼쳐 넘기지 않는다 — 앱에서 쓴 긴 프롬프트는 태그가 수십만 개일 수 있다
+  let shared = 0
+  for (const o of others) {
+    shared = Math.max(shared, sharedStart(t, o))
+    if (shared === t.length) break
+  }
+  const from = shared > TAG_SHARED ? shared - 20 : 0
+  const body = cut(t, from, from + TAG_SHOWN)
+  return `${from ? '…' : ''}${body}${from + TAG_SHOWN < t.length ? '…' : ''}`
+}
+
+/**
+ * 두 쪽에서 실제로 보내는 태그(주석 줄·끈 부분을 뺀 것, removeComments)를 견준 한 줄 — " · 더한 태그: … · 뺀 태그: …".
+ * 같은 태그가 몇 번인지도 센다. 강조 묶음({}·[]·::)은 처음·끝 태그에 괄호가 붙어 보인다
+ */
+function tagChange(before: string, after: string): string {
+  const a = removeComments(before)
+  const b = removeComments(after)
+  if (a === b) return ' · 보내는 태그는 그대로입니다 (주석·끈 부분만 바뀜)'
+  const tags = (x: string): string[] => x.split(/[,\n|]/).map((t) => t.trim()).filter(Boolean)
+  const ta = tags(a)
+  const tb = tags(b)
+  if (ta.length === tb.length && ta.every((t, i) => t === tb[i])) return ' · 태그는 그대로이고 구분 기호·띄어쓰기만 바뀌었습니다'
+  const left = new Map<string, number>()
+  for (const t of ta) left.set(t, (left.get(t) ?? 0) + 1)
+  const added: string[] = []
+  for (const t of tb) {
+    const n = left.get(t) ?? 0
+    if (n) left.set(t, n - 1)
+    else added.push(t)
+  }
+  const removed = [...left].flatMap(([t, n]) => Array<string>(n).fill(t))
+  if (!added.length && !removed.length) return ' · 태그 순서만 바뀌었습니다'
+  const list = (xs: string[], others: string[]): string =>
+    xs
+      .slice(0, TAG_LIST)
+      .map((t) => shownTag(t, others))
+      .join(', ') + (xs.length > TAG_LIST ? ` 외 ${xs.length - TAG_LIST}개` : '')
+  const parts = [added.length ? `더한 태그: ${list(added, removed)}` : '', removed.length ? `뺀 태그: ${list(removed, added)}` : '']
+  return ` · ${parts.filter(Boolean).join(' · ')}`
 }

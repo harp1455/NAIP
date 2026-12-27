@@ -313,6 +313,16 @@ describe('출연 슬롯', () => {
     expect(useCharacters.getState().options.scope).toBe('batch')
   })
 
+  it('앱에서 슬롯을 32개 넘게 둔 뒤에도 뽑기 설정·고치기는 되고 더하기만 막는다', async () => {
+    const many = Array.from({ length: 33 }, () => newSlot({ charId: 1 }))
+    useCharacters.setState({ slots: many })
+    await run('set_cast', { options: { scope: 'batch' } })
+    await run('set_cast', { slots: [{ id: many[3].id, center: { x: 0.3, y: 0.5 } }], append: true })
+    expect(useCharacters.getState().slots).toHaveLength(33)
+    expect(useCharacters.getState().slots[3].center).toEqual({ x: 0.3, y: 0.5 })
+    await expect(castHandlers.set_cast({ slots: [{ character: 1 }], append: true }, ctx())).rejects.toThrow('슬롯은 32개까지입니다.')
+  })
+
   it('되돌리기는 set_cast가 고친 캐릭터 칸과 만든 캐릭터도 되돌린다 (그 뒤 앱에서 고친 캐릭터는 둔다)', async () => {
     const first = newSlot({ charId: 2 })
     useCharacters.setState({ slots: [first] })

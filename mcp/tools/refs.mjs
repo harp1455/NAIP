@@ -26,7 +26,7 @@ export const tools = {
     {}
   ],
   set_references: [
-    '정밀 레퍼런스(charRefs)·바이브(vibes)의 켜기와 값을 한 번의 앱 승인으로 바꿉니다. id는 naip_list_references 값이고, 추가·삭제·그림 올리기는 하지 않습니다. charRefs: type(costume은 V5 Full·Curated 전용), sameOutfit(같은 의상 선호, character·character&style만, null = 종류 기본값, 종류를 바꾸면 기본값으로), strength 0~5(V4.5는 보낼 때 1까지), fidelity 0~1(V5는 쓰지 않음), name. vibes: strength 0~1, infoExtracted 0.01~1(0.01 단위, encodedValues의 값은 무료, 아니면 다음 생성 때 인코딩 2 Anlas, 원본 없는 바이브는 encodedValues만 — V5 화면에서는 encodedByModel의 어느 값이든 되지만 그 모델에서만 생성됨). only=true면 준 목록(charRefs·vibes 각각)에서 enabled:true로 준 것만 켜고 나머지는 끕니다 (항목마다 enabled 필수, 빈 목록 = 그 종류 모두 끄기, 주지 않은 종류는 그대로). 보내는 레퍼런스 1개마다 장당 5 Anlas가 Opus 무료 생성에도 붙습니다. 에셋 프로젝트가 고른 레퍼런스·바이브에도 바뀐 값이 쓰입니다 (새 정보 추출값은 그 생성 때 인코딩될 수 있음). 결과의 estimatedAnlas·notes를 확인하세요.',
+    '정밀 레퍼런스(charRefs)·바이브(vibes)의 켜기와 값을 한 번의 앱 승인으로 바꿉니다. id는 naip_list_references 값이고, 추가·삭제·그림 올리기는 하지 않습니다. charRefs: type(costume은 V5 Full·Curated 전용), sameOutfit(같은 의상 선호, character·character&style만, null = 종류 기본값, 종류를 바꾸면 기본값으로), strength 0~5(V4.5는 보낼 때 1까지), fidelity 0~1(V5는 쓰지 않음), name. vibes: strength 0~1, infoExtracted 0.01~1(0.01 단위, encodedValues의 값은 무료, 아니면 다음 생성 때 인코딩 2 Anlas, 원본 없는 바이브는 encodedValues만 — V5 화면에서는 encodedByModel의 어느 값이든 되지만 그 모델에서만 생성됨). only=true면 준 목록(charRefs·vibes 각각)에서 enabled:true로 준 것만 켜고 나머지는 끕니다 (항목마다 enabled 필수, 빈 목록 = 그 종류 모두 끄기, 주지 않은 종류는 그대로). 보내는 레퍼런스 1개마다 장당 5 Anlas가 Opus 무료 생성에도 붙습니다. 에셋 프로젝트가 고른 레퍼런스·바이브에도 바뀐 값이 쓰입니다 (원본 있는 바이브의 새 정보 추출값은 그 생성 때 인코딩될 수 있고, 원본 없는 바이브는 그 값을 인코딩해 둔 모델에서만 생성됨). 결과의 estimatedAnlas·notes를 확인하세요.',
     {
       charRefs: z.array(charRef).max(200).optional(),
       vibes: z.array(vibe).max(200).optional(),

@@ -49,6 +49,8 @@ vi.mock('../src/nai/client', async () => {
     if (sendDelayMs) await new Promise((r) => setTimeout(r, sendDelayMs))
     const status = failWith(request.seed, a)
     // retry-after 0 — 재시도 사이를 기다리지 않는다
+    // -1 = 응답 전에 통신이 끊겼다 (fetch가 던지는 TypeError)
+    if (status === -1) throw new TypeError('fetch failed')
     if (status) throw new actual.NaiHttpError(`mock ${status}`, status, 0)
     return {
       image: new Blob([new Uint8Array(64)], { type: 'image/png' }),
@@ -92,7 +94,9 @@ vi.mock('../src/lib/tokens', () => ({
 import { setStorageForTests } from '../src/storage'
 import { createSqlJsDriver } from '../src/storage/sqljs'
 import { memoryFileStore } from '../src/storage/files'
-import { useGeneration } from '../src/stores/generation'
+import { buildRequest, useGeneration, type Batch } from '../src/stores/generation'
+import { fragmentLibrary, fragmentSourceFrom } from '../src/stores/fragments'
+import { snapshotCastPlan } from '../src/stores/characters'
 import { McpBudget } from '../src/mcpBudget'
 import type { Approver, Decision } from '../src/mcpApproval'
 import { usePrompt, withParamDefaults } from '../src/stores/prompt'
@@ -291,4 +295,152 @@ describe('MCP order and the app queue', () => {
     expect(sent).toHaveLength(0)
     expect(budget.reason).toContain('토큰 한도')
   }, 20000)
+
+  it('a refused MCP order answers at once, before batches queued while it was checking', async () => {
+    tokenDelayMs = 80
+    tokenTotal = 100000
+    sendDelayMs = 20
+    const budget = new McpBudget(approver(), 100000, () => true)
+    const run = useGeneration.getState().start({ mcp: { budget, count: 1 } })
+    await until(() => useGeneration.getState().preparing)
+    // 확인하는 사이 프로젝트 배치가 들어왔다 (대기열에만 넣고 돌리는 것은 이 생성의 몫 — 프로젝트 배치는 토큰을 묻지 않는다)
+    usePrompt.setState({ base: 'project batch' })
+    await useGeneration.getState().enqueueBatches([appBatch(3)])
+    await budget.finished
+    expect(budget.reason).toContain('토큰 한도')
+    expect(budget.result).toEqual({ done: 0, failed: 0, error: true })
+    // 예전: 앱 대기열 3장을 다 보낸 뒤에야 답했다
+    expect(sent.filter((x) => x.prompt.includes('project batch')).length).toBeLessThan(3)
+    await run
+    await idle()
+    expect(sent.filter((x) => x.prompt.includes('project batch'))).toHaveLength(3)
+  }, 20000)
+
+  it('three MCP 500s in a row stop the MCP batch only, not the app batch queued behind it', async () => {
+    sendDelayMs = 10
+    let n = 0
+    failWith = (_seed, attempt) => {
+      // MCP 장은 첫 시도마다 500, 앱 배치는 그대로 (다시 보내면 된다)
+      if (attempt === 0 && sent[sent.length - 1]?.prompt.includes('mcp order')) return 500
+      n++
+      return null
+    }
+    const budget = new McpBudget(approver(), 100000, () => true)
+    usePrompt.setState({ base: 'mcp order' })
+    const run = useGeneration.getState().start({ mcp: { budget, count: 4 } })
+    await until(() => useGeneration.getState().running)
+    usePrompt.setState({ base: 'user batch', count: 2 })
+    await useGeneration.getState().start()
+    await run
+    await idle()
+    expect(budget.reason).toBeUndefined()
+    expect(budget.result).toMatchObject({ done: 0, failed: 3 })
+    expect(sent.filter((x) => x.prompt.includes('mcp order'))).toHaveLength(3)
+    // 예전: 'fatal'로 앱 배치까지 취소했다
+    expect(sent.filter((x) => x.prompt.includes('user batch'))).toHaveLength(2)
+    expect(n).toBeGreaterThanOrEqual(2)
+    expect(useHistory.getState().total).toBe(2)
+    // 보내지 못한 넷째 MCP 장도 "못 만든 장 다시 생성"에 남는다 (뒤에 앱 배치가 없을 때와 같이)
+    expect(useRetry.getState().summary).toMatchObject({ failed: 3, unsent: 1 })
+  }, 20000)
+
+  it('a streak mixing dropped connections and a 500 still stops the app queue', async () => {
+    sendDelayMs = 10
+    let mcpSends = 0
+    failWith = () => {
+      const last = sent[sent.length - 1]?.prompt ?? ''
+      if (!last.includes('mcp order')) return null
+      mcpSends++
+      return mcpSends <= 2 ? -1 : 500
+    }
+    const budget = new McpBudget(approver(), 100000, () => true)
+    usePrompt.setState({ base: 'mcp order' })
+    const run = useGeneration.getState().start({ mcp: { budget, count: 4 } })
+    await until(() => useGeneration.getState().running)
+    usePrompt.setState({ base: 'user batch', count: 3 })
+    await useGeneration.getState().start()
+    await run
+    await idle()
+    expect(budget.result).toMatchObject({ done: 0, failed: 3 })
+    expect(sent.filter((x) => x.prompt.includes('user batch'))).toHaveLength(0)
+  }, 20000)
+
+  it('a dropped connection in an MCP batch still stops the app queue (those are never resent either)', async () => {
+    sendDelayMs = 10
+    failWith = () => -1
+    const budget = new McpBudget(approver(), 100000, () => true)
+    usePrompt.setState({ base: 'mcp order' })
+    const run = useGeneration.getState().start({ mcp: { budget, count: 4 } })
+    await until(() => useGeneration.getState().running)
+    usePrompt.setState({ base: 'user batch', count: 3 })
+    await useGeneration.getState().start()
+    await run
+    await idle()
+    expect(budget.result).toMatchObject({ done: 0, failed: 3 })
+    // 이미 과금됐을 수 있는 실패가 이어지면 앱 배치도 보내지 않는다 (예전과 같다)
+    expect(sent.filter((x) => x.prompt.includes('user batch'))).toHaveLength(0)
+    expect(useRetry.getState().summary).toMatchObject({ unsent: 4 })
+  }, 20000)
+
+  it('MCP failures do not carry into the streak of the app batches behind it', async () => {
+    sendDelayMs = 10
+    const firstUser = new Set<number>()
+    failWith = (seed, attempt) => {
+      const last = sent[sent.length - 1]?.prompt ?? ''
+      if (last.includes('mcp order')) return attempt === 0 ? 500 : null
+      // 첫 앱 배치의 첫 장은 다시 보내도 계속 500
+      if (last.includes('user batch') && !last.includes('second') && (firstUser.size === 0 || firstUser.has(seed))) {
+        firstUser.add(seed)
+        return 500
+      }
+      return null
+    }
+    const budget = new McpBudget(approver(), 100000, () => true)
+    usePrompt.setState({ base: 'mcp order' })
+    const run = useGeneration.getState().start({ mcp: { budget, count: 2 } })
+    await until(() => useGeneration.getState().running)
+    usePrompt.setState({ base: 'user batch', count: 3, seed: '' })
+    await useGeneration.getState().start()
+    usePrompt.setState({ base: 'second user batch', count: 2 })
+    await useGeneration.getState().start()
+    await run
+    await idle()
+    expect(budget.result).toMatchObject({ done: 0, failed: 2 })
+    // 예전: MCP의 실패 2장을 이어 세 첫 앱 배치의 한 장 실패로 대기열이 멈췄다
+    expect(sent.filter((x) => x.prompt.includes('second user batch'))).toHaveLength(2)
+    expect(useHistory.getState().total).toBe(4)
+  }, 30000)
+
+  it('an MCP batch stopped by 500s with nothing behind it ends as an error stop', async () => {
+    failWith = () => 500
+    const budget = new McpBudget(approver(), 100000, () => true)
+    await useGeneration.getState().start({ mcp: { budget, count: 4 } })
+    await idle()
+    expect(budget.result).toMatchObject({ done: 0, failed: 3 })
+    expect(sent).toHaveLength(3)
+    // 보내지 못한 넷째 장도 "못 만든 장 다시 생성"에 남는다
+    expect(useRetry.getState().summary).toMatchObject({ failed: 3, unsent: 1 })
+  }, 20000)
 })
+
+/** 앱(프로젝트)이 대기열에 넣는 것과 같은 모양의 배치 — 지금 프롬프트 화면으로 */
+function appBatch(count: number): Batch {
+  const prompt = usePrompt.getState()
+  const lib = fragmentLibrary()
+  return {
+    id: Math.floor(Math.random() * 1e9),
+    label: 'project',
+    base: buildRequest(0),
+    snap: { base: prompt.base, additional: prompt.additional, detail: prompt.detail, negative: prompt.negative, params: { ...prompt.params }, chars: [] },
+    fixedSeed: null,
+    source: { image: null, mask: null, strength: 0.7, noise: 0, originId: null },
+    vibes: [],
+    charRefs: [],
+    fragmentLib: lib,
+    fragments: fragmentSourceFrom(lib),
+    plan: Array.from({ length: count }, (_, offset) => ({ offset })),
+    verbatim: false,
+    cast: snapshotCastPlan(),
+    continueSequence: true
+  }
+}

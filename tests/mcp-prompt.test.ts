@@ -148,6 +148,48 @@ describe('승인 창 글 비교', () => {
     expect(line.length).toBeLessThan(5000)
   })
 
+  it('줄인 가운데에서 바뀐 태그도 더한·뺀 태그로 보인다', () => {
+    const tags = Array.from({ length: 700 }, (_, i) => `tag${String(i).padStart(4, '0')}`)
+    const after = [...tags]
+    after[0] = 'solo'
+    after[699] = 'smile'
+    after.splice(350, 0, 'nsfw')
+    const line = textChange(tags.join(', '), after.join(', '))
+    expect(line).toMatch(/생략/)
+    expect(line).toMatch(/더한 태그: [^·]*nsfw/)
+    expect(line).toMatch(/뺀 태그: [^·]*tag0000/)
+    expect(line.length).toBeLessThan(10000)
+    // 순서만 바꾼 긴 변경도 알린다
+    expect(textChange(tags.join(', '), [...tags].reverse().join(', '))).toContain('태그 순서만 바뀌었습니다')
+  })
+
+  it('줄인 가운데의 태그는 보내는 문장(주석·끈 부분 뺌)으로 견주고, 긴 문장 태그는 다른 곳부터 보인다', () => {
+    const filler = Array.from({ length: 400 }, (_, i) => `f${String(i).padStart(4, '0')}`).join(', ')
+    // 주석 줄을 풀면 그 줄의 태그가 모두 더한 태그로
+    const before = `first, ${filler},\n# solo, nsfw, gore\n${filler}, last`
+    const after = `changed, ${filler},\nsolo, nsfw, gore\n${filler}, changed2`
+    const line = textChange(before, after)
+    expect(line).toMatch(/더한 태그: [^·]*nsfw/)
+    expect(line).not.toContain('# solo')
+    // 끈 부분 /* */ 도 같다
+    expect(textChange(`a, ${filler}, /*solo, nsfw, gore*/, ${filler}, z`, `b, ${filler}, solo, nsfw, gore, ${filler}, y`)).toMatch(/더한 태그: [^·]*nsfw/)
+    // 긴 문장 태그의 뒤를 고치면 다른 곳이 보인다
+    const phrase = 'a girl with very long flowing silver hair standing alone in the gentle evening rain'
+    const l2 = textChange(`first, ${filler}, ${phrase}, ${filler}, last`, `changed, ${filler}, ${phrase} completely nude, ${filler}, changed2`)
+    expect(l2).toMatch(/더한 태그: [^·]*completely nude/)
+    // 구분 기호·띄어쓰기만, 주석만 바꾼 것
+    const t700 = Array.from({ length: 700 }, (_, i) => `t${i}`)
+    expect(textChange(t700.join(', '), t700.join(',\n'))).toContain('구분 기호·띄어쓰기만 바뀌었습니다')
+    expect(textChange(`# memo one\n${filler}\n${filler}\n# end one`, `# memo two\n${filler}\n${filler}\n# end two`)).toContain('주석·끈 부분만 바뀜')
+  })
+
+  it('앱에서 쓴 아주 긴 프롬프트(태그 수십만 개)도 요약에서 멈추지 않는다', () => {
+    const line = textChange('a,'.repeat(130000), '1girl, solo')
+    expect(line).toMatch(/더한 태그: 1girl, solo/)
+    expect(line).toMatch(/뺀 태그: a, a/)
+    expect(line.length).toBeLessThan(20000)
+  })
+
   it('이모지(서로게이트 쌍)를 반으로 자르지 않는다', () => {
     const a = LONG + ', 😀'
     const b = LONG + ', 😃'

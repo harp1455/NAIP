@@ -158,8 +158,8 @@ function parseVariations(raw: unknown, prev: readonly VariationGroup[]): Variati
     check(g && typeof g === 'object', 'variations의 각 그룹은 객체입니다.')
     const r = g as Record<string, unknown>
     const old = typeof r.id === 'number' ? prev.find((x) => x.id === r.id) : undefined
-    check(r.id === undefined || old, '그룹 id ' + String(r.id) + '는 이 캐릭터에 없습니다. 새 그룹은 id를 빼세요.')
-    check(r.id === undefined || !groupIds.has(r.id), '같은 그룹 id ' + String(r.id) + '를 두 번 줄 수 없습니다.')
+    check(r.id === undefined || old, '그룹 id ' + String(r.id) + '은(는) 이 캐릭터에 없습니다. 새 그룹은 id를 빼세요.')
+    check(r.id === undefined || !groupIds.has(r.id), '같은 그룹 id ' + String(r.id) + '을(를) 두 번 줄 수 없습니다.')
     groupIds.add(r.id)
     check(typeof r.kind === 'string' && kinds.includes(r.kind), 'kind는 ' + kinds.join(', ') + ' 중 하나입니다.')
     check(typeof r.mode === 'string' && modes.includes(r.mode), 'mode는 ' + modes.join(', ') + ' 중 하나입니다.')
@@ -171,8 +171,8 @@ function parseVariations(raw: unknown, prev: readonly VariationGroup[]): Variati
       check(it && typeof it === 'object', 'items의 각 항목은 객체입니다.')
       const x = it as Record<string, unknown>
       const was = typeof x.id === 'number' ? old?.items.find((i) => i.id === x.id) : undefined
-      check(x.id === undefined || was, '항목 id ' + String(x.id) + '는 이 그룹에 없습니다. 새 항목은 id를 빼세요.')
-      check(x.id === undefined || !itemIds.has(x.id), '같은 항목 id ' + String(x.id) + '를 두 번 줄 수 없습니다.')
+      check(x.id === undefined || was, '항목 id ' + String(x.id) + '은(는) 이 그룹에 없습니다. 새 항목은 id를 빼세요.')
+      check(x.id === undefined || !itemIds.has(x.id), '같은 항목 id ' + String(x.id) + '을(를) 두 번 줄 수 없습니다.')
       itemIds.add(x.id)
       check(typeof x.prompt === 'string' && x.prompt.length <= 2000, '항목 prompt는 2000자 이하 문자열입니다 (빈 문자열은 "없음").')
       check(optionalText(x.label, 60), '항목 label은 60자 이하입니다.')
@@ -432,7 +432,7 @@ function parseSlot(raw: unknown, prevSlots: readonly CastSlot[], model: string):
   check(raw && typeof raw === 'object', 'slots의 각 항목은 객체입니다.')
   const r = raw as Record<string, unknown>
   const prev = r.id === undefined ? undefined : prevSlots.find((x) => x.id === r.id)
-  check(r.id === undefined || prev, '슬롯 id ' + String(r.id) + '가 지금 슬롯에 없습니다. 새 슬롯은 id를 빼세요.')
+  check(r.id === undefined || prev, '슬롯 id ' + String(r.id) + '이(가) 지금 슬롯에 없습니다. 새 슬롯은 id를 빼세요.')
   const mode = (r.mode ?? (r.character !== undefined ? 'fixed' : prev?.mode)) as string | undefined
   check(mode && (SLOT_MODES as readonly string[]).includes(mode), 'mode는 fixed, random, sequential, chance 중 하나입니다 (character만 주면 fixed).')
   check(r.enabled === undefined || typeof r.enabled === 'boolean', 'enabled는 true 또는 false입니다.')
@@ -571,7 +571,8 @@ const setCast: Handler = async (a, { ask }) => {
   const positions = plans ? slotPositions(plans, s.slots, append) : []
   const added = positions.filter((at) => at >= s.slots.length).length
   const nextLen = !plans ? s.slots.length : append ? s.slots.length + added : plans.length
-  check(nextLen <= MAX_SLOTS, '슬롯은 32개까지입니다.')
+  // 한도는 슬롯을 더할 때만 — 앱은 슬롯 수를 막지 않아, 이미 32개를 넘었어도 고치기·뽑기 설정만은 된다 (바꾸기는 위에서 slots ≤ 32)
+  check(!plans || (append ? added === 0 || nextLen <= MAX_SLOTS : plans.length <= MAX_SLOTS), '슬롯은 32개까지입니다.')
 
   const lines = (plans ?? [])
     .map((p, i) => ({ at: positions[i], line: slotLine(p, positions[i]) }))

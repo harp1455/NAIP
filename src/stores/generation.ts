@@ -191,6 +191,8 @@ const RETRYABLE_STATUS = new Set([408, 429, 500, 502, 503, 504])
  * 바이브 인코딩도 다시 보낸다. 500·502·504는 서버가 이미 처리했는지 알 수 없어 더 늘리지 않는다
  */
 const REFUSED_STATUS = new Set([408, 429, 503])
+/** 앱 배치는 다시 보내지만 MCP 주문은 다시 보내지 않는 상태 (승인한 금액을 넘지 않게) */
+const MCP_UNSENT_STATUS = new Set([500, 502, 504])
 /** 거절이 길어질 때(잠금·장애) 장마다 실패로 넘어가 배치가 "실패"로 채워지지 않게. 서버가 기다릴 시간(Retry-After)을 알려 주면 그것을 따른다 */
 const LONG_RETRY_MS = [60_000, 120_000, 300_000]
 /** 그림 없이 끝난 장이 연달아 이만큼이면 배치를 멈춘다 — 서버·통신이 계속 안 되는데 남은 장을 다 실패로 넘기지 않게 */
@@ -1598,6 +1600,8 @@ export const useGeneration = create<GenerationState>()((set, get) => {
     const castNotes = new Set<string>()
     let loopStarted = 0
     let outcome: BatchOutcome = 'done'
+    /** MCP 주문이 다시 보내지 않은 실패가 이어져 이 배치만 멈췄다 (남은 장은 오류로 멈춘 것처럼 다시 생성에 남긴다) */
+    let streakStop = false
     /** 보낸 장을 중지로 끊었다 */
     let cutOff = false
 
@@ -1687,6 +1691,18 @@ export const useGeneration = create<GenerationState>()((set, get) => {
         if (got) failStreak = 0
         else if (++failStreak >= MAX_FAIL_STREAK && (i < count - 1 || pendingBatches.length > 0)) {
           set((s) => ({ error: `${MAX_FAIL_STREAK}장 연달아 실패해 멈췄습니다 — ${s.error ?? '생성 실패'}` }))
+          // MCP 주문은 500·502·504를 다시 보내지 않아 금방 이어 실패한다 — 그것으로 멈췄고 뒤에 앱 배치가 있으면 이 배치만 멈추고
+          // 대기열은 돌린다 (앱 배치는 스스로 다시 보낸다). 통신이 끊긴 것 등 앱 배치도 다시 보내지 않는 실패는 예전처럼 모두 멈춘다
+          // MCP 주문은 늘 실행의 첫 배치라(failStreak 0에서 시작) 이어진 실패는 모두 이 배치의 앞 장들이다 — 모두 그런 상태여야 한다
+          const unsentOnly = Array.from({ length: MAX_FAIL_STREAK }, (_, k) => failedAt.get(i - k)?.status).every(
+            (status) => status !== undefined && MCP_UNSENT_STATUS.has(status)
+          )
+          if (mcpBudgets.has(batch) && pendingBatches.length > 0 && unsentOnly) {
+            // 보내지 못한 남은 장은 오류로 멈춘 것처럼 "못 만든 N장 다시 생성"에 남긴다
+            streakStop = true
+            outcome = 'mcp'
+            return outcome
+          }
           outcome = 'fatal'
           return outcome
         }
@@ -1757,11 +1773,11 @@ export const useGeneration = create<GenerationState>()((set, get) => {
       // 실패한 장(오류로 멈췄으면 보내지 못한 장도)을 "다시 생성"할 수 있게 남긴다 — 중지한 뒤의 장은 넣지 않는다.
       // 보내지 못한 첫 장은 멈춘 그 장을 뽑기 전(끝내지 못했다) 또는 지금(다음 장을 뽑을) 상태에서 이어 뽑는다
       const stoppedAt = drawing && !generated.has(drawing.pos) && !failedAt.has(drawing.pos) ? drawing : null
-      const unsentDraw =
-        outcome !== 'fatal'
-          ? undefined
-          : (stoppedAt ?? { pos: (drawing?.pos ?? -1) + 1, draw: batch.verbatim ? null : drawSnapshot(drawStates, sequence) })
-      useRetry.getState().note({ batch, items: failedItemsOf(plan, generated, failedAt, outcome === 'fatal', unsentDraw) })
+      const errorStop = outcome === 'fatal' || streakStop
+      const unsentDraw = !errorStop
+        ? undefined
+        : (stoppedAt ?? { pos: (drawing?.pos ?? -1) + 1, draw: batch.verbatim ? null : drawSnapshot(drawStates, sequence) })
+      useRetry.getState().note({ batch, items: failedItemsOf(plan, generated, failedAt, errorStop, unsentDraw) })
       if (timing.count > 0 && loopStarted) {
         const n = timing.count
         set({
@@ -1808,7 +1824,12 @@ export const useGeneration = create<GenerationState>()((set, get) => {
       last = await runBatch(batch, token, controller.signal)
       // MCP 요청은 자기 배치가 끝나면 답한다 — 뒤에 이어 도는 대기열을 기다리지 않고, 그 배치의 장수로
       const s = get()
-      mcpBudgets.get(batch)?.finish({ done: s.done, failed: s.failed, error: !!s.error })
+      const mcpBudget = mcpBudgets.get(batch)
+      if (mcpBudget) {
+        mcpBudget.finish({ done: s.done, failed: s.failed, error: !!s.error })
+        // MCP 주문이 다시 보내지 않은 실패를 뒤의 앱 배치가 이어 세지 않게 (앱 배치끼리처럼 새로 센다)
+        failStreak = 0
+      }
       mcpBudgets.delete(batch)
       current = null
       // 끝났거나 멈춘 배치는 기록에서 지운다 (못 뽑은 씬 장은 runBatch가 예약으로 돌려줬다)
@@ -1957,8 +1978,12 @@ export const useGeneration = create<GenerationState>()((set, get) => {
       const fresh = !get().running
       if (fresh && preparingFresh) return
       const fail = (why: string): void => {
-        // MCP 요청에는 앱이 만든 이유만 돌려준다 (서버 오류 내용은 앱에서만)
-        if (opts?.mcp) opts.mcp.budget.reason = why
+        // MCP 요청에는 앱이 만든 이유만 돌려준다 (서버 오류 내용은 앱에서만). 보내지 않기로 했으니 바로 답하게 끝낸다 —
+        // 확인하는 사이 앱에서 넣은 배치(runWaiting)를 기다리지 않게
+        if (opts?.mcp) {
+          opts.mcp.budget.reason = why
+          opts.mcp.budget.finish({ done: 0, failed: 0, error: true })
+        }
         if (get().running) toast(why, true)
         else set({ error: why })
       }
