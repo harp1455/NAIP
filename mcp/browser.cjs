@@ -1,0 +1,155 @@
+// Run only against the local build. External HTTP calls are intercepted.
+const { chromium } = require('playwright')
+const { Client } = require('@modelcontextprotocol/sdk/client/index.js')
+const { StdioClientTransport } = require('@modelcontextprotocol/sdk/client/stdio.js')
+const { encode } = require('@msgpack/msgpack')
+const zlib = require('node:zlib')
+const assert = require('node:assert/strict')
+function png(w, h) {
+  const chunk = (type, data) => {
+    const len = Buffer.alloc(4)
+    len.writeUInt32BE(data.length)
+    const td = Buffer.concat([Buffer.from(type), data])
+    const crc = Buffer.alloc(4)
+    crc.writeUInt32BE(zlib.crc32(td))
+    return Buffer.concat([len, td, crc])
+  }
+  const ihdr = Buffer.alloc(13)
+  ihdr.writeUInt32BE(w, 0)
+  ihdr.writeUInt32BE(h, 4)
+  ihdr[8] = 8 // 8비트
+  ihdr[9] = 2 // RGB
+  const row = Buffer.alloc(1 + w * 3)
+  for (let x = 0; x < w; x++) row.set([200, 120, 60], 1 + x * 3)
+  const raw = Buffer.concat(Array.from({ length: h }, () => row))
+  return Buffer.concat([
+    Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+    chunk('IHDR', ihdr),
+    chunk('IDAT', zlib.deflateSync(raw)),
+    chunk('IEND', Buffer.alloc(0))
+  ])
+}
+
+/** generate-image-stream 응답 한 토막: [4바이트 길이][msgpack] */
+function frame(obj) {
+  const m = Buffer.from(encode(obj))
+  const len = Buffer.alloc(4)
+  len.writeUInt32BE(m.length)
+  return Buffer.concat([len, m])
+}
+
+const IMAGE = png(64, 96)
+async function run(app, url) {
+  const client = new Client({ name: 'e2e', version: '1' })
+  const browser = await chromium.launch({ executablePath: process.env.CHROMIUM })
+  const page = await browser.newPage({
+    viewport: app === 'pote' ? { width: 1440, height: 900 } : { width: 420, height: 850 }
+  })
+  const errors = []
+  let generations = 0
+  page.on('pageerror', (e) => {
+    errors.push(e.message)
+    console.error('error', e.message)
+  })
+  page.on('console', (m) => {
+    if (m.type() === 'error') console.error('browser', m.text().slice(0, 120))
+  })
+  page.setDefaultTimeout(6500)
+  await page.route(/^https?:\/\/(?!127\.0\.0\.1:)/, (route) => {
+    const url = new URL(route.request().url()),
+      headers = { 'access-control-allow-origin': '*' }
+    if (url.pathname === '/user/subscription')
+      return route.fulfill({
+        headers,
+        json: { tier: 3, trainingStepsLeft: { fixedTrainingStepsLeft: 5000, purchasedTrainingSteps: 0 } }
+      })
+    if (url.pathname === '/ai/generate-image-stream') {
+      generations++
+      return route.fulfill({
+        headers: { ...headers, 'content-type': 'application/x-msgpack' },
+        body: frame({ event_type: 'final', image: IMAGE })
+      })
+    }
+    return route.fulfill({ headers, status: 404, json: {} })
+  })
+  const btn = (name) => page.getByRole('button', { name, exact: true }).last()
+  async function call(key, args = {}, action, fail = false) {
+    const task = client.callTool({ name: app + '_' + key, arguments: args })
+    if (action) await page.locator('dialog[open]').getByRole('button', { name: action, exact: true }).click()
+    const r = await task
+    if (!!r.isError !== fail) throw Error(key + ' ' + JSON.stringify(r).slice(0, 500))
+    if (r.content[0].type === 'image') {
+      assert(r.content[0].data.startsWith('/9j/'))
+      console.log(key, 'image', r.content[0].data.length)
+      return
+    }
+    const data = JSON.parse(r.content[0].text)
+    if (JSON.stringify(data).includes('pst-mock')) throw Error('secret leaked')
+    console.log(app, key, key === 'connect' ? 'ok' : JSON.stringify(data).slice(0, 170))
+    return data
+  }
+  try {
+    await client.connect(
+      new StdioClientTransport({ command: process.execPath, args: [__dirname + '/server.mjs'] })
+    )
+    const { code } = await call('connect')
+    await page.goto(url)
+    await btn('설정').click()
+    await page.getByLabel('MCP 일회용 코드').fill(code)
+    await btn('MCP 연결').click()
+    await page.getByText('연결됨 · ' + app.toUpperCase()).waitFor()
+    assert((await call('connect')).connected)
+    {
+      await call('status')
+      const tags = await call('search_tags', { query: 'blue sky' })
+      assert(tags.length > 0)
+      await call('set_prompt', { additional: 'wrong' }, '거절', true)
+      assert.equal((await call('get_prompt')).additional, '')
+      await call('set_prompt', { base: 'blue sky', detail: 'cloud', count: 1, width: 1024, height: 1024 }, '적용')
+      assert.equal((await call('get_prompt')).base, 'blue sky')
+      await call('add_scene', { name: 'test', prompt: 'sky' }, '적용')
+      assert.equal((await call('list_scenes')).total, 1)
+      const estimate = await call('estimate')
+      assert(estimate.firstSample.positive > 0)
+      const gen = { count: 1, maxEstimatedAnlas: 100 }
+      await call('generate', gen, null, true)
+      await page.getByPlaceholder('pst-...').fill('pst-mock')
+      await btn('확인').click()
+      await page
+        .getByText(/Anlas 5,000/)
+        .first()
+        .waitFor()
+      await call('generate', { ...gen, count: 2 }, null, true)
+      await call('generate', gen, '거절', true)
+      assert.equal(generations, 0)
+      await call('generate', gen, '생성 요청')
+      await page.waitForTimeout(1800)
+      const status = await call('status')
+      assert.equal(generations, 1)
+      assert.equal(status.done, 1)
+      await call('preview', {}, '이미지 전송')
+      assert.equal(await page.evaluate(() => localStorage.getItem('naip-dev-secret:naiToken')), null)
+    }
+    await call('disconnect')
+    assert.deepEqual(errors, [])
+    console.log(app, 'PASS')
+  } catch (e) {
+    console.error(e)
+    console.error((await page.locator('body').innerText()).slice(-950))
+    process.exitCode = 1
+  } finally {
+    await client.close()
+    await browser.close()
+  }
+}
+async function main() {
+  const { preview } = await import('vite')
+  const root = require('node:path').resolve(__dirname, '..')
+  const server = await preview({ root, preview: { host: '127.0.0.1', port: 47842, strictPort: true } })
+  try {
+    await run('naip', 'http://127.0.0.1:47842/')
+  } finally {
+    await server.close()
+  }
+}
+main()

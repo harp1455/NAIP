@@ -1,3 +1,4 @@
+import { mcpPanel } from '../mcp'
 import { lazy, Suspense, useEffect, useState, type ReactNode } from 'react'
 import { ArchiveRestore, Eye, EyeOff } from 'lucide-react'
 import { cleanSaveFormat, cleanWebpQuality, saveFormatHint, SAVE_FORMATS, WEBP_QUALITIES } from '../lib/saveFormat'
@@ -19,6 +20,8 @@ import { askNotifications, NotifyRow } from './NotifyRow'
 import { confirmStopWork } from './remote/stopWork'
 import { Button, IconButton, Row, Select, SliderRow, TextInput, Toggle } from './ui'
 import { useDeleteImages } from './DeleteImagesDialog'
+
+function mountMcp(el: HTMLDivElement | null) { if (el) el.replaceChildren(mcpPanel()) }
 
 // 백업·복원 화면은 열 때만 불러온다 (src/backup 이 첫 화면 번들에 들어가지 않게)
 const BackupSheet = lazy(() => import('./BackupSheet'))
@@ -287,7 +290,9 @@ export function SettingsPane(): ReactNode {
         <Group title="NovelAI 계정">
           <p className="pb-2 text-xs text-dim">
             NovelAI 웹 → 설정 → Account → Get Persistent API Token 에서 발급한 토큰(pst-…)을
-            붙여 넣으세요. 토큰은 이 기기에만 저장됩니다.
+            붙여 넣으세요. {import.meta.env.VITE_MCP_PREVIEW === '1'
+              ? 'PC 시험판에서는 새로고침하거나 탭을 닫으면 토큰이 지워집니다.'
+              : '토큰은 이 기기에만 저장됩니다.'}
           </p>
           <div className="flex gap-1.5">
             <TextInput
@@ -472,6 +477,7 @@ export function SettingsPane(): ReactNode {
           <StorageGroup />
         </Group>
 
+        <Group title="AI 연결(MCP)"><div ref={mountMcp} /></Group>
         <Group title="외부 저장소 (R2)">
           <R2Settings />
         </Group>
