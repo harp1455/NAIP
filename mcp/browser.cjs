@@ -140,7 +140,7 @@ async function run(app, url) {
       assert.equal((await call('get_prompt')).additional, '')
       await call('set_prompt', { base: 'blue sky', detail: 'cloud', count: 1, width: 1024, height: 1024 }, '적용')
       assert.equal((await call('get_prompt')).base, 'blue sky')
-      await call('add_scene', { name: 'test', prompt: 'sky' }, '적용')
+      await call('add_scene', { name: 'test', prompt: 'sky' }, '만들기')
       assert.equal((await call('list_scenes')).total, 1)
       const estimate = await call('estimate')
       assert(estimate.firstSample.positive > 0)
@@ -189,6 +189,68 @@ async function run(app, url) {
       assert.equal(prompts.length, 4)
       await done('cancelled', 4)
       assert.equal(await page.evaluate(() => localStorage.getItem('naip-dev-secret:naiToken')), null)
+    }
+    {
+      // 1.3: 생성 설정 전부·출연 슬롯·씬 예약 생성·다시 생성·설정 적용
+      tier = 3
+      reply = 'decline'
+      const account = await call('get_account', { refresh: true })
+      assert.equal(account.tier, 'opus')
+      const options = await call('get_options')
+      assert(options.models.some((m) => m.value === 'nai-diffusion-5-full'))
+      await call('set_prompt', { model: 'nai-diffusion-5-full' }, '적용')
+      let p = await call('get_prompt')
+      assert.equal(p.model, 'nai-diffusion-5-full')
+      assert.deepEqual([p.steps, p.cfgScale, p.sampler], [23, 7, 'k_euler_ancestral'])
+      await call('set_prompt', { steps: 28, cfgScale: 6.5, sampler: 'k_euler', ucPreset: 'light', seed: 1234 }, '적용')
+      p = await call('get_prompt')
+      assert.deepEqual([p.steps, p.cfgScale, p.sampler, p.ucPreset, p.seed], [28, 6.5, 'k_euler', 'light', 1234])
+      await call('set_prompt', { model: 'nai-diffusion-5-full', variety: true }, null, true)
+      await call(
+        'set_cast',
+        {
+          slots: [
+            { character: 'Taro', base: '1boy, taro, muscular', additional: 'source#hug', center: { x: 0.3, y: 0.5 } },
+            { character: 'Jiro', base: '1boy, jiro, beard', additional: 'target#hug', center: { x: 0.7, y: 0.5 } }
+          ]
+        },
+        '적용'
+      )
+      const cast = await call('get_cast')
+      assert.equal(cast.slots.length, 2)
+      assert.deepEqual(cast.notes, [])
+      assert.equal((await call('list_characters')).total, 2)
+      const send = await call('preview_send')
+      assert.equal(send.characters.length, 2)
+      assert(send.characters[0].prompt.includes('source#hug'))
+      // 씬 예약 생성 — V4.5로 돌려 Opus 무료로 (V5는 게이지 정보가 없으면 무료로 치지 않는다)
+      await call('set_prompt', { model: 'nai-diffusion-4-5-full', seed: null }, '적용')
+      p = await call('get_prompt')
+      assert.deepEqual([p.steps, p.cfgScale], [28, 5])
+      const sid = (await call('list_scenes')).items[0].id
+      await call('generate', { sceneIds: [sid], maxEstimatedAnlas: 0 }, null, true)
+      await call('set_scene_reserves', { set: [{ id: sid, reserve: 2 }] }, '적용')
+      const est = await call('estimate', { sceneIds: [sid] })
+      assert.equal(est.count, 2)
+      const before = generations
+      const scenes = await call('generate', { sceneIds: [sid], maxEstimatedAnlas: 0 })
+      await done('free', before + 2)
+      assert.equal(scenes.imageIds.length, 2)
+      assert(scenes.completed)
+      assert.equal((await call('list_scenes')).items[0].reserve, 0)
+      const listed = await call('list_results', { limit: 5 })
+      assert(listed.items.some((x) => x.id === scenes.imageIds[0] && x.sceneName === 'test'))
+      const one = await call('get_result', { id: scenes.imageIds[0] })
+      assert(one.final.prompt.includes('sky'))
+      const again = await call('generate', { regenerateId: scenes.imageIds[0], maxEstimatedAnlas: 0 })
+      await done('free', before + 3)
+      assert.equal(again.imageIds.length, 1)
+      await call('set_prompt', { base: 'changed' }, '적용')
+      await call('apply_result', { id: scenes.imageIds[0], parts: ['prompt'] }, '적용')
+      assert.equal((await call('get_prompt')).base, 'blue sky')
+      await call('set_favorite', { ids: [scenes.imageIds[0]], on: true }, '즐겨찾기에 넣기')
+      assert((await call('get_result', { id: scenes.imageIds[0] })).fav)
+      assert.equal(prompts.length, 4)
     }
     await call('disconnect')
     assert.deepEqual(errors, [])
