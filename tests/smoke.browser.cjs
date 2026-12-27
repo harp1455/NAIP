@@ -201,6 +201,28 @@ async function closeBackup(page) {
   await page.getByRole('button', { name: '프롬프트', exact: true }).last().click()
 }
 
+/** 두 손가락 터치 (Chromium 터치 입력) — from·to는 [[x1, y1], [x2, y2]] */
+async function pinch(cdp, from, to, steps = 10) {
+  const at = (t) => from.map((p, i) => ({ id: i + 1, x: p[0] + (to[i][0] - p[0]) * t, y: p[1] + (to[i][1] - p[1]) * t }))
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: at(0) })
+  for (let k = 1; k <= steps; k++) await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: at(k / steps) })
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+}
+
+/** 한 손가락으로 끌기 (터치) */
+async function swipe(cdp, [x, y], [dx, dy], steps = 8) {
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ id: 1, x, y }] })
+  for (let k = 1; k <= steps; k++) await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ id: 1, x: x + (dx * k) / steps, y: y + (dy * k) / steps }] })
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+}
+
+/** 결과 그림의 transform → { s, x, y } */
+async function zoomOf(img) {
+  const t = await img.evaluate((el) => el.style.transform || '')
+  const m = /translate3d\((-?[\d.]+)px, (-?[\d.]+)px, 0px?\) scale\(([\d.]+)\)/.exec(t)
+  return m ? { x: Number(m[1]), y: Number(m[2]), s: Number(m[3]) } : { x: 0, y: 0, s: 1 }
+}
+
 describe('화면 스모크', () => {
   it('오류 없이 열리고, 바깥 요청은 가짜 응답으로만 간다', async () => {
     const { ctx, page, seen } = await open()
@@ -235,6 +257,64 @@ describe('화면 스모크', () => {
     assert.ok(shot && shot.width > 300, `결과 그림 폭 ${shot?.width}`)
     await drag(page, page.getByRole('button', { name: '결과 닫고 프롬프트로' }), -500)
     await pull.waitFor({ state: 'detached' })
+    assert.deepEqual(seen.errors, [])
+    await ctx.close()
+  })
+
+  it('결과 탭: 두 손가락으로 벌리면 그 자리에서 커지고 한 손가락으로 옮기며, 오므리면 돌아온다 (확대 중 새 그림은 넘기지 않음)', async () => {
+    const { ctx, page, seen } = await open()
+    // 두 번째 장은 확대한 뒤에 오도록 붙잡아 둔다
+    let release
+    const gate = new Promise((r) => (release = r))
+    let n = 0
+    await page.route('https://image.novelai.net/ai/generate-image-stream', async (route) => {
+      seen.generate++
+      if (++n === 2) await gate
+      return route.fulfill({ status: 200, headers: { ...CORS, 'content-type': 'application/x-msgpack' }, body: frame({ event_type: 'final', image: IMAGE }) })
+    })
+    await page.getByRole('textbox').first().fill('1girl')
+    await page.getByRole('button', { name: '장수 늘리기' }).click()
+    await generateButton(page).click()
+    await page.getByRole('button', { name: '결과', exact: true }).last().click()
+    const box = page.getByRole('button', { name: /^이미지 크게 보기/ })
+    await box.waitFor({ timeout: 20000 })
+    await page.waitForFunction(() => document.querySelector('[aria-label^="이미지 크게 보기"] img')?.getAttribute('src')?.startsWith('blob:') || document.querySelector('[aria-label^="이미지 크게 보기"] img')?.complete, null, { timeout: 20000 })
+    const img = box.locator('img')
+    const b = await stableBox(page, box)
+    const cx = b.x + b.width / 2
+    const cy = b.y + b.height / 2
+    const cdp = await ctx.newCDPSession(page)
+
+    // 벌리기 → 커진다, "원래 크기로"
+    await pinch(cdp, [[cx - 20, cy], [cx + 20, cy]], [[cx - 110, cy], [cx + 110, cy]])
+    const zoomed = await zoomOf(img)
+    assert.ok(zoomed.s > 3, `배율 ${zoomed.s}`)
+    await page.getByRole('button', { name: '원래 크기로' }).waitFor()
+    // 한 손가락으로 끌면 옮겨진다 (크게 보기가 열리거나 다음 그림으로 넘어가지 않는다)
+    await swipe(cdp, [cx, cy], [90, 60])
+    const moved = await zoomOf(img)
+    assert.ok(Math.abs(moved.x - zoomed.x - 90) < 2 && Math.abs(moved.y - zoomed.y - 60) < 2, JSON.stringify({ zoomed, moved }))
+    assert.equal(await page.getByRole('button', { name: '닫기', exact: true }).count(), 0)
+
+    // 확대 중에 다음 장이 나와도 그대로 — "새 그림 1장 · 최신 보기"
+    release()
+    await page.getByRole('button', { name: /새 그림 1장/ }).waitFor({ timeout: 20000 })
+    assert.equal((await zoomOf(img)).s, moved.s)
+    await waitIdle(page)
+
+    // 오므리면 원래 크기로
+    await pinch(cdp, [[cx - 120, cy], [cx + 120, cy]], [[cx - 5, cy], [cx + 5, cy]])
+    assert.equal((await zoomOf(img)).s, 1)
+    await page.getByRole('button', { name: '원래 크기로' }).waitFor({ state: 'detached' })
+    // 다시 벌렸다가 단추로 돌아오기
+    await pinch(cdp, [[cx - 20, cy], [cx + 20, cy]], [[cx - 80, cy], [cx + 80, cy]])
+    await page.getByRole('button', { name: '원래 크기로' }).click()
+    await page.waitForFunction(() => /scale\(1\)/.test(document.querySelector('[aria-label^="이미지 크게 보기"] img')?.style.transform ?? ''))
+
+    // 확대하지 않은 채 한 번 누르면 크게 보기
+    await page.touchscreen.tap(cx, cy)
+    await page.getByRole('button', { name: '닫기', exact: true }).waitFor()
+    assert.equal(seen.generate, 2)
     assert.deepEqual(seen.errors, [])
     await ctx.close()
   })

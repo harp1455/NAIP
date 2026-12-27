@@ -32,6 +32,7 @@ import { processWildcards, restoreSequentialCounters, sequentialCounterEntries }
 import { cleanFileName, fileNameFor, job, setKeepAwake, wait } from '../lib/native'
 import { saveHistoryImageToGallery } from '../storage/export'
 import { outputFormat, outputRule } from '../lib/output'
+import { webpOutputOf } from '../lib/saveFormat'
 import { randomSeed, uid } from '../lib/util'
 import { positionFor } from '../lib/position'
 import { isRestoring, RESTORING_NOTE } from '../lib/restoring'
@@ -1339,12 +1340,12 @@ export const useGeneration = create<GenerationState>()((set, get) => {
     })
     // 완성본이 결과 화면에 올라간 뒤에 미리보기를 거둔다 (그 사이 다음 장 미리보기가 왔으면 그대로 둔다)
     clearPreview(got.seq)
-    // 자동 저장·씬 폴더·메타데이터 지우기는 장마다 지금 설정으로 (생성 중에 꺼도 다음 장부터 따른다)
+    // 자동 저장·씬 폴더·메타데이터 지우기·파일 형식은 장마다 지금 설정으로 (생성 중에 꺼도 다음 장부터 따른다)
     const live = useSettings.getState()
     if (live.autoSave) {
       const folder = live.sceneFolders ? item.scene?.name || undefined : undefined
-      const rule = outputRule(null, live.stripMeta)
-      // 메타데이터를 지우면 PNG로 다시 만든다 (WebP 원본이어도)
+      const rule = outputRule(null, live.stripMeta, webpOutputOf(live.saveFormat, live.webpQuality))
+      // 메타데이터를 지우면 PNG로 다시 만든다 (WebP 원본이어도). WebP로 저장하면 .webp (기기가 못 만들면 실제 형식으로 바뀐다)
       const fileName = fileNameFor(id, seed, outputFormat(rule, image.type).mime)
       void saveHistoryImageToGallery(id, image, fileName, folder, rule)
         .then((saved) => useHistory.getState().markSaved(id, saved?.path ?? `${folder ? `${cleanFileName(folder)}/` : ''}${fileName}`))

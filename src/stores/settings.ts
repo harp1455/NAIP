@@ -16,6 +16,7 @@ import {
 } from '../nai/resolutionList'
 import { readSecret, writeSecret, type SecretName } from '../lib/secrets'
 import { cleanNameCounters } from '../lib/saveNames'
+import { cleanSaveFormat, cleanWebpQuality, DEFAULT_WEBP_QUALITY, type SaveFormat } from '../lib/saveFormat'
 import { toast } from './toast'
 
 export const DELAY_MIN = 1
@@ -103,6 +104,13 @@ interface SettingsState {
   /** 마지막으로 고른 저장 폴더 ('' = 기본) 와 메타데이터 제거 여부 */
   saveFolder: string
   stripMeta: boolean
+  /**
+   * 갤러리에 저장하는 파일 형식 (자동 저장·바로 저장, 저장 시트에서 고른 값도 여기 남는다) — png = 원본 그대로,
+   * webp-lossless = 그림 그대로 WebP, webp = 압축 WebP (webpQuality)
+   */
+  saveFormat: SaveFormat
+  /** 압축 WebP 품질 (0.75~0.95) */
+  webpQuality: number
   /** 저장할 때 이름 정하는 방식: auto = 자동(번호), manual = 하나씩 지정 */
   nameMode: 'auto' | 'manual'
   /** 자동 번호를 이어 매기기 위한 마지막 번호 (`폴더/이름` → 번호) */
@@ -132,7 +140,7 @@ interface SettingsState {
   setDelay: (min: number, max: number) => void
   patch: (
     p: Partial<
-      Pick<SettingsState, 'autoSave' | 'keepAwake' | 'background' | 'vibrate' | 'historyLimit' | 'sceneFolders' | 'tagSource' | 'saveFolders' | 'saveFolder' | 'stripMeta' | 'nameMode' | 'nameCounters' | 'saveBase' | 'updateRepo' | 'githubToken' | 'shareStripMeta' | 'streaming'>
+      Pick<SettingsState, 'autoSave' | 'keepAwake' | 'background' | 'vibrate' | 'historyLimit' | 'sceneFolders' | 'tagSource' | 'saveFolders' | 'saveFolder' | 'stripMeta' | 'saveFormat' | 'webpQuality' | 'nameMode' | 'nameCounters' | 'saveBase' | 'updateRepo' | 'githubToken' | 'shareStripMeta' | 'streaming'>
     >
   ) => void
   refreshSubscription: () => Promise<void>
@@ -164,6 +172,8 @@ export const useSettings = create<SettingsState>()(
       saveFolders: [],
       saveFolder: '',
       stripMeta: false,
+      saveFormat: 'png',
+      webpQuality: DEFAULT_WEBP_QUALITY,
       nameMode: 'auto',
       nameCounters: {},
       saveBase: null,
@@ -241,6 +251,9 @@ export const useSettings = create<SettingsState>()(
         // 예전 버전이 기본 이름마다 쌓아 둔 번호 열쇠는 버린다 (사용자가 적은 이름의 번호는 그대로)
         merged.nameCounters = cleanNameCounters(merged.nameCounters)
         if (typeof merged.saveBase !== 'string') merged.saveBase = null
+        // 예전 버전·손상된 값은 PNG·품질 90으로
+        merged.saveFormat = cleanSaveFormat(merged.saveFormat)
+        merged.webpQuality = cleanWebpQuality(merged.webpQuality)
         // 예전 버전에는 해상도 목록이 없다 (빈 목록) — 손상된 값은 쓸 수 있는 것만 남기고, 목록이 비지 않게
         return { ...merged, ...normalizeResolutionPrefs(merged) }
       },
@@ -260,6 +273,8 @@ export const useSettings = create<SettingsState>()(
         saveFolders: s.saveFolders,
         saveFolder: s.saveFolder,
         stripMeta: s.stripMeta,
+        saveFormat: s.saveFormat,
+        webpQuality: s.webpQuality,
         nameMode: s.nameMode,
         nameCounters: s.nameCounters,
         saveBase: s.saveBase,

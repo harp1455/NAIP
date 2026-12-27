@@ -4,7 +4,9 @@ import * as db from '../lib/db'
 import type { HistoryMeta } from '../lib/db'
 import { ignoreReleaseClick } from '../lib/clickGuard'
 import { cleanFileName } from '../lib/native'
+import { outputFormat, outputRule } from '../lib/output'
 import { saveImages, type SaveOptions } from '../lib/save'
+import { cleanSaveFormat, cleanWebpQuality, saveFormatHint, SAVE_FORMATS, WEBP_QUALITIES, webpOutputOf, type SaveFormat } from '../lib/saveFormat'
 import { assignName, clonePlan, defaultName, startPlan, type NamePlan } from '../lib/saveNames'
 import { cx } from '../lib/util'
 import { useSaver } from '../stores/saver'
@@ -16,13 +18,15 @@ const ROOT = ''
 /** 목록에 보여 주는 장수 — 더 많이 골랐으면 앞쪽만 보이고 나머지는 같은 규칙으로 저장한다 */
 const ROWS = 100
 
-/** 고른 이미지를 폴더·이름·메타데이터 유무를 정해 갤러리(Pictures/NAIP/폴더)에 저장한다 */
+/** 고른 이미지를 폴더·파일 형식·이름·메타데이터 유무를 정해 갤러리(Pictures/NAIP/폴더)에 저장한다 */
 export function SaveSheet(): ReactNode {
   const { items, ids: openIds, onDone, close } = useSaver()
   const settings = useSettings()
   const ids = openIds ?? items?.map((m) => m.id) ?? []
   const [folder, setFolder] = useState(settings.saveFolder)
   const [strip, setStrip] = useState(settings.stripMeta)
+  const [format, setFormat] = useState<SaveFormat>(cleanSaveFormat(settings.saveFormat))
+  const [quality, setQuality] = useState(cleanWebpQuality(settings.webpQuality))
   const [names, setNames] = useState<Record<number, string>>({})
   const [mode, setMode] = useState<'auto' | 'manual'>(ids.length > ROWS ? 'auto' : settings.nameMode)
   const [base, setBase] = useState(typeof settings.saveBase === 'string' ? settings.saveBase : '')
@@ -77,7 +81,8 @@ export function SaveSheet(): ReactNode {
   const folders = settings.saveFolders.includes(folder) || folder === ROOT ? settings.saveFolders : [...settings.saveFolders, folder]
   const busy = progress !== null
   const cleanBase = cleanFileName(base)
-  const opts: SaveOptions = { folder, strip, mode, base: cleanBase, names }
+  const opts: SaveOptions = { folder, strip, format, webpQuality: quality, mode, base: cleanBase, names }
+  const rule = outputRule(null, strip, webpOutputOf(format, quality))
   const planKey = JSON.stringify([folder, mode, mode === 'auto' ? cleanBase : names])
   const skip = (id: number): boolean => done.current.has(id) || gone.current.has(id) || missing.current.has(id)
   const todo = ids.filter((id) => !skip(id))
@@ -107,8 +112,15 @@ export function SaveSheet(): ReactNode {
 
   const save = async (): Promise<void> => {
     setError(null)
-    // 다음 "바로 저장"이 이 설정을 쓴다 (하나씩 지정이면 날짜·시드 기본 이름)
-    settings.patch({ saveFolder: folder, stripMeta: strip, nameMode: mode, saveBase: mode === 'auto' ? cleanBase : '' })
+    // 다음 "바로 저장"과 자동 저장이 이 설정을 쓴다 (하나씩 지정이면 날짜·시드 기본 이름)
+    settings.patch({
+      saveFolder: folder,
+      stripMeta: strip,
+      saveFormat: format,
+      webpQuality: quality,
+      nameMode: mode,
+      saveBase: mode === 'auto' ? cleanBase : ''
+    })
     if (plan.current?.key !== planKey) {
       plan.current = { key: planKey, plan: startPlan(opts, useSettings.getState().nameCounters, todo.length) }
     }
@@ -204,6 +216,32 @@ export function SaveSheet(): ReactNode {
         </Button>
       </div>
 
+      <div className="mt-3 text-xs text-dim">파일 형식</div>
+      <div className="mt-1 flex gap-1.5" role="radiogroup" aria-label="파일 형식">
+        {SAVE_FORMATS.map((f) => (
+          <button
+            key={f.value}
+            type="button"
+            role="radio"
+            aria-checked={format === f.value}
+            className={choice(format === f.value)}
+            onClick={() => setFormat(f.value)}
+          >
+            {f.label}
+          </button>
+        ))}
+      </div>
+      {format === 'webp' && (
+        <Select
+          label="WebP 품질"
+          className="mt-1.5"
+          value={quality}
+          options={WEBP_QUALITIES.map((q) => ({ value: q, label: `품질 ${Math.round(q * 100)}${q === 0.9 ? ' (권장)' : ''}` }))}
+          onChange={setQuality}
+        />
+      )}
+      <p className="mt-1 text-xs text-dim">{saveFormatHint(format, strip)}</p>
+
       <div className="mt-3 text-xs text-dim">NAI 메타데이터 (프롬프트·설정 정보)</div>
       <div className="mt-1 flex gap-1.5" role="radiogroup" aria-label="NAI 메타데이터">
         <button type="button" role="radio" aria-checked={!strip} className={choice(!strip)} onClick={() => setStrip(false)}>
@@ -216,7 +254,9 @@ export function SaveSheet(): ReactNode {
       <p className="mt-1 text-xs text-dim">
         {strip
           ? '파일에서 프롬프트·시드 등 생성 정보를 모두 지웁니다. 그림은 그대로이고, 앱 히스토리의 정보는 남습니다.'
-          : '원본 파일 그대로 저장합니다. 다른 사람이 파일에서 프롬프트를 읽을 수 있습니다.'}
+          : format === 'png'
+            ? '원본 파일 그대로 저장합니다. 다른 사람이 파일에서 프롬프트를 읽을 수 있습니다.'
+            : 'NovelAI가 만드는 WebP와 같은 자리에 생성 정보를 남깁니다. 다른 사람이 파일에서 프롬프트를 읽을 수 있습니다.'}
       </p>
 
       <div className="mt-3 text-xs text-dim">파일 이름</div>
@@ -280,7 +320,7 @@ export function SaveSheet(): ReactNode {
                   />
                 ) : (
                   <p className="truncate font-mono text-[13px]" data-testid="auto-name">
-                    {preview.get(id) ?? (skip(id) ? '' : '…')}
+                    {preview.has(id) && m ? `${preview.get(id)}.${outputFormat(rule, m.mime).ext}` : skip(id) ? '' : '…'}
                   </p>
                 )}
                 {!savedPath && m?.saved && <p className="mt-0.5 truncate text-[11px] text-ok">이미 저장됨: {m.saved}</p>}

@@ -19,6 +19,7 @@ vi.mock('../src/lib/strip', () => ({
   })
 }))
 
+import { outputRule } from '../src/lib/output'
 import { saveHistoryImageToGallery } from '../src/storage/export'
 
 beforeEach(() => {
@@ -30,7 +31,7 @@ beforeEach(() => {
 describe('saveHistoryImageToGallery', () => {
   it('지우기를 켜면 다시 만든 PNG를 저장하고 원본 복사를 쓰지 않는다 (WebP 이름도 .png로)', async () => {
     const img = new Blob(['orig'], { type: 'image/webp' })
-    await saveHistoryImageToGallery(7, img, 'NAIP_7_123.webp', '씬', { strip: true })
+    await saveHistoryImageToGallery(7, img, 'NAIP_7_123.webp', '씬', outputRule(null, true))
     expect(calls.stripped).toEqual([img])
     expect(calls.stored).toHaveLength(0)
     expect(calls.gallery).toHaveLength(1)
@@ -41,8 +42,9 @@ describe('saveHistoryImageToGallery', () => {
 
   it('지우기를 끄면 휴대폰에서는 원본 파일을 그대로 복사한다', async () => {
     await saveHistoryImageToGallery(8, new Blob(['orig'], { type: 'image/png' }), 'NAIP_8_1.png')
+    await saveHistoryImageToGallery(9, new Blob(['orig'], { type: 'image/png' }), 'NAIP_9_1.png', undefined, outputRule(null, false))
     expect(calls.stripped).toHaveLength(0)
     expect(calls.gallery).toHaveLength(0)
-    expect(calls.stored).toHaveLength(1)
+    expect(calls.stored).toHaveLength(2)
   })
 })

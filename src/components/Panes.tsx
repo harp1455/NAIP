@@ -1,5 +1,5 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { Check, CheckSquare, Copy, Download, FolderKanban, FolderPlus, Search, Share2, Star, Trash2, X } from 'lucide-react'
+import { Check, CheckSquare, Copy, Download, FolderKanban, FolderPlus, Minimize2, Search, Share2, Star, Trash2, X } from 'lucide-react'
 import * as db from '../lib/db'
 import type { HistoryMeta } from '../lib/db'
 import { checkerStyle, hasAlphaBackground } from '../lib/alpha'
@@ -19,6 +19,7 @@ import { toast } from '../stores/toast'
 import { Button, Empty, IconButton } from './ui'
 import { AddToProjectSheet } from './project/AddToProjectSheet'
 import { useDeleteImages } from './DeleteImagesDialog'
+import { ZoomImage, type ZoomHandle } from './ZoomImage'
 import { projectImageIdSet } from '../project/imageUse'
 import { useProjects } from '../project/store'
 
@@ -37,7 +38,9 @@ export function usePickHeld(): boolean {
 
 /**
  * 결과 탭: 가장 최근 결과를 크게 + 최근 결과 스트립.
- * 히스토리 탭의 필터(씬·즐겨찾기·검색·미저장)와 상관없이 최근 목록을 쓴다 — 방금 만든 그림이 늘 보이게
+ * 히스토리 탭의 필터(씬·즐겨찾기·검색·미저장)와 상관없이 최근 목록을 쓴다 — 방금 만든 그림이 늘 보이게.
+ * 그림은 두 손가락으로 벌려 그 자리에서 확대하고(확대 중에는 한 손가락으로 이동), 오므리면 원래 크기로 —
+ * 확대하는 동안에는 새 그림이 나와도 넘기지 않는다 (지난 그림을 고른 것처럼 붙잡고 "새 그림 N장 · 최신 보기")
  */
 export function PreviewPane(): ReactNode {
   const { recent, total, view, recentHasMore, loadMoreRecent } = useHistory()
@@ -56,20 +59,44 @@ export function PreviewPane(): ReactNode {
   const [saving, setSaving] = useState(false)
   const [projectOpen, setProjectOpen] = useState(false)
   const quickReady = useQuickSaveReady()
-  // 좌우로 밀어 이전·다음 결과 (왼쪽으로 밀면 더 이전에 만든 그림)
-  const press = useLongPress(
-    () => meta && void copyImage(meta, { haptic: true }),
-    (dir) => {
-      const next = recent[index + dir]
-      if (next) setLatest(next.id, index + dir > 0)
+  /** 그림을 두 손가락으로 확대해 보는 중 */
+  const [zoomed, setZoomed] = useState(false)
+  const zoomedNow = useRef(false)
+  const zoomBox = useRef<ZoomHandle>(null)
+  /** 확대하면서 붙잡은 그림 id — 확대를 풀면 (그동안 새 그림이 없었으면) 다시 가장 새 그림을 따라간다 */
+  const zoomHeld = useRef<number | null>(null)
+  const onZoomChange = (z: boolean): void => {
+    if (z === zoomedNow.current) return
+    zoomedNow.current = z
+    setZoomed(z)
+    const g = useGeneration.getState()
+    if (z) {
+      if (meta && !g.pinned) {
+        g.setLatest(meta.id, true)
+        zoomHeld.current = meta.id
+      }
+      return
     }
-  )
+    const id = zoomHeld.current
+    zoomHeld.current = null
+    // 확대하는 동안 새 그림이 나왔으면 붙잡은 채 둔다 ("새 그림 N장 · 최신 보기"로 넘어간다)
+    if (id !== null && g.pinned && g.latestId === id && g.newSincePin === 0) g.setLatest(id, false)
+  }
+  // 좌우로 밀어 이전·다음 결과 (왼쪽으로 밀면 더 이전에 만든 그림) — 확대하지 않았을 때만 (ZoomImage)
+  const swipe = (dir: 1 | -1): void => {
+    const next = recent[index + dir]
+    if (next) setLatest(next.id, index + dir > 0)
+  }
   // 꾹 누르면 저장 설정(저장 시트)을 연다
   const savePress = useLongPress(() => meta && void quickSaveOrOpen(meta, true))
 
   useEffect(() => {
     setUrl(undefined)
     setBroken(false)
+    // 다른 그림으로 바뀌면 확대는 처음부터 (ZoomImage는 key로 새로 그린다)
+    zoomedNow.current = false
+    zoomHeld.current = null
+    setZoomed(false)
     if (!meta) return
     let live = true
     void imageUrl(meta.id, meta.mime).then((u) => live && setUrl(u))
@@ -135,22 +162,30 @@ export function PreviewPane(): ReactNode {
           </div>
         )}
         {meta && (
-        <button
-          type="button"
-          aria-label="이미지 크게 보기 (꾹 누르면 복사)"
-          className="no-callout absolute inset-0 touch-pan-y"
-          onClick={() => view(meta.id, 'recent')}
-          {...press}
-        >
-          <img
+          <ZoomImage
+            key={meta.id}
+            ref={zoomBox}
             src={shown ?? meta.thumb}
             alt={`생성 이미지 seed ${meta.seed}`}
-            draggable={false}
+            label="이미지 크게 보기 (두 손가락으로 확대, 꾹 누르면 복사)"
+            onTap={() => view(meta.id, 'recent')}
+            onSwipe={swipe}
+            onZoomChange={onZoomChange}
+            onLongPress={() => void copyImage(meta, { haptic: true })}
             onError={() => shown && setBroken(true)}
-            style={shown && hasAlphaBackground(meta) ? checkerStyle(meta.width, meta.height) : undefined}
-            className={cx('absolute inset-0 h-full w-full object-contain', url === undefined && 'blur-sm')}
+            imgStyle={shown && hasAlphaBackground(meta) ? checkerStyle(meta.width, meta.height) : undefined}
+            imgClassName={url === undefined ? 'blur-sm' : undefined}
           />
-        </button>
+        )}
+        {meta && zoomed && !streamFrame && (
+          <button
+            type="button"
+            onClick={() => zoomBox.current?.reset()}
+            className="absolute right-2 top-2 flex h-10 items-center gap-1.5 rounded-full bg-black/60 px-3 text-xs text-white active:bg-black/80"
+          >
+            <Minimize2 size={14} />
+            원래 크기로
+          </button>
         )}
         {meta && !streamFrame && (total > 1 || missing) && (
           <div className="pointer-events-none absolute bottom-2 left-2 right-14 flex items-end gap-1.5">

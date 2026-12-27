@@ -68,12 +68,15 @@ vi.mock('../src/lib/image', () => ({
   scrubAlpha: () => {}
 }))
 const gallery: number[] = []
+/** 자동 저장한 파일 이름과 출력 규칙 (메타데이터 지우기·WebP) */
+const galleryFiles: { fileName: string; rule?: { strip: boolean; webp?: { lossless: boolean; quality: number } } }[] = []
 vi.mock('../src/storage/export', async () => {
   const actual = await vi.importActual<typeof import('../src/storage/export')>('../src/storage/export')
   return {
     ...actual,
-    saveHistoryImageToGallery: vi.fn(async (id: number) => {
+    saveHistoryImageToGallery: vi.fn(async (id: number, _image: Blob, fileName: string, _folder?: string, rule?: (typeof galleryFiles)[number]['rule']) => {
       gallery.push(id)
+      galleryFiles.push({ fileName, rule })
     })
   }
 })
@@ -468,6 +471,20 @@ describe('settings changed mid-run apply from the next image', () => {
     await sleep(20)
     // 고치기 전: 배치를 시작할 때의 값으로 굳어 4장 모두 갤러리에 저장했다
     expect(gallery).toHaveLength(2)
+  })
+
+  it('switching the save format to WebP saves the next images as .webp with that quality', async () => {
+    galleryFiles.length = 0
+    useSettings.setState({ autoSave: true, saveFormat: 'png', webpQuality: 0.9, stripMeta: false, delayMin: 0, delayMax: 0 })
+    hold = async (n) => {
+      if (n === 1) useSettings.setState({ saveFormat: 'webp', webpQuality: 0.8 })
+    }
+    await press(3)
+    await sleep(20)
+    useSettings.setState({ autoSave: false, saveFormat: 'png' })
+    expect(galleryFiles.map((f) => f.fileName.slice(f.fileName.lastIndexOf('.')))).toEqual(['.png', '.webp', '.webp'])
+    expect(galleryFiles[0].rule?.webp).toBeUndefined()
+    expect(galleryFiles[1].rule).toMatchObject({ strip: false, webp: { lossless: false, quality: 0.8 } })
   })
 })
 

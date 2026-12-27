@@ -48,6 +48,15 @@ vi.mock('@capacitor/core', () => ({
     )
 }))
 vi.mock('../src/lib/image', async (orig) => ({ ...(await orig<typeof import('../src/lib/image')>()), blobToBase64: async () => 'AAAA' }))
+// WebP로 저장할 때 다시 만드는 그림 (캔버스가 없어 가짜 — 실제 인코딩은 convert-harness.ts가 Chromium에서 본다)
+vi.mock('../src/project/convert', async (orig) => {
+  const real = await orig<typeof import('../src/project/convert')>()
+  const webp = new Uint8Array([...'RIFF'].map((c) => c.charCodeAt(0)).concat([13, 0, 0, 0], [...'WEBPVP8L'].map((c) => c.charCodeAt(0)), [5, 0, 0, 0, 0x2f, 0, 0, 0, 0, 0]))
+  return {
+    ...real,
+    convertInWorker: vi.fn(async () => ({ blob: new Blob([webp], { type: 'image/webp' }), format: 'webp', width: 1, height: 1, bytes: webp.length, scale: 1, encodes: 1, reachedTarget: null, warnings: [] }))
+  }
+})
 vi.mock('../src/storage/export', async (orig) => {
   const native = await import('../src/lib/native')
   return {
@@ -139,9 +148,18 @@ describe('the name the phone actually gave the file', () => {
     expect(useSettings.getState().nameCounters).toEqual({ '/민호': 2 })
   })
 
+  it('saves as .webp through the re-made file when the save format is WebP (not the original-file copy)', async () => {
+    await fresh(1)
+    useSettings.setState({ saveBase: 'w', saveFolder: '', stripMeta: false, saveFormat: 'webp', webpQuality: 0.9 })
+    await quickSaveOrOpen((await db.getMetas([1]))[0])
+    expect((await db.getMeta(1))!.saved).toBe('w_01.webp')
+    expect(gallery.calls.map((c) => [c.method, c.fileName])).toEqual([['saveToGallery', 'w_01.webp']])
+    useSettings.setState({ saveFormat: 'png' })
+  })
+
   it('tells the user about the new name after a quick save', async () => {
     await fresh(1)
-    useSettings.setState({ saveBase: 'q', saveFolder: '', stripMeta: false })
+    useSettings.setState({ saveBase: 'q', saveFolder: '', stripMeta: false, saveFormat: 'png' })
     gallery.taken.add('/q_01.png')
     await quickSaveOrOpen((await db.getMetas([1]))[0])
     expect(useToast.getState().text).toBe('같은 이름이 있어 이름을 바꿔 저장했습니다: q_01 (1).png')

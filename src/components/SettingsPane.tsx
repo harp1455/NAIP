@@ -1,5 +1,6 @@
 import { lazy, Suspense, useEffect, useState, type ReactNode } from 'react'
 import { ArchiveRestore, Eye, EyeOff } from 'lucide-react'
+import { cleanSaveFormat, cleanWebpQuality, saveFormatHint, SAVE_FORMATS, WEBP_QUALITIES } from '../lib/saveFormat'
 import { backupReminder, lastBackupLines, snoozeBackupReminder, useLastBackup } from '../lib/lastBackup'
 import { useProjects } from '../project/store'
 import { useTagUsage } from '../stores/tagUsage'
@@ -413,9 +414,29 @@ export function SettingsPane(): ReactNode {
           <Row label="갤러리에 자동 저장" hint="생성될 때마다 Pictures/NAIP 폴더에 저장">
             <Toggle label="갤러리에 자동 저장" checked={s.autoSave} onChange={(autoSave) => s.patch({ autoSave })} />
           </Row>
+          <Row label="갤러리에 저장하는 형식" hint={`${saveFormatHint(cleanSaveFormat(s.saveFormat), s.stripMeta)} 자동 저장·바로 저장이 이 형식으로 저장하고, 저장 시트에서 고른 값도 여기 남습니다`}>
+            <Select
+              label="갤러리에 저장하는 형식"
+              className="w-36"
+              value={cleanSaveFormat(s.saveFormat)}
+              options={SAVE_FORMATS}
+              onChange={(saveFormat) => s.patch({ saveFormat })}
+            />
+          </Row>
+          {cleanSaveFormat(s.saveFormat) === 'webp' && (
+            <Row label="WebP 품질" hint="낮출수록 작아지고 그림이 조금씩 뭉개집니다. 90이면 화면에서는 거의 구별되지 않고, 크게 확대하면 가장자리가 조금 흐려집니다">
+              <Select
+                label="WebP 품질"
+                className="w-36"
+                value={cleanWebpQuality(s.webpQuality)}
+                options={WEBP_QUALITIES.map((q) => ({ value: q, label: `품질 ${Math.round(q * 100)}` }))}
+                onChange={(webpQuality) => s.patch({ webpQuality })}
+              />
+            </Row>
+          )}
           <Row
             label="갤러리에 저장할 때 메타데이터 지우기"
-            hint="자동 저장·바로 저장에서 프롬프트·시드 등 생성 정보를 지운 PNG로 저장합니다. 저장 시트에서 고른 값도 여기 남습니다 (앱 안의 기록은 그대로)"
+            hint="자동 저장·바로 저장에서 프롬프트·시드 등 생성 정보를 지우고 저장합니다. 저장 시트에서 고른 값도 여기 남습니다 (앱 안의 기록은 그대로)"
           >
             <Toggle
               label="갤러리에 저장할 때 메타데이터 지우기"

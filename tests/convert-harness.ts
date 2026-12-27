@@ -3,6 +3,10 @@
  * tests/convert.browser.cjs가 vite 개발 서버로 tests/convert-harness.html을 열고 window.runChecks()를 부른다.
  */
 import { convertBatch, convertImage, convertInWorker, type ConvertResult } from '../src/project/convert'
+import { imageTextChunks, readImageSettings } from '../src/lib/metadata'
+import { outputRule, prepareOutput } from '../src/lib/output'
+import { webpOutputOf } from '../src/lib/saveFormat'
+import { webpExif } from '../src/lib/webp'
 
 interface Check {
   name: string
@@ -218,6 +222,70 @@ async function runChecks(): Promise<Check[]> {
     !!batch[0].result && !!batch[1].error && !!batch[2].result && progress === 3,
     JSON.stringify(batch.map((b) => (b.result ? b.result.width : b.error)))
   )
+  // 6) 갤러리에 WebP로 저장 (lib/output.ts의 webp 가지 — 워커·웹뷰의 실제 인코딩)
+  const comment = JSON.stringify({
+    prompt: '1boy, 근육, smile, very aesthetic, masterpiece, no text',
+    seed: 77,
+    steps: 28,
+    v4_prompt: { caption: { base_caption: '1boy, 근육, smile, very aesthetic, masterpiece, no text', char_captions: [] }, use_coords: false }
+  })
+  // 1)의 숨은 정보 그림에 NAI처럼 글 청크(생성 파라미터 JSON·프롬프트·모델)를 넣은 PNG
+  let nai = await withTextChunk(await stealth.convertToBlob({ type: 'image/png' }), 'Comment', comment)
+  nai = await withTextChunk(nai, 'Description', '1boy, 근육, smile')
+  nai = await withTextChunk(nai, 'Source', 'NovelAI Diffusion V4.5 4BDE2A90')
+  nai = await withTextChunk(nai, 'Title', 'NovelAI generated image')
+  const naiPx = await pixels(nai)
+  const webpChunks = async (b: Blob): Promise<string[]> => {
+    const u = new Uint8Array(await b.arrayBuffer())
+    const out: string[] = []
+    for (let i = 12; i + 8 <= u.length; ) {
+      const size = u[i + 4] | (u[i + 5] << 8) | (u[i + 6] << 16) | (u[i + 7] << 24)
+      out.push(String.fromCharCode(...u.subarray(i, i + 4)))
+      i += 8 + size + (size & 1)
+    }
+    return out
+  }
+  const maxDiff = (a: { data: Uint8ClampedArray }, b: { data: Uint8ClampedArray }): { rgb: number; alpha: number } => {
+    let rgb = 0
+    let alpha = 0
+    for (let i = 0; i < a.data.length; i += 4) {
+      for (let k = 0; k < 3; k++) rgb = Math.max(rgb, Math.abs(a.data[i + k] - b.data[i + k]))
+      alpha = Math.max(alpha, Math.abs(a.data[i + 3] - b.data[i + 3]))
+    }
+    return { rgb, alpha }
+  }
+
+  const lossless = await prepareOutput(nai, 'image/png', outputRule(null, false, webpOutputOf('webp-lossless', 0.9)))
+  const losslessChunks = await webpChunks(lossless.blob)
+  check('webp save: lossless is VP8L with EXIF', lossless.mime === 'image/webp' && losslessChunks.includes('VP8L') && losslessChunks.includes('EXIF'), losslessChunks.join(','))
+  const losslessPx = await pixels(lossless.blob)
+  const d = maxDiff(naiPx, losslessPx)
+  // 캔버스는 알파를 곱해 두므로 알파 254 칸의 색이 ±1 바뀔 수 있다 — 알파(숨은 정보)는 그대로
+  check('webp save: lossless keeps pixels and the stealth alpha', d.alpha === 0 && d.rgb <= 1 && px(losslessPx, 0, 0)[3] === 254, JSON.stringify(d))
+  const text = imageTextChunks(new Uint8Array(await lossless.blob.arrayBuffer()))
+  check('webp save: EXIF holds the PNG text chunks', text.Comment === comment && text.Description === '1boy, 근육, smile' && text.Source === 'NovelAI Diffusion V4.5 4BDE2A90', JSON.stringify(text))
+  const back = await readImageSettings(lossless.blob)
+  check('webp save: settings import reads it back', back?.seed === 77 && back.prompt === '1boy, 근육, smile' && back.model === 'nai-diffusion-4-5-full', JSON.stringify(back))
+
+  const lossy = await prepareOutput(nai, 'image/png', outputRule(null, false, webpOutputOf('webp', 0.9)))
+  const lossyChunks = await webpChunks(lossy.blob)
+  check('webp save: lossy is VP8 with EXIF', lossyChunks.includes('VP8 ') && lossyChunks.includes('EXIF'), lossyChunks.join(','))
+  check('webp save: lossy keeps the settings', (await readImageSettings(lossy.blob))?.seed === 77)
+
+  const stripped = await prepareOutput(nai, 'image/png', outputRule(null, true, webpOutputOf('webp-lossless', 0.9)))
+  const strippedPx = await pixels(stripped.blob)
+  let strippedOpaque = true
+  for (let i = 3; i < strippedPx.data.length; i += 4) if (strippedPx.data[i] !== 255) strippedOpaque = false
+  check(
+    'webp save: stripping drops EXIF and the stealth alpha',
+    stripped.mime === 'image/webp' && !webpExif(new Uint8Array(await stripped.blob.arrayBuffer())) && strippedOpaque && (await readImageSettings(stripped.blob)) === null,
+    (await webpChunks(stripped.blob)).join(',')
+  )
+
+  const tLossless = await prepareOutput(transparent, 'image/png', outputRule(null, false, webpOutputOf('webp-lossless', 0.9)))
+  const tPx = await pixels(tLossless.blob)
+  check('webp save: lossless keeps transparency exactly', px(tPx, 5, 10)[3] === 0 && px(tPx, 20, 10)[3] === 100 && px(tPx, 30, 10)[3] === 255, `${px(tPx, 5, 10)} ${px(tPx, 20, 10)}`)
+
   return checks
 }
 
