@@ -8,13 +8,13 @@ export const tools = {
     {}
   ],
   set_prompt: [
-    '메인 프롬프트 칸·장수·시드·생성 설정 중 지정한 것만 한 번의 앱 승인으로 바꿉니다. 빈 문자열은 지우기. 크기는 가로·세로 함께, 64 배수, 3 Mi 픽셀 이하. model을 V4.5↔V5로 바꾸면 앱처럼 steps·cfgScale·sampler를 그 모델 기본값(V5 23·7·Euler a, V4.5 28·5·Euler a)으로 맞춘 뒤 같은 요청에서 준 값을 씁니다. V5 Full (Medium)은 steps·sampler·ucPreset·cfgRescale을 받지 않고, V5는 variety·noiseSchedule(karras 외)을 받지 않으며, transparentBackground는 V5에서만 켤 수 있습니다. seed는 정수(장마다 +1) 또는 null(무작위). 생성하지 않습니다. 앱에서 되돌리기 알림이 뜹니다. 고를 수 있는 값은 naip_get_options. 줄 맨 앞 #는 주석이라 보내지 않고, /* */ 안은 꺼 둔 부분입니다.',
+    '메인 프롬프트 칸·장수(앱의 생성 버튼 장수. naip_generate는 자기 count를 씀)·시드·생성 설정 중 지정한 것만 한 번의 앱 승인으로 바꿉니다. 빈 문자열은 지우기. 크기는 가로·세로 함께, 64 배수, 3 Mi 픽셀 이하. model을 V4.5↔V5로 바꾸면 앱처럼 steps·cfgScale·sampler를 그 모델 기본값(V5 23·7·Euler a, V4.5 28·5·Euler a)으로 맞춘 뒤 같은 요청에서 준 값을 씁니다. V5 Full (Medium)은 steps·sampler·ucPreset·cfgRescale을 받지 않고, V5는 variety·noiseSchedule(karras 외)을 받지 않으며, transparentBackground는 V5에서만 켤 수 있습니다. seed는 정수(장마다 +1) 또는 null(무작위). 생성하지 않습니다. 앱에서 되돌리기 알림이 뜹니다. 고를 수 있는 값은 naip_get_options. 줄 맨 앞 #는 주석이라 보내지 않고, /* */ 안은 꺼 둔 부분입니다.',
     {
       base: text,
       additional: text,
       detail: text,
       negative: text,
-      count: z.int().min(1).max(20).optional(),
+      count: z.int().min(1).max(999).optional(),
       width: size,
       height: size,
       model: z.enum(MODELS).optional(),

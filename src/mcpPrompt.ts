@@ -1,4 +1,4 @@
-import { check, integer, optionalText, requireIdle, short, unchanged, type Handler } from './mcpCore'
+import { check, integer, optionalText, requireIdle, unchanged, type Handler } from './mcpCore'
 import { changeLines, effectiveParams, MAX_SEED, PARAM_LIMITS, paramsChange, paramsView, seedField, seedView, UC_PRESET_NAMES } from './mcpParams'
 import { MODELS, NOISE_SCHEDULES, SAMPLERS, UC_PRESET_OPTIONS } from './nai/constants'
 import { generationDefaultsForModel, isMediumEffortModel, isV5Model, modelCapabilities, promptTokenLimit, sentModelFor } from './nai/models'
@@ -6,6 +6,7 @@ import { NAI_MAX_GENERATION_PIXELS } from './nai/resolution'
 import { exceedsFreeArea, resolutionGroups } from './nai/resolutionList'
 import { freePositions } from './lib/position'
 import { countPromptTokens } from './lib/tokens'
+import { referenceBlockReason } from './nai/reference'
 import { castSlotsSummary } from './lib/castSummary'
 import { estimateCurrent, previewNextSend, promptTextsOf } from './stores/generation'
 import { rememberForUndo, snapshotOf, unsavedParts, UNSAVED_PART_LABEL, usePrompt, type Params } from './stores/prompt'
@@ -32,7 +33,8 @@ export function capsView(model: string, inpaint = false): Record<string, unknown
     maxCharacters: caps.maxCharacters,
     positions: freePositions(sent) ? 'free' : 'grid',
     vibes: modelCapabilities(model).vibes,
-    characterReferences: caps.characterReferences,
+    // 지금 보낼 수 있는가 — V5 Full 인페인트처럼 모델은 받아도 보내지 않는 경우는 false (naip_list_references와 같게)
+    characterReferences: !referenceBlockReason(model, inpaint),
     referenceStrengthMax: caps.referenceStrengthMax,
     outfitReference: caps.outfitReference,
     variety: caps.variety,
@@ -105,7 +107,7 @@ const setPrompt: Handler = async (a, { ask }) => {
   }
   let count: number | undefined
   if (a.count !== undefined) {
-    check(integer(a.count, 1, 20), 'count는 1~20입니다.')
+    check(integer(a.count, 1, 999), 'count는 1~999입니다 (앱의 생성 버튼 장수).')
     count = a.count
   }
   const seed = a.seed === undefined ? undefined : seedField(a.seed)
@@ -173,7 +175,7 @@ const getOptions: Handler = async () => {
         label: o.label
       })),
       limits: {
-        count: { min: 1, max: 20 },
+        count: { min: 1, max: 999, mcpGenerateMax: 20 },
         steps: PARAM_LIMITS.steps,
         cfgScale: PARAM_LIMITS.cfgScale,
         cfgRescale: PARAM_LIMITS.cfgRescale,
@@ -223,9 +225,3 @@ export const promptHandlers: Record<string, Handler> = {
   preview_send: previewSend
 }
 
-/** 승인 창 요약에 쓰는 프롬프트 칸 이름 */
-export function promptFieldsSummary(t: Partial<Record<string, string>>): string {
-  return Object.entries(t)
-    .map(([k, v]) => `${TEXT_LABEL[k as (typeof TEXT_KEYS)[number]] ?? k}: ${short(v ?? '')}`)
-    .join('\n')
-}

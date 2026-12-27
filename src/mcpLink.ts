@@ -79,9 +79,10 @@ export function makeLink(app: string, port: number, notice: string, run: Run) {
         }
         const { id, key, args, expires } = msg
         if (task || !id || !Number.isFinite(expires) || Date.now() >= expires) {
-          ws.send(
-            JSON.stringify({ id, error: '요청이 만료됐거나 앱이 사용 중입니다. PC와 기기의 시간을 맞춰 주세요.' })
-          )
+          const error = task
+            ? '앱이 앞 요청을 처리하는 중입니다. 끝난 뒤 하나씩 다시 요청하세요.'
+            : '요청이 만료됐습니다. PC와 기기의 시간을 맞춰 주세요.'
+          ws.send(JSON.stringify({ id, error }))
           return
         }
         const controller = new AbortController()

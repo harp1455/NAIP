@@ -15,8 +15,14 @@ type Receipt =
   | 'limit'
   | 'unknown'
   | 'blocked'
+/** MCP 생성 한 번에 보낼 수 있는 장수 */
+export const MCP_MAX_IMAGES = 20
+
+/**
+ * MCP 생성 주문 — 메인은 count(와 additional), 씬 예약·다시 생성은 start의 scenes/regenerate 계획 그대로라 count를 주지 않는다
+ */
 export interface McpOrder {
-  count: number
+  count?: number
   additional?: string
   budget: McpBudget
 }
@@ -26,6 +32,10 @@ export class BudgetStop extends Error {}
 export class McpBudget {
   readonly id = requestId().slice(0, 8)
   state: Receipt = 'checking'
+  /** 이 주문으로 받은 그림의 결과 기록 id (받은 순서) */
+  readonly images: number[] = []
+  /** 보내기 전에 앱이 그만둔 이유 (토큰 초과·저장 공간·예약 없음 등 앱이 만든 말) */
+  reason?: string
   private granted = 0
   private charged = new Map<string, number>()
   estimate = 0

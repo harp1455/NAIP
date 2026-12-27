@@ -5,7 +5,7 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { WebSocketServer, WebSocket } from 'ws'
 import { app, port, tools } from './tools.mjs'
 
-const server = new McpServer({ name: app, version: '1.2.0' })
+const server = new McpServer({ name: app, version: '1.3.0' })
 const random = () => randomBytes(12).toString('hex')
 const sign = (key, value) => createHmac('sha256', key).update(value).digest('hex')
 const result = (data) => ({ content: [{ type: 'text', text: JSON.stringify(data) }] })
@@ -185,13 +185,20 @@ server.registerTool(
   }
 )
 
+/** 새로 더하기만 하는 쓰기 도구 — 나머지 쓰기 도구는 있던 값을 바꾸거나 지울 수 있다 (MCP 기본값 destructiveHint: true) */
+const ADDITIVE = new Set(['generate', 'add_scene', 'duplicate_scene', 'add_scene_folder'])
+
 for (const [key, [description, inputSchema, write = false]] of Object.entries(tools)) {
   server.registerTool(
     app + '_' + key,
     {
       description,
       inputSchema,
-      annotations: { readOnlyHint: !write, openWorldHint: key === 'generate' }
+      annotations: {
+        readOnlyHint: !write,
+        ...(write ? { destructiveHint: !ADDITIVE.has(key) } : {}),
+        openWorldHint: key === 'generate'
+      }
     },
     async (args, { signal, requestId }) => {
       if (!peer || peer.readyState !== WebSocket.OPEN) return failure(app + '_connect 후 앱에서 연결하세요.')
@@ -223,4 +230,8 @@ for (const [key, [description, inputSchema, write = false]] of Object.entries(to
 }
 server.server.onclose = release
 process.stdin.once('end', release)
-await server.connect(new StdioServerTransport())
+// 맨 위 await 없이 — PC 패키지가 이 파일을 CommonJS 하나(bin/naip.cjs)로 묶는다
+server.connect(new StdioServerTransport()).catch((e) => {
+  console.error(e.message)
+  process.exit(1)
+})

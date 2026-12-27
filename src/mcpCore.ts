@@ -2,6 +2,7 @@ import { RequestError } from './mcpLink'
 import type { Approver } from './mcpApproval'
 import { isRestoring } from './lib/restoring'
 import { useGeneration } from './stores/generation'
+import { useStorageBoot } from './stores/storage'
 
 /**
  * MCP 요청 처리기들이 함께 쓰는 것 (src/mcp.ts가 키마다 처리기를 고른다).
@@ -54,12 +55,18 @@ export function id(x: unknown): x is number {
   return typeof x === 'number' && Number.isSafeInteger(x)
 }
 
-export const BUSY = '생성·복원 중이거나 대기열이 있습니다. 끝난 뒤 다시 요청하세요.'
+export const BUSY = '생성·복원 중이거나 대기열이 있거나 앱 저장소를 준비하는 중입니다. 끝난 뒤 다시 요청하세요.'
 
-/** 생성·복원·대기열이 없는가 */
+/** 저장소가 준비됐고(옮기는 중·공간 부족·오류 화면이 아님) 생성·복원·대기열이 없는가 */
 export function idleNow(): boolean {
   const g = useGeneration.getState()
-  return !isRestoring() && !g.preparing && !g.running && !g.queue.length
+  return storageReady() && !isRestoring() && !g.preparing && !g.running && !g.queue.length
+}
+
+/** 앱 저장소가 쓸 수 있는 상태인가 — 옮기기·공간 부족·오류 화면이 앱을 덮고 있으면 바꾸지 않는다 */
+export function storageReady(): boolean {
+  const phase = useStorageBoot.getState().phase
+  return phase !== 'migrating' && phase !== 'nospace' && phase !== 'failed' && phase !== 'error'
 }
 
 export function requireIdle(): void {

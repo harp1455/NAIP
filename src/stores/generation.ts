@@ -1,5 +1,5 @@
 import { create } from 'zustand'
-import { BudgetStop, type McpOrder, type McpBudget } from '../mcpBudget'
+import { BudgetStop, MCP_MAX_IMAGES, type McpOrder, type McpBudget } from '../mcpBudget'
 import { MODELS } from '../nai/constants'
 import { fetchSubscription, encodeVibe, generateImage, generateImageStream, NaiHttpError } from '../nai/client'
 import { httpErrorMessage } from '../nai/http-errors'
@@ -779,6 +779,19 @@ export async function tokenOverflow(
 
 /** 토큰 수를 세는 데 이보다 오래 걸리면(사전·워커를 못 읽음) 묻지 않고 생성한다 */
 const TOKEN_CHECK_MS = 5000
+/** MCP 주문은 셀 때까지 더 기다리고, 끝내 못 세면 보내지 않는다 (앞부분이 잘린 문장을 묻지 않고 보내지 않게) */
+const MCP_TOKEN_CHECK_MS = 30000
+
+/** MCP 주문용 토큰 확인 — 넘으면 그 내용, 한 장이라도 셀 수 없으면 'unknown', 넘지 않으면 null */
+async function mcpTokenOverflow(batch: Batch): Promise<TokenOverflow | 'unknown' | null> {
+  let unknown = false
+  const over = await tokenOverflow(batch, async (model, texts) => {
+    const counted = await countPromptTokens(model, texts, true).catch(() => null)
+    if (!counted) unknown = true
+    return counted
+  })
+  return over ?? (unknown ? 'unknown' : null)
+}
 
 /**
  * 누른 "생성"이 보내기 전 확인(토큰 수 세기·토큰 한도 물음·저장 공간)을 기다리는 중 — 배치는 누른 순간의 화면으로 이미 만들었다.
@@ -873,9 +886,11 @@ export const useGeneration = create<GenerationState>()((set, get) => {
   const beforeMcpSend = async (batch: Batch, token: string, signal: AbortSignal, index: number, encoding?: number) => {
     const budget = mcpBudgets.get(batch)
     if (!budget) return
-    const model = batchSentModel(batch),
-      { width, height } = batch.base
-    const count = batch.plan.length - index
+    const model = batchSentModel(batch)
+    const item = batch.plan[index]
+    const { width, height } = item?.size ?? batch.base
+    const rest = batch.plan.slice(index)
+    const count = rest.length
     const encodingCost =
       encoding === undefined
         ? 0
@@ -889,8 +904,10 @@ export const useGeneration = create<GenerationState>()((set, get) => {
         () => fetchSubscription(token, AbortSignal.any([signal, AbortSignal.timeout(12000)])),
         (basis) => {
           // A source image does not get an unattended Opus free pass.
-          const each = itemAnlas(batch, batch.plan[index], batch.source.image ? { opus: false } : basis).total
-          const cost = each * count + encodingCost
+          const free = batch.source.image ? { opus: false } : basis
+          const each = itemAnlas(batch, item, free).total
+          // 씬 배치는 장마다 해상도가 다를 수 있다 — 남은 장을 하나씩 더한다
+          const cost = rest.reduce((sum, x) => sum + itemAnlas(batch, x, free).total, 0) + encodingCost
           if (cost > 0) set({ phase: 'asking' })
           return { model, width, height, steps, count, cost, next: encoding === undefined ? each : 2 }
         }
@@ -1354,6 +1371,8 @@ export const useGeneration = create<GenerationState>()((set, get) => {
     const { image } = got.result
     const { request } = composed
     const id = uid()
+    // 배치가 끝나면 mcpBudgets에서 빠진다 — 저장이 늦게 끝나도 MCP 요청이 받은 그림 id를 알게 지금 잡아 둔다
+    const budget = mcpBudgets.get(batch)
     // 히스토리에 들어간 뒤 — 결과 화면 주소를 미리 만들고, 그림을 프로젝트 조합에 넣는다.
     // 저장하지 못해 들고 있던 그림을 나중에 "다시 저장"으로 넣었을 때도 (unsaved.ts)
     const landed = (): void => {
@@ -1365,6 +1384,7 @@ export const useGeneration = create<GenerationState>()((set, get) => {
     const thumb = await makeThumb(image).catch(() => '')
     await addReceived(receivedRecord(batch, item, composed, { id, ts, thumb, seed, model: inputs.model, kind: inputs.kind, got }), image, landed)
     queueStore.done(batch.id, key, got.reqId, id)
+    budget?.images.push(id)
     landed()
     set((s) => {
       // 결과 탭에서 지난 그림을 골라 보는 중이면 그 그림을 그대로 둔다 (고른 그림이 지워졌으면 새 그림으로)
@@ -1923,23 +1943,29 @@ export const useGeneration = create<GenerationState>()((set, get) => {
       const fresh = !get().running
       if (fresh && preparingFresh) return
       const fail = (why: string): void => {
+        // MCP 요청에는 앱이 만든 이유만 돌려준다 (서버 오류 내용은 앱에서만)
+        if (opts?.mcp) opts.mcp.budget.reason = why
         if (get().running) toast(why, true)
         else set({ error: why })
       }
       const built = buildBatch(opts)
       if (typeof built === 'string') return fail(built)
-      const order=opts?.mcp
+      const order = opts?.mcp
       if (order) {
-        if (!fresh || opts?.scenes || opts?.regenerate || !MODELS.some(m => m.value === built.base.model) ||
-            !Number.isInteger(order.count) || order.count < 1 || order.count > 20) {
-          return fail('MCP 메인 생성 조건을 확인하세요.')
+        // 씬 예약·다시 생성은 앱이 만든 계획 그대로 (장수·가변 칸은 바꾸지 않는다), 메인은 요청한 장수로
+        const planned = !!(opts?.scenes || opts?.regenerate)
+        const countOk = planned
+          ? order.count === undefined && order.additional === undefined && built.plan.length <= MCP_MAX_IMAGES
+          : order.count !== undefined && Number.isInteger(order.count) && order.count >= 1 && order.count <= MCP_MAX_IMAGES
+        if (!fresh || !countOk || !MODELS.some((m) => m.value === built.base.model)) {
+          return fail('MCP 생성 조건을 확인하세요.')
         }
-        if (order.additional !== undefined) {
+        if (!planned && order.additional !== undefined) {
           built.snap.additional = order.additional
           built.base.prompt = mergePromptParts(built.snap)
         }
-        built.plan = Array.from({ length: order.count }, (_, offset) => ({ offset }))
-        built.label = `MCP #${order.budget.id} · ${order.count}장`
+        if (!planned) built.plan = Array.from({ length: order.count! }, (_, offset) => ({ offset }))
+        built.label = planned ? `MCP #${order.budget.id} · ${built.label}` : `MCP #${order.budget.id} · ${order.count}장`
       }
       // 확인하는 사이 들어온 배치(실패한 장 다시 생성·프로젝트 생성)는 "대기열에 추가했습니다"라고 했다 — 이 생성을 그만둬도
       // 그것은 돌린다 (그대로 두면 아무도 돌리지 않고, 다음 생성이 새 배치부터 보낸 뒤에야 돈다)
@@ -1953,18 +1979,28 @@ export const useGeneration = create<GenerationState>()((set, get) => {
       let cancelled = false
       // 화면으로 만든 배치는 확인하는 동안 알림의 되돌리기 등을 누르면 그만둔다 (pressChecks).
       // 다시 생성은 그 그림의 내용으로 만들어 화면을 되돌려도 그대로다
-      const check: PressCheck | null = opts?.regenerate ? null : { cancelled: false, asking: false }
+      // MCP 주문은 앱 화면을 누른 것이 아니라, 그사이 누른 알림 단추로 말없이 그만두지 않는다
+      const check: PressCheck | null = opts?.regenerate || order ? null : { cancelled: false, asking: false }
       if (check) pressChecks.add(check)
       try {
         // 프롬프트가 토큰 한도를 넘으면 뒷부분이 잘린다 — 누른 순간에만 묻는다 (이미 대기열에 들어간 배치·이어서 생성·
         // 프로젝트 배치는 묻지 않는다). 다시 생성은 이미 한 번 보낸 문장이라 묻지 않는다
-        if (!opts?.regenerate && !useTokenWarn.getState().off) {
+        if (order && !opts?.regenerate) {
+          // MCP: "다시 묻지 않기"와 상관없이 세고, 넘거나 셀 수 없으면 보내지 않는다
+          const counted = await withTimeout(
+            mcpTokenOverflow(built).then((v) => ({ v })),
+            MCP_TOKEN_CHECK_MS
+          )
+          if (!counted || counted.v === 'unknown') {
+            cancelled = true
+            fail('토큰 수를 확인하지 못해 보내지 않았습니다. 잠시 뒤 다시 요청하세요.')
+          } else if (counted.v) {
+            cancelled = true
+            fail(tokenOverflowMessage(counted.v))
+          }
+        } else if (!opts?.regenerate && !useTokenWarn.getState().off) {
           const overflow = await withTimeout(tokenOverflow(built), TOKEN_CHECK_MS)
           if (check?.cancelled) cancelled = true
-          else if (overflow && order) {
-            cancelled = true
-            fail(tokenOverflowMessage(overflow))
-          }
           else if (overflow) {
             if (check) check.asking = true
             if (!(await askTokenLimit(tokenOverflowMessage(overflow)))) cancelled = true
