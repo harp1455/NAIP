@@ -61,17 +61,17 @@ export const tools = {
   ],
   get_character: ['캐릭터 하나의 칸 전체와 변형 그룹(옷·표정·포즈 등, 항목 id 포함), 표본 캡션을 읽습니다. ' + CAPTION, { id }],
   save_characters: [
-    '라이브러리 캐릭터를 한 번의 앱 승인으로 만들거나 고칩니다 (1~32명). id가 있으면 그 캐릭터의 준 칸만 바꾸고, 없으면 name으로 새로 만듭니다. 빈 문자열은 칸 지우기. variations를 주면 그 캐릭터의 변형 그룹 전체를 바꿉니다 (기존 그룹·항목 id를 주면 순서 자리를 이어 감). 앱에서 되돌리기 알림이 뜹니다. ' +
+    '라이브러리 캐릭터를 한 번의 앱 승인으로 만들거나 고칩니다 (1~32명). id가 있으면 그 캐릭터의 준 칸만 바꾸고, 없으면 name으로 새로 만듭니다. 빈 문자열은 칸 지우기. variations를 주면 그 캐릭터의 변형 그룹 전체를 바꿉니다 (기존 그룹·항목 id를 주면 순서 자리를 이어 감). V5 Full (Medium)은 캐릭터 negative도 보내지 않습니다(저장은 됨). 앱에서 되돌리기 알림이 뜹니다. ' +
       CAPTION,
     { characters: z.array(character).min(1).max(32) },
     true
   ],
   get_cast: [
-    '프롬프트 화면의 출연 슬롯(보내는 순서, 켜짐, 고정 캐릭터 또는 뽑기 후보, 위치, 문제), 뽑기 설정, 모델이 받는 캐릭터 수(V5 32, V4.x 6)와 위치 방식(V5 자유 0~1, V4.x 5×5 칸), 상호작용 태그 짝 확인을 읽습니다.',
+    '프롬프트 화면의 출연 슬롯(보내는 순서, 켜짐, 고정 캐릭터 또는 뽑기 후보, 위치, 문제), 뽑기 설정, 모델이 받는 캐릭터 수(V5 32, V4.x 6)와 위치 방식(V5 자유 0~1, V4.x 5×5 칸), 상호작용 태그 짝 확인(켜진 고정 슬롯 기준)을 읽습니다.',
     {}
   ],
   set_cast: [
-    '출연 슬롯을 한 번의 앱 승인으로 바꿉니다. slots 순서 = 보내는 순서. 고정 슬롯 {character: id 또는 이름(없으면 folderId 폴더에 새로 만듦), base/additional/detail/negative(라이브러리 캐릭터에 저장), center, enabled}, 뽑기 슬롯 {mode random|sequential|chance, candidates [{character|folderId, weight}], chance(%), wrap}. 지금 슬롯의 id를 주면 그 슬롯을 고치고 순차 자리를 이어 갑니다. append=false(기본)는 슬롯 전체를 바꾸고 []는 모두 내리기, append=true는 준 것만 더하거나 고칩니다. options {allowDuplicates, scope image|batch, perScene, autoCountTags}. center {x,y} 0~1, V4.x는 가까운 칸으로 맞춤, null은 AI 선택. 앱에서 되돌리기 알림이 뜹니다. ' +
+    '출연 슬롯을 한 번의 앱 승인으로 바꿉니다. slots 순서 = 보내는 순서. 고정 슬롯 {character: id 또는 이름(없으면 folderId 폴더에 새로 만듦), base/additional/detail/negative(라이브러리 캐릭터에 저장), center, enabled}, 뽑기 슬롯 {mode random|sequential|chance, candidates [{character|folderId, weight}], chance(%), wrap}. 지금 슬롯의 id를 주면 그 슬롯을 고치고 순차 자리를 이어 갑니다. append=false(기본)는 슬롯 전체를 바꾸고 []는 모두 내리기, append=true는 준 것만 고치고(제자리) 새 슬롯은 뒤에 더합니다. options {allowDuplicates, scope image|batch, perScene, autoCountTags}. center {x,y} 0~1, V4.x는 가까운 칸으로 맞춤, null은 AI 선택. 앱에서 되돌리기 알림이 뜹니다 (슬롯과 함께 이 요청이 고친 칸·만든 캐릭터도). ' +
       CAPTION,
     {
       slots: z.array(slot).max(32).optional(),

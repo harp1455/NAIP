@@ -1,4 +1,18 @@
-import { check, id, idOrNull, integer, name, number, optionalText, page, requireIdle, short, unchanged, type Handler } from './mcpCore'
+import {
+  check,
+  id,
+  idOrNull,
+  integer,
+  name,
+  number,
+  optionalText,
+  page,
+  requireIdle,
+  short,
+  storageReady,
+  unchanged,
+  type Handler
+} from './mcpCore'
 import {
   composeCaption,
   liveCursorKeys,
@@ -12,6 +26,7 @@ import {
 } from './nai/cast'
 import { modelCapabilities, sentModelFor } from './nai/models'
 import { freePositions, positionFor } from './lib/position'
+import { isRestoring } from './lib/restoring'
 import { slotProblem } from './lib/castSummary'
 import { uid } from './lib/util'
 import { cursorEpochOf, dropSlotCursors, newSlot, useCharacters, type Character, type SlotSetup } from './stores/characters'
@@ -30,6 +45,12 @@ type TextKey = (typeof TEXT)[number]
 const TEXT_LABEL: Record<TextKey, string> = { base: '고정', additional: '가변', detail: '디테일', negative: '네거티브' }
 const SLOT_MODES = ['fixed', 'random', 'sequential', 'chance'] as const
 const MAX_SLOTS = 32
+const RESTORING = '백업 복원 중이거나 앱 저장소를 준비하는 중입니다. 끝난 뒤 다시 요청하세요.'
+
+/** 생성 중에도 되는 쓰기(배치는 출연 사본을 들고 간다) — 복원(스토어를 통째로 바꿈)·저장소 준비 중만 피한다. 승인 앞뒤로 본다 */
+function notRestoring(): void {
+  check(storageReady() && !isRestoring(), RESTORING)
+}
 
 const preview = (v: string, full: boolean): string => (full || v.length <= 120 ? v : v.slice(0, 119) + '…')
 
@@ -131,21 +152,28 @@ function parseVariations(raw: unknown, prev: readonly VariationGroup[]): Variati
   check(Array.isArray(raw) && raw.length <= 30, 'variations는 그룹 30개 이하의 배열입니다.')
   const kinds = VARIATION_KINDS.map((k) => k.value) as string[]
   const modes = VARIATION_MODES.map((m) => m.value) as string[]
+  // 그룹 id는 순서 자리 열쇠·화면 편집 대상, 항목 id는 fixedItemId가 가리키는 것 — 한 요청 안에서 겹치면 안 된다
+  const groupIds = new Set<unknown>()
   return raw.map((g: unknown) => {
     check(g && typeof g === 'object', 'variations의 각 그룹은 객체입니다.')
     const r = g as Record<string, unknown>
     const old = typeof r.id === 'number' ? prev.find((x) => x.id === r.id) : undefined
     check(r.id === undefined || old, '그룹 id ' + String(r.id) + '는 이 캐릭터에 없습니다. 새 그룹은 id를 빼세요.')
+    check(r.id === undefined || !groupIds.has(r.id), '같은 그룹 id ' + String(r.id) + '를 두 번 줄 수 없습니다.')
+    groupIds.add(r.id)
     check(typeof r.kind === 'string' && kinds.includes(r.kind), 'kind는 ' + kinds.join(', ') + ' 중 하나입니다.')
     check(typeof r.mode === 'string' && modes.includes(r.mode), 'mode는 ' + modes.join(', ') + ' 중 하나입니다.')
     check(optionalText(r.name, 60), '그룹 name은 60자 이하입니다.')
     check(r.perBatch === undefined || typeof r.perBatch === 'boolean')
     check(Array.isArray(r.items) && r.items.length <= 200, 'items는 200개 이하의 배열입니다.')
+    const itemIds = new Set<unknown>()
     const items: VariationItem[] = r.items.map((it: unknown) => {
       check(it && typeof it === 'object', 'items의 각 항목은 객체입니다.')
       const x = it as Record<string, unknown>
       const was = typeof x.id === 'number' ? old?.items.find((i) => i.id === x.id) : undefined
       check(x.id === undefined || was, '항목 id ' + String(x.id) + '는 이 그룹에 없습니다. 새 항목은 id를 빼세요.')
+      check(x.id === undefined || !itemIds.has(x.id), '같은 항목 id ' + String(x.id) + '를 두 번 줄 수 없습니다.')
+      itemIds.add(x.id)
       check(typeof x.prompt === 'string' && x.prompt.length <= 2000, '항목 prompt는 2000자 이하 문자열입니다 (빈 문자열은 "없음").')
       check(optionalText(x.label, 60), '항목 label은 60자 이하입니다.')
       check(x.weight === undefined || number(x.weight, 0, 1000), 'weight는 0~1000입니다.')
@@ -250,8 +278,10 @@ const saveCharacters: Handler = async (a, { ask }) => {
   const edits = a.characters.map(parseEdit)
   const ids = edits.flatMap((e) => (e.id === undefined ? [] : [e.id]))
   check(new Set(ids).size === ids.length, '같은 캐릭터를 두 번 고칠 수 없습니다.')
+  notRestoring()
   const verify = unchanged(() => useCharacters.getState().characters, () => useCharacters.getState().folders)
   await ask('캐릭터 라이브러리 변경 · 빈 문자열은 지우기\n' + edits.flatMap(editLines).join('\n'))
+  notRestoring()
   verify()
   const before = new Map(useCharacters.getState().characters.map((c) => [c.id, c]))
   const out = edits.map((e) => {
@@ -287,11 +317,14 @@ function currentModel(): string {
   return sentModelFor(usePrompt.getState().params.model, !!(src.image && src.mask))
 }
 
-/** 상호작용 태그 짝 확인 — source#X에 target#X가, mutual#X가 두 캐릭터 이상에 있는지 (켜진 고정 슬롯 기준) */
+/**
+ * 상호작용 태그 짝 확인 — source#X에 target#X가, mutual#X가 두 캐릭터 이상에 있는지 (켜진 고정 슬롯 기준).
+ * 가중치(1.3::…::)·괄호({…} […] (…))로 감싼 태그도 찾는다
+ */
 export function interactionNotes(captions: readonly { name: string; caption: string }[]): string[] {
   const found = new Map<string, Map<string, Set<string>>>()
   for (const { name: who, caption } of captions) {
-    for (const m of caption.matchAll(/(?:^|[,\n])\s*(source|target|mutual)#([^,\n]+)/gi)) {
+    for (const m of caption.matchAll(/(?:^|[,\n])\s*(?:-?[\d.]+::)?[[{(\s]*(source|target|mutual)#([^,\n:\]})]+)/gi)) {
       const role = m[1].toLowerCase()
       const act = m[2].trim().toLowerCase()
       if (!found.has(act)) found.set(act, new Map())
@@ -302,9 +335,9 @@ export function interactionNotes(captions: readonly { name: string; caption: str
   }
   const notes: string[] = []
   for (const [act, roles] of found) {
-    if (roles.has('source') && !roles.has('target')) notes.push(`source#${act}에 짝인 target#${act}가 다른 슬롯에 없습니다.`)
-    if (roles.has('target') && !roles.has('source')) notes.push(`target#${act}에 짝인 source#${act}가 다른 슬롯에 없습니다.`)
-    if (roles.has('mutual') && roles.get('mutual')!.size < 2) notes.push(`mutual#${act}가 한 캐릭터에만 있습니다.`)
+    if (roles.has('source') && !roles.has('target')) notes.push(`source#${act}에 짝인 target#${act}가 켜진 고정 슬롯에 없습니다.`)
+    if (roles.has('target') && !roles.has('source')) notes.push(`target#${act}에 짝인 source#${act}가 켜진 고정 슬롯에 없습니다.`)
+    if (roles.has('mutual') && roles.get('mutual')!.size < 2) notes.push(`mutual#${act}가 켜진 고정 슬롯의 한 캐릭터에만 있습니다.`)
   }
   return notes
 }
@@ -316,6 +349,15 @@ function candidateView(c: SlotCandidate): Record<string, unknown> {
     : { folderId: c.id, name: folderName(c.id), weight: c.weight }
 }
 
+/** 짝 확인에 쓸 캡션 — 고정 변형은 고른 항목, 나머지 켜진 변형 그룹은 모든 항목 (어느 항목이 뽑혀도 짝을 찾게) */
+function tagCaption(c: Character): string {
+  const picked = c.variations.flatMap((g) => {
+    if (g.mode === 'off' || !g.items.length) return []
+    return g.mode === 'fixed' ? [g.items.find((i) => i.id === g.fixedId) ?? g.items[0]] : g.items
+  })
+  return composeCaption(c, picked)
+}
+
 function castView(): Record<string, unknown> {
   const s = useCharacters.getState()
   const model = currentModel()
@@ -323,7 +365,7 @@ function castView(): Record<string, unknown> {
   const on = s.slots.filter((x) => x.enabled)
   const fixedCaptions = on.flatMap((x) => {
     const c = x.mode === 'fixed' ? s.characters.find((ch) => ch.id === x.charId) : undefined
-    return c ? [{ name: c.name, caption: sampleCaption(c) }] : []
+    return c ? [{ name: c.name, caption: tagCaption(c) }] : []
   })
   const notes = interactionNotes(fixedCaptions)
   if (on.length > caps.maxCharacters) notes.push(`켜진 슬롯 ${on.length}개 중 이 모델은 앞 ${caps.maxCharacters}개만 보냅니다.`)
@@ -407,7 +449,10 @@ function parseSlot(raw: unknown, prevSlots: readonly CastSlot[], model: string):
     check(r.candidates === undefined, '고정 슬롯에는 candidates 대신 character를 주세요.')
     if (r.character === undefined) {
       check(prev?.mode === 'fixed' && prev.charId !== null, '고정 슬롯에는 character(캐릭터 id 또는 이름)가 필요합니다.')
-      return { slot, ...(Object.keys(texts).length ? { texts } : {}) }
+      if (!Object.keys(texts).length) return { slot }
+      const cid = prev.charId
+      check(useCharacters.getState().characters.some((c) => c.id === cid), '이 슬롯의 캐릭터가 라이브러리에 없습니다. character로 캐릭터를 주세요.')
+      return { slot, texts }
     }
     const cid = resolveCharacter(r.character)
     if (cid === undefined) {
@@ -475,6 +520,16 @@ function slotLine(p: SlotPlan, i: number): string {
   return `${i + 1}. ${who}${where}${x.enabled ? '' : ' (꺼짐)'}${texts}`
 }
 
+/** 바뀐 뒤 슬롯 자리 (0부터) — append는 고친 슬롯이 제자리, 새 슬롯이 뒤에 붙는다 */
+function slotPositions(plans: readonly SlotPlan[], prev: readonly CastSlot[], append: boolean): number[] {
+  let next = prev.length
+  return plans.map((p, i) => {
+    if (!append) return i
+    const at = prev.findIndex((x) => x.id === p.slot.id)
+    return at >= 0 ? at : next++
+  })
+}
+
 /** 바뀐 슬롯 설정 — 같은 id로 남고 뜻이 같은 순차 슬롯의 순서 자리만 이어 간다 (나머지는 처음부터, 기억은 해 둔다) */
 function keptCursorKeys(prev: readonly CastSlot[], prevOpt: CastOptions, next: readonly CastSlot[], nextOpt: CastOptions): Set<string> {
   const before = liveCursorKeys(prev, [], prevOpt)
@@ -501,22 +556,30 @@ const setCast: Handler = async (a, { ask }) => {
   check(new Set(ids).size === ids.length, '같은 슬롯 id를 두 번 줄 수 없습니다.')
   // 같은 캐릭터를 다른 칸 내용으로 두 번 고치지 않게
   const textBy = new Map<string, string>()
+  // 새로 만들 캐릭터의 칸 — 같은 새 이름이 여러 슬롯에 있으면 칸을 준 슬롯의 것으로 만든다
+  const newTexts = new Map<string, Partial<Record<TextKey, string>>>()
   for (const p of plans ?? []) {
     if (!p.texts || !Object.keys(p.texts).length) continue
     const keyOf = p.create ? 'new:' + p.create : 'id:' + p.slot.charId
     const json = JSON.stringify(p.texts)
     check(!textBy.has(keyOf) || textBy.get(keyOf) === json, '같은 캐릭터의 칸을 슬롯마다 다르게 고칠 수 없습니다.')
     textBy.set(keyOf, json)
+    if (p.create) newTexts.set(p.create, p.texts)
   }
   const options = parseOptions(a.options, s.options)
-  const kept = a.append ? s.slots.filter((x) => !(plans ?? []).some((p) => p.slot.id === x.id)) : []
-  const nextLen = kept.length + (plans ?? s.slots).length
+  const append = a.append === true
+  const positions = plans ? slotPositions(plans, s.slots, append) : []
+  const added = positions.filter((at) => at >= s.slots.length).length
+  const nextLen = !plans ? s.slots.length : append ? s.slots.length + added : plans.length
   check(nextLen <= MAX_SLOTS, '슬롯은 32개까지입니다.')
 
-  const lines = plans ? plans.map(slotLine) : []
+  const lines = (plans ?? [])
+    .map((p, i) => ({ at: positions[i], line: slotLine(p, positions[i]) }))
+    .sort((x, y) => x.at - y.at)
+    .map((x) => x.line)
   const caps = modelCapabilities(model)
   const head = plans
-    ? (a.append ? '출연 슬롯 더하기·고치기' : '출연 슬롯 바꾸기 (지금 슬롯 ' + s.slots.length + '개 → ' + nextLen + '개)')
+    ? (append ? '출연 슬롯 더하기·고치기' : '출연 슬롯 바꾸기 (지금 슬롯 ' + s.slots.length + '개 → ' + nextLen + '개)')
     : '뽑기 설정 바꾸기'
   const optLine = options
     ? '\n뽑기 설정: ' +
@@ -539,6 +602,7 @@ const setCast: Handler = async (a, { ask }) => {
     cursors: Object.fromEntries(Object.entries(st.cursors ?? {}).filter(([k]) => k.startsWith('slot:'))),
     epoch: cursorEpochOf(st)
   }
+  const libBefore = new Map(st.characters.map((c) => [c.id, c]))
   const created: { id: number; name: string }[] = []
   const updated: { id: number; name: string; before: Record<string, string> }[] = []
   const madeBy = new Map<string, number>()
@@ -547,13 +611,14 @@ const setCast: Handler = async (a, { ask }) => {
     if (p.create) {
       let cid = madeBy.get(p.create)
       if (cid === undefined) {
-        cid = applyEdit({ name: p.create, folderId, texts: p.texts ?? {} })
+        cid = applyEdit({ name: p.create, folderId, texts: newTexts.get(p.create) ?? {} })
         madeBy.set(p.create, cid)
         created.push({ id: cid, name: p.create })
       }
       p.slot = { ...p.slot, charId: cid }
     } else if (p.texts && Object.keys(p.texts).length && p.slot.charId !== null && !updated.some((u) => u.id === p.slot.charId)) {
-      const old = useCharacters.getState().characters.find((c) => c.id === p.slot.charId)!
+      const old = libBefore.get(p.slot.charId)
+      check(old, '이 슬롯의 캐릭터가 라이브러리에 없습니다. character로 캐릭터를 주세요.')
       const changed = TEXT.filter((k) => p.texts![k] !== undefined && p.texts![k] !== old[k])
       if (changed.length) {
         applyEdit({ id: old.id, texts: p.texts })
@@ -561,14 +626,35 @@ const setCast: Handler = async (a, { ask }) => {
       }
     }
   }
-  const nextSlots = plans ? [...kept, ...plans.map((p) => p.slot)] : st.slots
+  let nextSlots = st.slots
+  if (plans && append) {
+    // 고친 슬롯은 제자리 (슬롯 순서 = 보내는 순서), 새 슬롯만 뒤에
+    const edited = new Map(plans.map((p) => [p.slot.id, p.slot]))
+    const fresh = plans.filter((p) => !st.slots.some((x) => x.id === p.slot.id)).map((p) => p.slot)
+    nextSlots = [...st.slots.map((x) => edited.get(x.id) ?? x), ...fresh]
+  } else if (plans) nextSlots = plans.map((p) => p.slot)
   const nextOptions = options ?? st.options
   useCharacters.setState((now) => ({
     slots: nextSlots,
     options: nextOptions,
     cursors: dropSlotCursors(now, keptCursorKeys(before.slots, before.options, nextSlots, nextOptions))
   }))
-  toast('AI가 출연 슬롯을 바꿨습니다', false, { label: '되돌리기', run: () => useCharacters.getState().restoreSlotSetup(before) })
+  // 되돌리기는 슬롯과 함께 이 요청이 고친 칸·만든 캐릭터도 — 그 뒤 앱에서 또 고친 캐릭터는 둔다
+  const touched = new Set([...created.map((c) => c.id), ...updated.map((u) => u.id)])
+  const written = useCharacters.getState().characters.filter((c) => touched.has(c.id))
+  toast('AI가 출연 슬롯을 바꿨습니다', false, {
+    label: '되돌리기',
+    run: () => {
+      const now = useCharacters.getState()
+      for (const w of written) {
+        if (now.characters.find((c) => c.id === w.id) !== w) continue
+        const old = libBefore.get(w.id)
+        if (old) now.saveCharacter(old)
+        else now.deleteCharacter(w.id)
+      }
+      useCharacters.getState().restoreSlotSetup(before)
+    }
+  })
   const view = castView()
   const notes = [...(view.notes as string[])]
   if (!nextOptions.allowDuplicates) {
@@ -606,12 +692,14 @@ const saveCastSet: Handler = async (a, { ask }) => {
   check(a.name === undefined || name(a.name, 60), 'name은 1~60자입니다.')
   const target = a.overwriteId === undefined ? undefined : s.castSets.find((x) => x.id === a.overwriteId)
   check(a.overwriteId === undefined || target, '그 id의 출연 세트가 없습니다.')
+  notRestoring()
   const verify = unchanged(() => useCharacters.getState().castSets, () => useCharacters.getState().slots)
   await ask(
     target
       ? `출연 세트 「${target.name}」을(를) 지금 슬롯 ${s.slots.length}개로 덮어씁니다. 앱의 알림에서만 되돌릴 수 있습니다.`
       : `지금 슬롯 ${s.slots.length}개를 새 출연 세트 「${String(a.name).trim()}」로 저장합니다.`
   )
+  notRestoring()
   verify()
   const sid = target ? s.saveCastSet(target.name, target.id) : s.saveCastSet(String(a.name))
   if (target) toast(`「${target.name}」을(를) 지금 슬롯으로 바꿨습니다`, false, { label: '되돌리기', run: () => useCharacters.getState().putCastSet(target) })
@@ -641,8 +729,10 @@ const resetSequence: Handler = async (a, { ask }) => {
   const s = useCharacters.getState()
   const keys = (a.slotIds as number[] | undefined)?.map((x) => `slot:${x}`)
   check(!keys || keys.every((k) => s.slots.some((x) => `slot:${x.id}` === k)), '지금 슬롯에 없는 id가 있습니다.')
+  notRestoring()
   const verify = unchanged(() => useCharacters.getState().slots)
   await ask(keys ? `순차 슬롯 ${keys.length}개를 다음 배치에 첫 후보부터 뽑습니다.` : '모든 순차 슬롯·변형 그룹을 다음 배치에 처음부터 뽑습니다.')
+  notRestoring()
   verify()
   useCharacters.getState().resetCursors(keys)
   return { data: { reset: keys ? keys.length : 'all' } }

@@ -94,17 +94,13 @@ async function listen() {
               job.asking ||
               !msg.quote ||
               !/^[a-f0-9]{24}$/.test(msg.ask) ||
-              !Number.isSafeInteger(msg.deadline)
+              !(Number.isSafeInteger(msg.ttl) || Number.isSafeInteger(msg.deadline))
             )
               return
             job.asking = true
-            void requestApproval(
-              server.server,
-              job.requestId,
-              job.abort.signal,
-              Math.min(job.expires, msg.deadline),
-              msg.quote
-            ).then((value) => {
+            // 앱이 남은 시간(ttl)을 주면 PC 시계로 마감을 잡는다 (기기 시계가 달라도 승인 창이 짧아지지 않게)
+            const until = Number.isSafeInteger(msg.ttl) ? Date.now() + Math.min(Math.max(msg.ttl, 0), 120000) : msg.deadline
+            void requestApproval(server.server, job.requestId, job.abort.signal, Math.min(job.expires, until), msg.quote).then((value) => {
               job.asking = false
               if (pending === job && socket === peer && socket.readyState === WebSocket.OPEN)
                 socket.send(JSON.stringify({ answer: msg.ask, value }))

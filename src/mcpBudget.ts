@@ -36,6 +36,11 @@ export class McpBudget {
   readonly images: number[] = []
   /** 보내기 전에 앱이 그만둔 이유 (토큰 초과·저장 공간·예약 없음 등 앱이 만든 말) */
   reason?: string
+  /** 이 주문의 배치가 끝났을 때의 장수 — 뒤에 이어 도는 대기열(앱에서 누른 배치)과 섞지 않는다 */
+  result?: { done: number; failed: number; error: boolean }
+  private settle!: () => void
+  /** 이 주문의 배치가 끝나면(대기열의 다음 배치를 기다리지 않고) 풀린다 */
+  readonly finished = new Promise<void>((resolve) => (this.settle = resolve))
   private granted = 0
   private charged = new Map<string, number>()
   estimate = 0
@@ -44,6 +49,11 @@ export class McpBudget {
     private cap: number,
     private sameAccount: () => boolean
   ) {}
+  finish(result: { done: number; failed: number; error: boolean }) {
+    if (this.result) return
+    this.result = result
+    this.settle()
+  }
   private stop(state: Receipt, message: string): never {
     this.state = state
     throw new BudgetStop(message)
@@ -83,7 +93,8 @@ export class McpBudget {
       if (quote.cost > 0 && !this.approver.ready())
         this.stop('unavailable', '이 AI 클라이언트는 MCP 승인 창을 지원하지 않아 유료 생성을 중단했습니다.')
       if (quote.cost === 0 || this.estimate <= this.granted) {
-        this.state = quote.cost === 0 ? 'free' : 'approved'
+        // 한 번이라도 유료로 승인했거나 매긴 장이 있으면 남은 장이 무료여도 '승인됨'으로 남긴다
+        this.state = quote.cost === 0 && prior === 0 && this.granted === 0 ? 'free' : 'approved'
         this.charged.set(key, next)
         return
       }

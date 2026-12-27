@@ -36,10 +36,10 @@ export const tools = {
     true
   ],
   apply_result: [
-    '결과 기록 한 장의 생성 설정을 메인 화면에 적용합니다 (앱의 "설정 적용"과 같음, 앱 승인 한 번, 되돌리기 알림). parts: prompt(고정·가변·디테일), scene(씬 프롬프트를 디테일·네거티브 끝에 덧붙임), negative, chars(출연 슬롯), model, size, sampling(steps·CFG·rescale·샘플러·노이즈), quality(퀄리티 태그·UC 프리셋·배경 투명), seed, vibes. 생략하면 앱 기본(시드·바이브·씬 제외, 뽑기 슬롯이 있으면 캐릭터 제외). castFrom: plan(그때 출연 설정 그대로) 또는 image(이 그림의 캐릭터를 고정 슬롯으로, 없는 캐릭터는 새로 만듦). presetName을 주면 결과를 새 프리셋으로 저장. 생성하지 않습니다.',
+    '결과 기록 한 장의 생성 설정을 메인 화면에 적용합니다 (앱의 "설정 적용"과 같음, 앱 승인 한 번, 되돌리기 알림). parts: prompt(고정·가변·디테일), scene(씬 프롬프트를 디테일·네거티브 끝에 덧붙임), negative(네거티브 — quality를 고르지 않아도 UC 프리셋은 그 그림대로 바뀜), chars(출연 슬롯), model, size, sampling(steps·CFG·rescale·샘플러·노이즈), quality(퀄리티 태그·UC 프리셋·배경 투명), seed. 결과 기록에는 바이브가 남지 않아 바이브는 되살리지 않습니다. 생략하면 앱 기본(시드·씬 제외, 뽑기 슬롯이 있으면 캐릭터 제외). castFrom: plan(그때 출연 설정 그대로, 슬롯 설정이 남은 기록만) 또는 image(이 그림의 캐릭터를 고정 슬롯으로, 없는 캐릭터는 새로 만듦). presetName을 주면 결과를 새 프리셋으로 저장. 결과의 params·estimatedAnlas를 확인하세요. 생성하지 않습니다.',
     {
       id,
-      parts: z.array(z.enum(['prompt', 'scene', 'negative', 'chars', 'model', 'size', 'sampling', 'quality', 'seed', 'vibes'])).min(1).max(10).optional(),
+      parts: z.array(z.enum(['prompt', 'scene', 'negative', 'chars', 'model', 'size', 'sampling', 'quality', 'seed'])).min(1).max(9).optional(),
       castFrom: z.enum(['plan', 'image']).optional(),
       presetName: z.string().trim().min(1).max(60).optional()
     },

@@ -336,6 +336,44 @@ describe('set_references approval and effects', () => {
     expect(vibeOf(1).infoExtracted).toBe(0.5)
   })
 
+  it('vibe value changes also warn that asset projects use them (and may re-encode)', async () => {
+    useRefs.setState({ vibes: [vibe(1), vibe(2, { enabled: false })] })
+    const { ask, c } = ctx()
+    let d = await call('set_references', { vibes: [{ id: 1, strength: 0.3 }] }, c)
+    expect(ask.mock.calls[0][0]).toMatch(/에셋 프로젝트가 이 레퍼런스·바이브를 골라 두었으면/)
+    expect(d.notes.join('\n')).toMatch(/에셋 프로젝트/)
+    expect(ask.mock.calls[0][0]).not.toMatch(/프로젝트 생성 때 인코딩/)
+    d = await call('set_references', { vibes: [{ id: 2, infoExtracted: 0.42 }] }, c)
+    expect(ask.mock.calls[1][0]).toMatch(/에셋 프로젝트/)
+    expect(ask.mock.calls[1][0]).toMatch(/프로젝트 생성 때 인코딩합니다 \(바이브마다 2 Anlas\)/)
+    // 켜기만 바꾸면 프로젝트(꺼 둔 것도 골라 씀)에는 미치지 않는다
+    await call('set_references', { vibes: [{ id: 2, enabled: true }] }, c)
+    expect(ask.mock.calls[2][0]).not.toMatch(/에셋 프로젝트/)
+  })
+
+  it('V5 screen: a vibe without its original takes any V4·V4.5 encoded value, shows them per model, and names the models it works on', async () => {
+    model(V5)
+    const V4 = 'nai-diffusion-4-full'
+    useRefs.setState({
+      vibes: [vibe(1, { image: '', infoExtracted: 0.7, encodings: { [vibeKey(V4, 0.5)]: 'E', [vibeKey(V45, 0.7)]: 'E', [vibeKey(V45, 0.2)]: 'E' } })]
+    })
+    const list = await call('list_references', {})
+    expect(byId(list.vibes, 1)).toMatchObject({ encodedValues: [], encodedByModel: { [V4]: [0.5], [V45]: [0.2, 0.7] } })
+    const { ask, c } = ctx()
+    await expect(refHandlers.set_references({ vibes: [{ id: 1, infoExtracted: 0.9 }] }, c)).rejects.toThrow(/원본 그림이 없어/)
+    const d = await call('set_references', { vibes: [{ id: 1, infoExtracted: 0.5 }] }, c)
+    expect(vibeOf(1).infoExtracted).toBe(0.5)
+    const summary = ask.mock.calls[0][0]
+    expect(summary).toMatch(/「바이브 1」 바이브는 원본이 없어 정보 추출 0\.5로는 V4 Full에서만 생성할 수 있습니다/)
+    expect(d.notes.join('\n')).toMatch(/V4 Full에서만/)
+  })
+
+  it('V4.5 screen does not add per-model values', async () => {
+    useRefs.setState({ vibes: [vibe(1, { encodings: { [vibeKey(V45, 1)]: 'E' } })] })
+    const d = await call('list_references', {})
+    expect(byId(d.vibes, 1).encodedByModel).toBeUndefined()
+  })
+
   it('only=true keeps just the listed ones on, per given list', async () => {
     useRefs.setState({
       vibes: [vibe(1), vibe(2)],

@@ -119,6 +119,22 @@ describe('MCP generation budget', () => {
     await expect(f.send()).rejects.toThrow(BudgetStop)
     expect(f.b.state).toBe('limit')
   })
+  it('stays approved after a paid approval even when the rest turns free', async () => {
+    const f = fixture()
+    f.deplete()
+    await f.send('image0', 2)
+    expect(f.b.state).toBe('approved')
+    // 남은 장의 값이 0으로 매겨져도 이미 유료로 승인한 주문이다
+    await f.b.check('image1', f.ctrl.signal, f.read, () => ({ model: 'nai-diffusion-5-full', width: 1024, height: 1024, steps: 28, count: 1, cost: 0, next: 0 }))
+    expect(f.b.state).toBe('approved')
+  })
+  it('settles finished once with the first result', async () => {
+    const f = fixture()
+    f.b.finish({ done: 1, failed: 0, error: false })
+    f.b.finish({ done: 9, failed: 9, error: true })
+    await f.b.finished
+    expect(f.b.result).toEqual({ done: 1, failed: 0, error: false })
+  })
   it('rejects over-budget combinations of encoding and image costs', async () => {
     const f = fixture(6)
     await f.b.check('vibe0', f.ctrl.signal, f.read, () => ({

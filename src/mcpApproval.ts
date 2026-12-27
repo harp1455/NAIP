@@ -57,7 +57,8 @@ export function approvalControl() {
             call.addEventListener('abort', cancel, { once: true })
             signal.addEventListener('abort', cancel, { once: true })
             try {
-              ws.send(JSON.stringify({ parent, ask: id, quote, deadline }))
+              // ttl: 남은 ms — PC 서버는 자기 시계로 마감을 다시 잡는다 (deadline은 1.2 서버용)
+              ws.send(JSON.stringify({ parent, ask: id, quote, deadline, ttl: Math.max(0, deadline - Date.now()) }))
             } catch {
               finish('unavailable')
             }

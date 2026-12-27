@@ -43,6 +43,7 @@ import { useGeneration } from '../src/stores/generation'
 import { usePrompt, usePromptUndo, type Params, type PromptPreset } from '../src/stores/prompt'
 import { useRecentPrompts } from '../src/stores/recentPrompts'
 import { useToast } from '../src/stores/toast'
+import { tools } from '../mcp/tools.mjs'
 
 const PARAMS: Params = {
   model: 'nai-diffusion-4-5-full',
@@ -387,7 +388,7 @@ describe('save_fragment', () => {
     await expect(call('save_fragment', { name: '<x>', content: '' }, c)).rejects.toThrow('이름')
     await expect(call('save_fragment', { name: '*seq', content: '' }, c)).rejects.toThrow('*로 시작')
     await expect(call('save_fragment', { name: 'a/b', content: '' }, c)).rejects.toThrow('이름')
-    await expect(call('save_fragment', { name: 'x', content: 'y'.repeat(8001) }, c)).rejects.toThrow('8000')
+    await expect(call('save_fragment', { name: 'x', content: 'y'.repeat(500_001) }, c)).rejects.toThrow('500000')
     await expect(call('save_fragment', { name: 'x', folderId: 9, content: '' }, c)).rejects.toThrow('없는 폴더')
     await expect(call('save_fragment', { id: 555, name: 'x', content: '' }, c)).rejects.toThrow('없는 조각')
     await expect(call('save_fragment', { name: 'HAIR', folderId: 1, content: 'x' }, c)).rejects.toThrow('같은 경로')
@@ -429,6 +430,47 @@ describe('delete_fragment', () => {
     expect(summary).toContain('<eyes>는 이제 <머리/eyes>를 부릅니다')
     expect(useFragments.getState().fragments.map((f) => f.id)).toEqual([101, 103])
     expect(d.deleted).toEqual({ id: 102, name: 'eyes', folderId: null, folder: null, ref: '<eyes>', content: 'blue eyes\ngreen eyes' })
+  })
+
+  it('앱에서 만든 긴 조각(8000자 넘음)도 지운 뒤 돌려받은 내용으로 다시 만들 수 있다', async () => {
+    const long = Array.from({ length: 600 }, (_, i) => `artist:name_${i}, extra tag`).join('\n')
+    expect(long.length).toBeGreaterThan(12_000)
+    useFragments.getState().saveFragment({ name: 'artists', folderId: null, content: long })
+    const made = useFragments.getState().fragments.find((f) => f.name === 'artists')!
+    const c = ctx()
+    const d = await call('delete_fragment', { id: made.id }, c)
+    const deleted = d.deleted as Record<string, unknown>
+    expect(deleted.content).toBe(long)
+    expect(deleted.contentCut).toBeUndefined()
+    expect(summaryOf(c)).not.toContain('다시 만들 수 없습니다')
+    // 서버 스키마와 처리기 모두 받는다
+    const schema = tools.save_fragment[1].content as { safeParse(v: unknown): { success: boolean } }
+    expect(schema.safeParse(long).success).toBe(true)
+    const back = await call('save_fragment', { name: 'artists', content: deleted.content })
+    expect(useFragments.getState().fragments.find((f) => f.id === back.id)?.content).toBe(long)
+  })
+
+  it('돌려줄 수 없을 만큼 긴 조각은 승인 창과 결과에 다시 만들 수 없다고 적고, 내용은 앞부분만 준다', async () => {
+    const huge = 'x, '.repeat(200_000)
+    useFragments.getState().saveFragment({ name: 'huge', folderId: null, content: huge })
+    const made = useFragments.getState().fragments.find((f) => f.name === 'huge')!
+    const c = ctx()
+    const d = await call('delete_fragment', { id: made.id }, c)
+    expect(summaryOf(c)).toContain('AI가 다시 만들 수 없습니다')
+    const deleted = d.deleted as Record<string, unknown>
+    expect(deleted.contentCut).toBe(true)
+    expect((deleted.content as string).length).toBe(500_000)
+    expect((d.notes as string[]).join('\n')).toContain('다시 만들 수 없습니다')
+
+    // 고칠 때도 같다
+    useFragments.getState().saveFragment({ name: 'huge', folderId: null, content: huge })
+    const again = useFragments.getState().fragments.find((f) => f.name === 'huge')!
+    const c2 = ctx()
+    const r = await call('save_fragment', { id: again.id, name: 'huge', content: 'small' }, c2)
+    expect(summaryOf(c2)).toContain('AI가 되돌릴 수 없습니다')
+    expect(summaryOf(c2)).not.toContain('고치기 전 내용은 AI에게 돌려줍니다')
+    expect(r.replaced).toMatchObject({ contentCut: true })
+    expect(((r.replaced as Record<string, unknown>).content as string).length).toBe(500_000)
   })
 
   it('거절하면 지우지 않고, 없는 id는 묻지 않는다', async () => {

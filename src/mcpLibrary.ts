@@ -1,4 +1,5 @@
 import { check, id, idOrNull, integer, name, page, requireIdle, short, unchanged, type Handler } from './mcpCore'
+import { textChange } from './mcpText'
 import { changeLines, paramsView } from './mcpParams'
 import { MODELS } from './nai/constants'
 import { normalizeFragmentPath } from './nai/fragments'
@@ -32,6 +33,11 @@ const RESTORING = '백업 복원 중입니다. 끝난 뒤 다시 요청하세요
 const MODEL_VALUES: readonly string[] = MODELS.map((m) => m.value)
 /** 여러 글을 한 번에 돌려줄 때의 글자 수 합 — WebSocket 한도(3 MiB)를 넘지 않게 */
 const TEXT_BUDGET = 500_000
+/**
+ * 조각 내용 상한 — 앱의 조각 편집 화면은 길이를 막지 않으니, 지우거나 고치기 전에 돌려준 내용을 그대로 다시 저장할 수 있게
+ * 돌려줄 수 있는 만큼(TEXT_BUDGET)까지 받는다. mcp/tools/library.mjs와 같게
+ */
+const FRAGMENT_MAX = TEXT_BUDGET
 /** 토큰 세기를 기다리는 시간 (앱의 요청 한도 44초 안) */
 const COUNT_MS = 30_000
 
@@ -70,7 +76,7 @@ type Texts = Partial<Record<keyof typeof TEXT_LABEL, string>>
 function textLines(before: Texts, after: Texts, keys: readonly (keyof typeof TEXT_LABEL)[]): string[] {
   return keys
     .filter((k) => (before[k] ?? '') !== (after[k] ?? ''))
-    .map((k) => `${TEXT_LABEL[k]}: ${short(blankOr(before[k] ?? ''), 100)} → ${short(blankOr(after[k] ?? ''), 100)}`)
+    .map((k) => `${TEXT_LABEL[k]}: ${textChange(before[k] ?? '', after[k] ?? '')}`)
 }
 
 // ── 프리셋 ──────────────────────────────────────────────────────────
@@ -380,6 +386,14 @@ const listFragments: Handler = async (a) => {
   }
 }
 
+/** 지우거나 고치기 전 내용 — 돌려줄 수 있는 만큼만 (넘으면 앞부분과 contentCut, 그러면 AI가 다시 만들 수 없다) */
+function oldContent(content: string): { content: string; contentCut?: true } {
+  return content.length <= FRAGMENT_MAX ? { content } : { content: short(content, FRAGMENT_MAX), contentCut: true }
+}
+
+const cutText = (content: string): string | null =>
+  content.length > FRAGMENT_MAX ? `내용이 ${content.length}자로 길어 AI에게는 앞부분만 돌려주므로` : null
+
 /** 조각 이름 — 참조 문법(< > | /)과 순차 표시(*)와 겹치지 않게 */
 const BAD_NAME = /[<>|/\r\n]/
 
@@ -389,7 +403,10 @@ const saveFragment: Handler = async (a, { ask }) => {
     name(a.name) && !BAD_NAME.test(a.name) && !a.name.trim().startsWith('*'),
     '조각 이름은 1~100자이고 < > | / 와 줄바꿈을 쓸 수 없으며 *로 시작할 수 없습니다.'
   )
-  check(typeof a.content === 'string' && a.content.length <= 8000, 'content는 8000자 이하 문자열입니다 (한 줄에 선택지 하나).')
+  check(
+    typeof a.content === 'string' && a.content.length <= FRAGMENT_MAX,
+    `content는 ${FRAGMENT_MAX}자 이하 문자열입니다 (한 줄에 선택지 하나).`
+  )
   // 배치는 조각 라이브러리 사본을 들고 가므로 생성 중에도 고칠 수 있다 — 복원(스토어를 통째로 바꿈)만 피한다
   check(!isRestoring(), RESTORING)
   const lib = useFragments.getState()
@@ -440,6 +457,7 @@ const saveFragment: Handler = async (a, { ask }) => {
   if (!lines.length) notes.push(`선택지가 없어 <${path}>는 글자 그대로 보내집니다.`)
 
   const folderName = (fid: number | null): string => lib.folders.find((x) => x.id === fid)?.name ?? '없음'
+  const cut = old ? cutText(old.content) : null
   const summary = old
     ? [
         `조각 수정 · <${oldPath}>`,
@@ -449,7 +467,7 @@ const saveFragment: Handler = async (a, { ask }) => {
           ? [`선택지 ${linesOf(old.content).length}줄 → ${lines.length}줄: ${short(lines.join(' · ') || '(비어 있음)', 200)}`]
           : []),
         '',
-        '앱에서 되돌릴 수 없습니다 (고치기 전 내용은 AI에게 돌려줍니다).'
+        cut ? `앱에서 되돌릴 수 없고, 고치기 전 ${cut} AI가 되돌릴 수 없습니다.` : '앱에서 되돌릴 수 없습니다 (고치기 전 내용은 AI에게 돌려줍니다).'
       ]
     : [`조각 추가 · <${path}>`, `폴더: ${folderName(folderId)}`, `선택지 ${lines.length}줄: ${short(lines.join(' · ') || '(비어 있음)', 200)}`]
   const verify = unchanged(() => useFragments.getState())
@@ -469,8 +487,8 @@ const saveFragment: Handler = async (a, { ask }) => {
       ref: `<${savedPath}>`,
       bareRef: resolveNow(saved.name) === saved.id ? `<${saved.name}>` : null,
       lines: lines.length,
-      ...(old ? { replaced: { name: old.name, folderId: old.folderId, folder: folderOfFragment(old, lib)?.name ?? null, content: old.content } } : {}),
-      notes
+      ...(old ? { replaced: { name: old.name, folderId: old.folderId, folder: folderOfFragment(old, lib)?.name ?? null, ...oldContent(old.content) } } : {}),
+      notes: cut ? [...notes, `고치기 전 ${cut} 되돌릴 수 없습니다.`] : notes
     }
   }
 }
@@ -498,6 +516,8 @@ const deleteFragment: Handler = async (a, { ask }) => {
     const other = lib.fragments.find((x) => x.id === y)
     if (other) notes.push(`<${k}>는 이제 <${fragmentPath(other, lib.folders)}>를 부릅니다.`)
   }
+  const cut = cutText(f.content)
+  if (cut) notes.push(`${cut} 지우면 AI가 다시 만들 수 없습니다.`)
   const verify = unchanged(() => useFragments.getState())
   await ask(
     [
@@ -515,7 +535,7 @@ const deleteFragment: Handler = async (a, { ask }) => {
   const folder = folderOfFragment(f, lib)
   return {
     data: {
-      deleted: { id: f.id, name: f.name, folderId: folder?.id ?? null, folder: folder?.name ?? null, ref: `<${path}>`, content: f.content },
+      deleted: { id: f.id, name: f.name, folderId: folder?.id ?? null, folder: folder?.name ?? null, ref: `<${path}>`, ...oldContent(f.content) },
       notes
     }
   }

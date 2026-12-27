@@ -1,4 +1,5 @@
 import { RequestError } from './mcpLink'
+import { textChange } from './mcpText'
 import { MODELS, NOISE_SCHEDULES, SAMPLERS } from './nai/constants'
 import type { UcPresetIndex } from './nai/types'
 import {
@@ -129,7 +130,8 @@ export function paramsChange(current: Params, a: Record<string, unknown>, inpain
     next[k] = a[k]
   }
   if (a.ucPreset !== undefined) {
-    check(typeof a.ucPreset === 'string' && a.ucPreset in UC_PRESET_NAMES, 'ucPreset은 heavy, light, human_focus, none 중 하나입니다.')
+    // in은 __proto__·constructor 같은 Object 원형 이름도 통과시킨다 — 제 이름만
+    check(typeof a.ucPreset === 'string' && Object.hasOwn(UC_PRESET_NAMES, a.ucPreset), 'ucPreset은 heavy, light, human_focus, none 중 하나입니다.')
     next.ucPreset = UC_PRESET_NAMES[a.ucPreset as UcPresetName]
   }
   // 화면이 막아 둔 칸은 켜지 않는다 (끄거나 기본값으로 두는 것은 된다)
@@ -195,13 +197,15 @@ export function seedView(seed: string): number | null {
   return seed.trim() === '' ? null : Number(seed)
 }
 
-/** 바뀌는 칸만 "이전 → 이후"로 (승인 창 요약) */
+/** 바뀌는 칸만 "이전 → 이후"로 (승인 창 요약). 긴 글은 바뀐 곳과 그 둘레를 보인다 */
 export function changeLines(before: Record<string, unknown>, after: Record<string, unknown>): string[] {
   const out: string[] = []
-  const show = (v: unknown): string => (typeof v === 'string' ? (v.length > 120 ? v.slice(0, 117) + '…' : v) : JSON.stringify(v))
+  const show = (v: unknown): string => (typeof v === 'string' ? v : JSON.stringify(v))
   for (const k of Object.keys(after)) {
     if (JSON.stringify(before[k]) === JSON.stringify(after[k])) continue
-    out.push(`${k}: ${show(before[k] ?? '')} → ${show(after[k])}`)
+    const b = before[k] ?? ''
+    const a = after[k]
+    out.push(`${k}: ` + (typeof b === 'string' && typeof a === 'string' ? textChange(b, a) : `${show(b)} → ${show(a)}`))
   }
   return out
 }

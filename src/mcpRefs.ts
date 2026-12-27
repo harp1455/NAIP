@@ -1,6 +1,6 @@
 import { check, id as isId, name as isName, number, requireIdle, short, unchanged, type Handler } from './mcpCore'
 import { estimateAnlas } from './nai/anlas'
-import { REF_TYPES } from './nai/constants'
+import { MODELS, REF_TYPES } from './nai/constants'
 import { isV5Model, modelCapabilities, sentModelFor, type NaiModelCapabilities } from './nai/models'
 import {
   clampReferenceStrength,
@@ -61,12 +61,24 @@ function context(): Ctx {
   }
 }
 
-/** 이 바이브에 인코딩해 둔 정보 추출값 전부 (모델 무관) */
+/** 이 바이브에 인코딩해 둔 정보 추출값 전부 (모델 무관, 겹침 없이 작은 것부터) */
 function allEncodedValues(v: Pick<Vibe, 'encodings'>): number[] {
-  return Object.keys(v.encodings)
-    .map((k) => Number(k.slice(k.lastIndexOf('|') + 1)))
-    .filter((x) => Number.isFinite(x))
+  return [...new Set(Object.values(encodedByModel(v)).flat())].sort((a, b) => a - b)
 }
+
+/** 모델마다 인코딩해 둔 정보 추출값 (작은 것부터) */
+function encodedByModel(v: Pick<Vibe, 'encodings'>): Record<string, number[]> {
+  const out: Record<string, number[]> = {}
+  for (const k of Object.keys(v.encodings)) {
+    const i = k.lastIndexOf('|')
+    const x = Number(k.slice(i + 1))
+    if (i > 0 && Number.isFinite(x)) (out[k.slice(0, i)] ??= []).push(x)
+  }
+  for (const list of Object.values(out)) list.sort((a, b) => a - b)
+  return out
+}
+
+const modelLabel = (m: string): string => MODELS.find((x) => x.value === m)?.label ?? m
 
 const encodedNow = (v: Vibe, c: Ctx): boolean => !!v.encodings[vibeKey(c.model, v.infoExtracted)]
 
@@ -101,6 +113,8 @@ function vibeView(v: Vibe, c: Ctx): Record<string, unknown> {
     hasOriginal: !!v.image,
     encodedForModel: encoded,
     encodedValues: encodedInfoValues(v, c.model),
+    // V5 화면은 바이브를 보내지 않아 encodedValues가 늘 비어 있다 — 원본 없는 바이브가 고를 수 있는 값은 모델마다
+    ...(c.sendsVibes ? {} : { encodedByModel: encodedByModel(v) }),
     sent,
     willFail: sent && !encoded && !v.image
   }
@@ -425,9 +439,23 @@ const setReferences: Handler = async (a, { ask }) => {
   if (refList.some((p) => p.strength !== undefined && p.strength > max))
     callNotes.push(`강도는 이 모델에서 ${max}까지만 보냅니다 (저장값은 그대로).`)
   if (vibePatches.size && !c.sendsVibes) callNotes.push('V5 모델은 바이브를 보내지 않습니다 — 바꾼 값은 V4·V4.5로 생성할 때 씁니다.')
-  // 프로젝트는 꺼 둔 레퍼런스도 골라 쓰므로 켜기와 이름 말고는 그쪽에도 미친다 (project/batches.ts)
-  if (refList.some((p) => Object.keys(p).some((k) => k !== 'enabled' && k !== 'name')))
-    callNotes.push('에셋 프로젝트가 이 레퍼런스를 골라 두었으면 그 생성에도 바뀐 값을 씁니다.')
+  // 원본이 없으면 그 값을 인코딩해 둔 모델에서만 생성된다 (V5 화면은 어느 모델 것이든 받는다)
+  for (const v of r0.vibes) {
+    const value = vibePatches.get(v.id)?.infoExtracted
+    if (value === undefined || v.image || c.sendsVibes) continue
+    const models = Object.entries(encodedByModel(v))
+      .filter(([, list]) => list.includes(value))
+      .map(([m]) => modelLabel(m))
+    callNotes.push(
+      `「${short(v.name, 40)}」 바이브는 원본이 없어 정보 추출 ${value}로는 ${models.join('·')}에서만 생성할 수 있습니다 (다른 V4·V4.5 모델로는 생성이 멈춤).`
+    )
+  }
+  // 프로젝트는 꺼 둔 레퍼런스·바이브도 골라 쓰므로 켜기와 이름 말고는 그쪽에도 미친다 (project/batches.ts)
+  if ([...refList, ...vibePatches.values()].some((p) => Object.keys(p).some((k) => k !== 'enabled' && k !== 'name')))
+    callNotes.push('에셋 프로젝트가 이 레퍼런스·바이브를 골라 두었으면 그 생성에도 바뀐 값을 씁니다.')
+  // 프로젝트 모델로 그 값을 인코딩해 둔 것이 없으면 프로젝트 생성이 인코딩한다 (원본이 있을 때)
+  if (r0.vibes.some((v) => v.image && vibePatches.get(v.id)?.infoExtracted !== undefined))
+    callNotes.push('정보 추출값을 바꾼 바이브는 프로젝트가 쓰는 모델로 인코딩해 둔 값이 없으면 프로젝트 생성 때 인코딩합니다 (바이브마다 2 Anlas).')
 
   const before = refCosts(c, r0.vibes, r0.charRefs)
   const after = refCosts(c, nextVibes, nextRefs)

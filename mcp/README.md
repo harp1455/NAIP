@@ -37,7 +37,7 @@ claude mcp add --scope user --transport stdio naip -- node "C:\NAIP\mcp\server.m
 | 프리셋·조각 | `list_presets`(R), `apply_preset`·`save_preset`·`undo_prompt`(W), `list_fragments`(R), `save_fragment`·`delete_fragment`(W), `list_recent_prompts`·`count_tokens`(R) |
 | 결과 기록 | `list_results`·`get_result`(R), `preview`(승인 후 JPEG 한 장), `set_favorite`(W), `apply_result`(W: 그 그림의 설정 적용) |
 
-- 모델을 V4.5와 V5 사이로 바꾸면 앱처럼 steps·CFG·샘플러를 그 모델 기본값(V5 23·7·Euler a, V4.5 28·5·Euler a)으로 맞춘 뒤, 같은 요청에서 준 값을 씁니다. V5 Full (Medium)은 steps·샘플러·UC 프리셋·rescale이 고정이고, V5는 variety와 karras 외 노이즈를 받지 않습니다.
+- 모델을 V4.5와 V5 사이로 바꾸면 앱처럼 steps·CFG·샘플러를 그 모델 기본값(V5 23·7·Euler a, V4.5 28·5·Euler a)으로 맞춘 뒤, 같은 요청에서 준 값을 씁니다. V5 Full (Medium)은 steps 14·Euler a·UC Heavy·rescale이 고정이고 네거티브(캐릭터 네거티브 포함)를 보내지 않으며, V5는 variety와 karras 외 노이즈를 받지 않습니다.
 - 캐릭터 캡션은 고정 + 고른 변형 + 가변 + 디테일입니다. `source#동작`·`target#동작`·`mutual#동작`은 각 캐릭터 칸에 그대로 넣고, `get_cast`·`set_cast`가 짝이 없는 태그를 알려 줍니다. `preview_send`로 보낼 문장을 확인하세요.
 - 토큰 수는 무작위 선택의 첫 후보 기준입니다. 프롬프트·캐릭터 이름 등 앱 데이터는 AI에 공유되니 데이터로만 다루게 하세요.
 - `naip_disconnect` 또는 앱 설정에서 끊습니다. 이미 시작한 생성은 앱에서 별도로 멈춰야 합니다. 한 번에 AI 세션 하나, 요청 하나씩 사용하세요. 일반 편집 요청은 45초, AI 승인 창은 최대 2분 동안 유효합니다.
@@ -52,7 +52,7 @@ claude mcp add --scope user --transport stdio naip -- node "C:\NAIP\mcp\server.m
 - `count`는 이번 요청의 장수(1~20), `additional`은 이번 배치에서만 바꿀 가변 프롬프트입니다. 생략하면 화면에 있는 가변 칸을 씁니다. `count` 대신 `sceneIds`(그 씬들의 예약 장수, 합 20장 이하) 또는 `regenerateId`(결과 한 장을 같은 설정·새 시드로, `redraw: true`면 같은 슬롯·변형 설정으로 다시 뽑기)를 줄 수 있습니다. 응답의 `imageIds`가 받은 결과 id입니다. `maxEstimatedAnlas`는 0이면 무료만, 양수면 그 추정 상한 내에서만 승인을 요청합니다. 생략 시 유료 승인을 요청할 수 있습니다. 상한을 높여도 승인이 생략되지 않습니다.
 - 무료 전용 예시 `naip_generate({"count":3,"additional":"blue sky","maxEstimatedAnlas":0})`
 - 유료 전환 허용 예시 `naip_generate({"count":3,"additional":"starry sky"})`
-- 생성 호출은 작업이 끝날 때까지 유지됩니다. 한 번에 도구 하나를 사용합니다. 응답의 `completed`, `done`, `failed`, `billing`을 확인하세요. 거절은 denied, 취소는 cancelled, 만료는 expired, 지원 불가 또는 잘못된 응답은 unavailable, 한도 초과는 limit, 구독 조회 실패는 unknown입니다. 시간 초과 뒤에는 `naip_status`로 먼저 확인하고 자동 재시도하지 마세요.
+- 생성 호출은 그 요청의 배치가 끝날 때까지 유지됩니다(앱에서 뒤에 넣은 대기열은 기다리지 않음). 한 번에 도구 하나를 사용합니다. 500·502·504로 실패한 장은 과금됐을 수 있어 다시 보내지 않고 `failed`로 셉니다. 응답의 `completed`, `done`, `failed`, `billing`을 확인하세요. 거절은 denied, 취소는 cancelled, 만료는 expired, 지원 불가 또는 잘못된 응답은 unavailable, 한도 초과는 limit, 구독 조회 실패는 unknown입니다. 시간 초과 뒤에는 `naip_status`로 먼저 확인하고 자동 재시도하지 마세요.
 - 영구적인 변경, 이미지 전송, 중지는 기존처럼 앱에서 확인합니다. MCP 생성은 토큰 한도를 넘거나 토큰 수를 셀 수 없거나 저장 공간 경고가 나면 보내지 않고, 응답의 `reason`에 앱이 그만둔 이유를 적습니다.
 
 ### AI에서 승인하기

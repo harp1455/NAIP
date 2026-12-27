@@ -114,7 +114,16 @@ const estimate: Handler = async (a) => {
   if (a.sceneIds !== undefined) {
     const { ids } = reservedScenes(a.sceneIds)
     const est = estimateScenes(ids)
-    return { data: { kind: 'scenes', count: est.count, estimatedAnlas: est.total, maxImages: MCP_MAX_IMAGES } }
+    return {
+      data: {
+        kind: 'scenes',
+        count: est.count,
+        estimatedAnlas: est.total,
+        mcpEstimatedAnlas: est.mcpTotal,
+        maxImages: MCP_MAX_IMAGES,
+        note: 'mcpEstimatedAnlas는 naip_generate 기준입니다 (원본 이미지가 있으면 Opus 무료로 치지 않음). 보내기 직전에 최신 구독으로 다시 매깁니다.'
+      }
+    }
   }
   if (a.regenerateId !== undefined) {
     const meta = await regenerateTarget(a.regenerateId, false)
@@ -180,15 +189,14 @@ const generate: Handler = async (a, { approver }) => {
   const budget = new McpBudget(approver, cap, () => useSettings.getState().token === account)
   lastBudget = budget
   const order = a.count !== undefined ? { budget, count: a.count as number, additional: a.additional as string | undefined } : { budget }
-  await g
-    .start({ ...opts, mcp: order })
-    .catch(() => {
-      useGeneration.setState({ error: '생성 요청 결과를 앱에서 확인하세요.' })
-    })
-    .finally(() => {
-      if (budget.state === 'checking') budget.state = 'blocked'
-    })
-  const end = useGeneration.getState()
+  const run = g.start({ ...opts, mcp: order }).catch(() => {
+    useGeneration.setState({ error: '생성 요청 결과를 앱에서 확인하세요.' })
+  })
+  // 이 주문의 배치가 끝나면 답한다 — 그사이 앱에서 대기열에 넣은 배치까지 기다리지 않는다.
+  // 배치를 돌리지 않고 끝났으면(조건·토큰·저장 공간) start가 먼저 끝난다
+  await Promise.race([budget.finished, run])
+  if (budget.state === 'checking') budget.state = 'blocked'
+  const end = budget.result ?? { done: 0, failed: 0, error: !!budget.reason || !!useGeneration.getState().error }
   return {
     data: {
       billing: budget.state,
@@ -196,7 +204,7 @@ const generate: Handler = async (a, { approver }) => {
       requested: want,
       done: end.done,
       failed: end.failed,
-      hasError: !!end.error,
+      hasError: end.error,
       id: budget.id,
       imageIds: [...budget.images],
       // 받은 그림 수로 판정한다 (자동 저장 실패 같은 뒤늦은 알림이 error를 남겨도 그림은 받았다)

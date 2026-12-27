@@ -33,6 +33,9 @@ import { useHistory } from '../src/stores/history'
 import { useSettings } from '../src/stores/settings'
 import { useToast } from '../src/stores/toast'
 import { useProjects } from '../src/project/store'
+import { useCharacters } from '../src/stores/characters'
+import { usePrompt, withParamDefaults } from '../src/stores/prompt'
+import { tools } from '../mcp/tools.mjs'
 import { installFakeDom, type FakeDom } from './helpers/fake-canvas'
 
 const THUMB = 'data:image/jpeg;base64,/9j/AAAA'
@@ -473,5 +476,80 @@ describe('naip_set_favorite', () => {
       await expect(run('set_favorite', a, c)).rejects.toBeInstanceOf(RequestError)
     }
     expect(c.ask).not.toHaveBeenCalled()
+  })
+})
+
+describe('naip_apply_result', () => {
+  const V45 = 'nai-diffusion-4-5-full'
+  const snapParams = {
+    model: V45,
+    width: 832,
+    height: 1216,
+    steps: 28,
+    cfgScale: 5,
+    cfgRescale: 0,
+    sampler: 'k_euler_ancestral',
+    noiseSchedule: 'karras',
+    variety: false,
+    qualityToggle: true,
+    ucPreset: 3,
+    transparentBackground: false
+  }
+
+  beforeEach(async () => {
+    await fresh([
+      // 캐릭터 프롬프트는 있지만 출연 슬롯 설정(snap.cast)은 없는 기록 (예전 기록·직접 쓴 캐릭터)
+      meta(10, {
+        snap: {
+          base: 'beach',
+          additional: '',
+          detail: '',
+          negative: 'lowres',
+          params: snapParams,
+          chars: [{ name: '앨리스', prompt: 'girl, blue hair', negative: '' }]
+        }
+      })
+    ])
+    usePrompt.setState({ base: '', additional: '', detail: '', negative: '', params: withParamDefaults({ model: V45, ucPreset: 0 }) })
+    useCharacters.setState({ characters: [], slots: [] })
+  })
+
+  it('슬롯 설정이 없는 기록에 castFrom=plan은 묻기 전에 거절한다', async () => {
+    const c = ctx()
+    await expect(run('apply_result', { id: 10, parts: ['chars'], castFrom: 'plan' }, c)).rejects.toThrow(/castFrom.*image/)
+    expect(c.ask).not.toHaveBeenCalled()
+    expect(useCharacters.getState().characters).toEqual([])
+    // 캐릭터를 고르지 않으면 castFrom은 쓰이지 않는다 — 실제로 쓸 방식(image)을 돌려준다
+    const d = await data('apply_result', { id: 10, parts: ['prompt'], castFrom: 'plan' })
+    expect(d.castFrom).toBe('image')
+  })
+
+  it('negative만 골라도 UC 프리셋이 그 그림대로 바뀐다고 승인 창에 적고, 바뀐 설정을 돌려준다', async () => {
+    const c = ctx()
+    const d = await data('apply_result', { id: 10, parts: ['negative'] }, c)
+    const summary = String(c.ask.mock.calls[0][0])
+    expect(summary).toContain('UC 프리셋: heavy → human_focus (네거티브와 함께)')
+    expect(usePrompt.getState().params.ucPreset).toBe(3)
+    expect((d.params as Record<string, unknown>).ucPreset).toBe('human_focus')
+    expect(typeof d.estimatedAnlas).toBe('number')
+    // quality를 함께 고르면 따로 적지 않는다 (그 항목이 UC 프리셋을 바꾼다)
+    usePrompt.getState().patchParams({ ucPreset: 0 })
+    const c2 = ctx()
+    await data('apply_result', { id: 10, parts: ['negative', 'quality'] }, c2)
+    expect(String(c2.ask.mock.calls[0][0])).not.toContain('네거티브와 함께')
+    // 이미 같으면 적지 않는다
+    const c3 = ctx()
+    await data('apply_result', { id: 10, parts: ['negative'] }, c3)
+    expect(String(c3.ask.mock.calls[0][0])).not.toContain('UC 프리셋:')
+  })
+
+  it('히스토리 기록에는 바이브가 없어 vibes 항목을 받지 않는다', async () => {
+    const c = ctx()
+    await expect(run('apply_result', { id: 10, parts: ['prompt', 'vibes'] }, c)).rejects.toThrow(/parts는 .* 중에서/)
+    expect(c.ask).not.toHaveBeenCalled()
+    const schema = tools.apply_result[1].parts as { safeParse(v: unknown): { success: boolean } }
+    expect(schema.safeParse(['prompt']).success).toBe(true)
+    expect(schema.safeParse(['vibes']).success).toBe(false)
+    expect(tools.apply_result[0]).not.toMatch(/seed, vibes/)
   })
 })

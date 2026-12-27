@@ -1,7 +1,26 @@
 import { check, integer, optionalText, requireIdle, unchanged, type Handler } from './mcpCore'
-import { changeLines, effectiveParams, MAX_SEED, PARAM_LIMITS, paramsChange, paramsView, seedField, seedView, UC_PRESET_NAMES } from './mcpParams'
+import {
+  changeLines,
+  effectiveParams,
+  MAX_SEED,
+  PARAM_LIMITS,
+  paramsChange,
+  paramsView,
+  seedField,
+  seedView,
+  UC_PRESET_NAMES,
+  ucPresetName
+} from './mcpParams'
 import { MODELS, NOISE_SCHEDULES, SAMPLERS, UC_PRESET_OPTIONS } from './nai/constants'
-import { generationDefaultsForModel, isMediumEffortModel, isV5Model, modelCapabilities, promptTokenLimit, sentModelFor } from './nai/models'
+import {
+  generationDefaultsForModel,
+  isMediumEffortModel,
+  isV5Model,
+  MEDIUM_EFFORT_FIXED,
+  modelCapabilities,
+  promptTokenLimit,
+  sentModelFor
+} from './nai/models'
 import { NAI_MAX_GENERATION_PIXELS } from './nai/resolution'
 import { exceedsFreeArea, resolutionGroups } from './nai/resolutionList'
 import { freePositions } from './lib/position'
@@ -9,7 +28,15 @@ import { countPromptTokens } from './lib/tokens'
 import { referenceBlockReason } from './nai/reference'
 import { castSlotsSummary } from './lib/castSummary'
 import { estimateCurrent, previewNextSend, promptTextsOf } from './stores/generation'
-import { rememberForUndo, snapshotOf, unsavedParts, UNSAVED_PART_LABEL, usePrompt, type Params } from './stores/prompt'
+import {
+  rememberForUndo,
+  sameParams,
+  snapshotOf,
+  unsavedParts,
+  UNSAVED_PART_LABEL,
+  usePrompt,
+  type Params
+} from './stores/prompt'
 import { useCharacters } from './stores/characters'
 import { useRefs } from './stores/refs'
 import { useSettings } from './stores/settings'
@@ -18,6 +45,14 @@ import { toastPromptReplaced } from './components/PresetSwitchDialog'
 
 const TEXT_KEYS = ['base', 'additional', 'detail', 'negative'] as const
 const TEXT_LABEL: Record<(typeof TEXT_KEYS)[number], string> = { base: '고정', additional: '가변', detail: '디테일', negative: '네거티브' }
+/** V5 Full (Medium)이 늘 보내는 값 (가이던스 리스케일은 보내지 않는다) */
+const MEDIUM_SENT = {
+  steps: MEDIUM_EFFORT_FIXED.steps,
+  sampler: MEDIUM_EFFORT_FIXED.sampler,
+  ucPreset: ucPresetName(MEDIUM_EFFORT_FIXED.ucPreset),
+  cfgRescale: null
+}
+const MEDIUM_NEGATIVE = 'V5 Full (Medium)은 네거티브·캐릭터 네거티브를 보내지 않고 UC Heavy만 보냅니다.'
 
 function inpaintNow(): boolean {
   const s = useSource.getState()
@@ -28,21 +63,33 @@ function inpaintNow(): boolean {
 export function capsView(model: string, inpaint = false): Record<string, unknown> {
   const sent = sentModelFor(model, inpaint)
   const caps = modelCapabilities(sent)
+  // 바이브·Variety+·노이즈 스케줄은 화면 모델을 따른다 (hiddenParamsFor·set_prompt와 같게) — V5 Curated 인페인트는
+  // V4.5 인페인트 모델로 가도 V5 화면처럼 끄고 karras로 보낸다
+  const screen = modelCapabilities(model)
   return {
     sentModel: sent,
     maxCharacters: caps.maxCharacters,
     positions: freePositions(sent) ? 'free' : 'grid',
-    vibes: modelCapabilities(model).vibes,
+    vibes: screen.vibes,
     // 지금 보낼 수 있는가 — V5 Full 인페인트처럼 모델은 받아도 보내지 않는 경우는 false (naip_list_references와 같게)
     characterReferences: !referenceBlockReason(model, inpaint),
     referenceStrengthMax: caps.referenceStrengthMax,
     outfitReference: caps.outfitReference,
-    variety: caps.variety,
-    noiseScheduleSelection: caps.noiseScheduleSelection,
+    variety: screen.variety,
+    noiseScheduleSelection: screen.noiseScheduleSelection,
     transparency: caps.transparency,
     fixedMedium: isMediumEffortModel(model),
+    // Medium은 네거티브·캐릭터 네거티브를 비우고 UC Heavy만 보낸다
+    sendsNegative: !isMediumEffortModel(model),
     tokenLimit: promptTokenLimit(sent)
   }
+}
+
+type UndoFields = Record<(typeof TEXT_KEYS)[number] | 'seed', string> & { params: Params }
+
+/** 되돌리기에 잡는 칸(고정·가변·디테일·네거티브·시드·생성 설정)이 바뀌는지 — 장수만 바뀌면 false */
+function changesSnapshot(p: UndoFields, next: UndoFields): boolean {
+  return TEXT_KEYS.some((k) => p[k] !== next[k]) || p.seed !== next.seed || !sameParams(p.params, next.params)
 }
 
 /** 모델을 바꿨을 때 달라지는 것 — 바이브·레퍼런스·캐릭터 수 */
@@ -125,6 +172,22 @@ const setPrompt: Handler = async (a, { ask }) => {
   const lines = changeLines(before, after)
   const notes = change ? modelNotes(p.params, change.params) : []
   if (change?.reset.length) notes.unshift('모델 계열이 바뀌어 ' + change.reset.join('·') + '를 그 모델 기본값으로 맞춥니다.')
+  const next = {
+    base: texts.base ?? p.base,
+    additional: texts.additional ?? p.additional,
+    detail: texts.detail ?? p.detail,
+    negative: texts.negative ?? p.negative,
+    seed: seed ?? p.seed,
+    params: change ? change.params : p.params
+  }
+  // Medium에 네거티브를 넣거나, 네거티브가 있는 채 Medium으로 바꿀 때
+  if (
+    isMediumEffortModel(next.params.model) &&
+    next.negative.trim() &&
+    (texts.negative !== undefined || !isMediumEffortModel(p.params.model))
+  )
+    notes.push(MEDIUM_NEGATIVE)
+  const undoable = changesSnapshot(p, next)
   const verify = unchanged(() => usePrompt.getState(), () => useSource.getState())
   await ask(
     '메인 입력·생성 설정 변경 · 빈 문자열은 지우기\n' +
@@ -133,15 +196,16 @@ const setPrompt: Handler = async (a, { ask }) => {
   )
   requireIdle()
   verify()
-  // 앱에서 되돌릴 수 있게 바꾸기 전 것을 잡아 둔다 (가변·시드 포함)
-  rememberForUndo(snapshotOf(p, true))
+  // 앱에서 되돌릴 수 있게 바꾸기 전 것을 잡아 둔다 (가변·시드 포함). 잡는 칸이 그대로면(장수만 등)
+  // 잡아 둔 것(프리셋 이동에서 버린 프롬프트 등)을 덮지 않는다
+  if (undoable) rememberForUndo(snapshotOf(p, true))
   usePrompt.setState({
     ...texts,
     ...(count !== undefined ? { count } : {}),
     ...(seed !== undefined ? { seed } : {}),
     ...(change ? { params: change.params } : {})
   })
-  toastPromptReplaced('AI가 메인 입력을 바꿨습니다', true)
+  toastPromptReplaced('AI가 메인 입력을 바꿨습니다', undoable)
   const now = usePrompt.getState()
   return {
     data: {
@@ -165,7 +229,10 @@ const getOptions: Handler = async () => {
       models: MODELS.map((m) => ({
         value: m.value,
         label: m.label,
-        defaults: generationDefaultsForModel(m.value),
+        // Medium은 화면에 남은 High 값이 아니라 늘 보내는 고정값
+        defaults: isMediumEffortModel(m.value)
+          ? { ...generationDefaultsForModel(m.value), ...MEDIUM_SENT }
+          : generationDefaultsForModel(m.value),
         caps: capsView(m.value)
       })),
       samplers: SAMPLERS.map((x) => ({ value: x.value, label: x.label })),

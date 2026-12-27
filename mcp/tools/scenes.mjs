@@ -10,8 +10,16 @@ const castCenters = z
 const side = z.int().min(64).max(8192).multipleOf(64)
 const reserve = z.int().min(0).max(999)
 
+const CENTERS_RULE =
+  'castCenters는 cast에 넣은 캐릭터의 위치로, 메인 모델에 맞춰 V5는 0.001 단위, V4·V4.5는 5×5 격자(0.1·0.3·0.5·0.7·0.9)로 맞춥니다.'
+/** add_scene — 생략과 null이 같다 */
 const CAST_RULE =
-  'cast는 캐릭터 라이브러리 id 배열(중복 없이, 최대 32): 생략(또는 null)하면 프롬프트 화면에서 켜 둔 출연 슬롯(구경꾼 포함)을 그대로 쓰고, []는 캐릭터 없이 생성, 고르면 그 캐릭터만 고정 출연합니다(프롬프트 화면 슬롯은 쓰지 않음). castCenters는 cast에 넣은 캐릭터의 위치로, 메인 모델에 맞춰 V5는 0.001 단위, V4·V4.5는 5×5 격자(0.1·0.3·0.5·0.7·0.9)로 맞춥니다.'
+  'cast는 캐릭터 라이브러리 id 배열(중복 없이, 최대 32): 생략(또는 null)하면 프롬프트 화면에서 켜 둔 출연 슬롯(구경꾼 포함)을 그대로 쓰고, []는 캐릭터 없이 생성, 고르면 그 캐릭터만 고정 출연합니다(프롬프트 화면 슬롯은 쓰지 않음). ' +
+  CENTERS_RULE
+/** update_scene — 생략은 지금 출연 그대로, null이 프롬프트 화면을 따름 */
+const CAST_UPDATE_RULE =
+  'cast는 캐릭터 라이브러리 id 배열(중복 없이, 최대 32): cast 생략 = 지금 출연 그대로, null = 프롬프트 화면에서 켜 둔 출연 슬롯(구경꾼 포함)을 따름(위치도 지움), [] = 캐릭터 없음, 배열 = 그 캐릭터만 고정 출연. 출연을 바꾸지 않을 때는 cast를 보내지 마세요 (naip_get_scene의 exists=false인 지워진 id는 받지 않습니다). castCenters를 주면 위치를 그것으로 통째로 바꾸고([]는 모두 AI 선택), 생략하면 cast에 남는 캐릭터의 위치를 그대로 둡니다. ' +
+  CENTERS_RULE
 
 export const tools = {
   list_scenes: [
@@ -40,8 +48,8 @@ export const tools = {
     true
   ],
   update_scene: [
-    '씬의 지정한 항목만 한 번의 앱 승인으로 바꿉니다 (예약 장수는 naip_set_scene_reserves). prompt·negative의 빈 문자열은 지우기. size는 {width,height}(64 배수, 3 Mi 픽셀 이하) 또는 null(메인 해상도를 따름). cast는 캐릭터 id 배열 또는 null(프롬프트 화면의 출연 슬롯을 따름, 위치도 지움). castCenters를 주면 위치를 그것으로 통째로 바꾸고([]는 모두 AI 선택), 생략하면 cast에 남는 캐릭터의 위치를 그대로 둡니다. ' +
-      CAST_RULE,
+    '씬의 지정한 항목만 한 번의 앱 승인으로 바꿉니다 (예약 장수는 naip_set_scene_reserves). prompt·negative의 빈 문자열은 지우기. size는 {width,height}(64 배수, 3 Mi 픽셀 이하) 또는 null(메인 해상도를 따름). ' +
+      CAST_UPDATE_RULE,
     {
       id,
       name: name.optional(),

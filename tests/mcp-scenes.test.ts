@@ -25,6 +25,7 @@ import { useGeneration } from '../src/stores/generation'
 import { usePrompt } from '../src/stores/prompt'
 import { useScenes, type Scene } from '../src/stores/scenes'
 import { runToastAction, useToast } from '../src/stores/toast'
+import { tools } from '../mcp/tools.mjs'
 
 const V45 = 'nai-diffusion-4-5-full'
 const V5 = 'nai-diffusion-5-full'
@@ -299,6 +300,23 @@ describe('update_scene', () => {
     await run('update_scene', { id: 1, name: '바닷가' })
     expect(find(1)!.name).toBe('바닷가')
     expect(find(2)!.reserve).toBe(4)
+  })
+  it('cast를 빼면 지금 출연 그대로 — 도구 설명과 오류 문구도 그렇게 말한다', async () => {
+    await run('update_scene', { id: 3, name: '씬3b' })
+    expect(find(3)).toMatchObject({ name: '씬3b', cast: [100, 101, 999] })
+    const err = (a: Record<string, unknown>) => run('update_scene', a).then(() => '', (e: Error) => e.message)
+    const shape = await err({ id: 3, cast: 'all' })
+    expect(shape).toMatch(/null로/)
+    expect(shape).toMatch(/그대로 두려면 생략/)
+    expect(shape).not.toMatch(/생략하거나 null/)
+    // get_scene의 cast를 그대로 보내면 지워진 id(exists=false) 때문에 거절된다 — 생략하라고 알린다
+    expect(await err({ id: 3, cast: [100, 101, 999] })).toMatch(/없는 id입니다: 999.*cast를 생략/)
+    const update = tools.update_scene[0]
+    expect(update).toMatch(/cast 생략 = 지금 출연 그대로/)
+    expect(update).not.toMatch(/생략\(또는 null\)/)
+    expect(tools.add_scene[0]).toMatch(/생략\(또는 null\)하면 프롬프트 화면/)
+    // add_scene의 오류 문구는 그대로
+    await expect(run('add_scene', { name: 'a', prompt: 'b', cast: 'all' })).rejects.toThrow(/생략하거나 null/)
   })
   it('없는 씬·바꿀 수 없는 값', async () => {
     await expect(run('update_scene', { id: 5, name: 'x' })).rejects.toThrow(/없는 씬/)

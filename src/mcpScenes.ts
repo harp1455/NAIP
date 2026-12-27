@@ -58,17 +58,24 @@ function sizeOf(width: unknown, height: unknown): Size {
   return { width, height }
 }
 
-/** 출연 캐릭터 id 목록 — 라이브러리에 있는 것만, 중복 없이 */
-function castOf(v: unknown): number[] {
+/** 출연 캐릭터 id 목록 — 라이브러리에 있는 것만, 중복 없이. update면 생략이 "지금 출연 그대로"다 (add는 생략 = null) */
+function castOf(v: unknown, update = false): number[] {
   check(
     Array.isArray(v) && v.length <= MAX_CAST && v.every((x) => id(x)),
-    `cast는 캐릭터 라이브러리 id 정수 배열(최대 ${MAX_CAST}개)입니다. 프롬프트 화면의 출연을 따르려면 생략하거나 null로 두세요.`
+    `cast는 캐릭터 라이브러리 id 정수 배열(최대 ${MAX_CAST}개)입니다. ` +
+      (update
+        ? '프롬프트 화면의 출연을 따르려면 null로, 지금 출연을 그대로 두려면 생략하세요.'
+        : '프롬프트 화면의 출연을 따르려면 생략하거나 null로 두세요.')
   )
   const ids = v as number[]
   check(new Set(ids).size === ids.length, 'cast에 같은 캐릭터 id가 두 번 있습니다.')
   const known = libraryIds()
   const missing = ids.filter((x) => !known.has(x))
-  check(!missing.length, `캐릭터 라이브러리에 없는 id입니다: ${missing.join(', ')}. 라이브러리 목록에서 id를 확인하세요.`)
+  check(
+    !missing.length,
+    `캐릭터 라이브러리에 없는 id입니다: ${missing.join(', ')}. 라이브러리 목록에서 id를 확인하세요.` +
+      (update ? ' 지금 출연을 그대로 두려면 cast를 생략하세요 (지워진 id는 받지 않습니다).' : '')
+  )
   return [...ids]
 }
 
@@ -273,7 +280,7 @@ const updateScene: Handler = async (a, { ask }) => {
   const model = mainModel()
   const castGiven = a.cast !== undefined
   // null = 프롬프트 화면의 출연을 따름 (cast·castCenters 키를 뺀다)
-  const cast = !castGiven ? sc.cast : a.cast === null ? undefined : castOf(a.cast)
+  const cast = !castGiven ? sc.cast : a.cast === null ? undefined : castOf(a.cast, true)
   let centers = sc.castCenters
   if (a.castCenters !== undefined) {
     check(cast, 'castCenters는 cast를 정한 씬에만 씁니다. 같은 요청에서 cast도 넣으세요.')

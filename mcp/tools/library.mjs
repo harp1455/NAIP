@@ -44,17 +44,17 @@ export const tools = {
     }
   ],
   save_fragment: [
-    '조각을 만들거나(id 생략) 고칩니다(id) (앱 승인). content는 한 줄에 선택지 하나이고 #로 시작하는 줄은 주석입니다. 이름에는 < > | / 와 줄바꿈을 쓸 수 없고 *로 시작할 수 없습니다. folderId는 naip_list_fragments의 folders id 또는 null(폴더 없음)이며, 고칠 때 생략하면 그대로 둡니다. 이름·폴더를 바꿔도 프롬프트에 적힌 옛 <이름>은 바뀌지 않습니다. 앱에서 되돌릴 수 없으니 고칠 때는 결과의 replaced(고치기 전 내용)를 확인하세요.',
+    '조각을 만들거나(id 생략) 고칩니다(id) (앱 승인). content는 한 줄에 선택지 하나이고 #로 시작하는 줄은 주석입니다. 이름에는 < > | / 와 줄바꿈을 쓸 수 없고 *로 시작할 수 없습니다. folderId는 naip_list_fragments의 folders id 또는 null(폴더 없음)이며, 고칠 때 생략하면 그대로 둡니다. 이름·폴더를 바꿔도 프롬프트에 적힌 옛 <이름>은 바뀌지 않습니다. content는 500000자까지입니다. 앱에서 되돌릴 수 없으니 고칠 때는 결과의 replaced(고치기 전 내용)를 확인하세요 (contentCut=true면 너무 길어 앞부분만이라 되돌릴 수 없음).',
     {
       id: id.optional(),
       name,
       folderId: folderId.optional(),
-      content: z.string().max(8000)
+      content: z.string().max(500000)
     },
     true
   ],
   delete_fragment: [
-    '조각을 지웁니다 (앱 승인, 앱에서 되돌릴 수 없음). 이 조각을 부르는 프롬프트·캐릭터·씬은 <이름>을 글자 그대로 보내게 됩니다. 결과의 deleted로 naip_save_fragment에서 다시 만들 수 있습니다 (id는 새로 정해짐).',
+    '조각을 지웁니다 (앱 승인, 앱에서 되돌릴 수 없음). 이 조각을 부르는 프롬프트·캐릭터·씬은 <이름>을 글자 그대로 보내게 됩니다. 결과의 deleted로 naip_save_fragment에서 다시 만들 수 있습니다 (id는 새로 정해짐, contentCut=true면 내용이 너무 길어 앞부분만이라 다시 만들 수 없음 — 승인 창에도 적힘).',
     { id },
     true
   ],

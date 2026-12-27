@@ -19,6 +19,7 @@ vi.hoisted(() => {
   }
 })
 
+import { holdForRestore } from '../src/lib/restoring'
 import { castHandlers, interactionNotes } from '../src/mcpCast'
 import type { McpCtx } from '../src/mcpCore'
 import { RequestError } from '../src/mcpLink'
@@ -118,6 +119,64 @@ describe('라이브러리', () => {
     expect(g.name).toBe('옷')
   })
 
+  it('같은 변형 그룹 id·같은 항목 id를 두 번 주면 묻기 전에 거절한다', async () => {
+    useCharacters.setState({
+      characters: [
+        ch(1, 'Taro', {
+          variations: [{ id: 10, kind: 'outfit', name: '옷', mode: 'random', fixedId: null, items: [{ id: 11, label: '', prompt: 'suit', weight: 1 }] }]
+        })
+      ]
+    })
+    const c = ctx()
+    const group = (items: unknown[]) => ({ id: 10, kind: 'outfit', mode: 'random', items })
+    await expect(
+      run('save_characters', { characters: [{ id: 1, variations: [group([{ id: 11, prompt: 'a' }, { id: 11, prompt: 'b' }])] }] }, c)
+    ).rejects.toThrow('항목 id')
+    await expect(run('save_characters', { characters: [{ id: 1, variations: [group([]), { ...group([]), kind: 'pose' }] }] }, c)).rejects.toThrow(
+      '그룹 id'
+    )
+    expect(c.ask).not.toHaveBeenCalled()
+    expect(useCharacters.getState().characters[0].variations[0].items).toHaveLength(1)
+  })
+
+  it('백업 복원 중에는 캐릭터·출연 세트·순차 자리를 바꾸지 않는다 (승인 뒤에도 다시 본다)', async () => {
+    const seq = newSlot({ mode: 'sequential', candidates: [{ kind: 'folder', id: 50, weight: 1 }] })
+    useCharacters.setState({ slots: [seq], cursors: { [`slot:${seq.id}`]: 2 } })
+    const release = holdForRestore()
+    try {
+      const c = ctx()
+      await expect(run('save_characters', { characters: [{ id: 1, base: 'x' }] }, c)).rejects.toThrow('복원')
+      await expect(run('save_cast_set', { name: '세트' }, c)).rejects.toThrow('복원')
+      await expect(run('reset_sequence', {}, c)).rejects.toThrow('복원')
+      expect(c.ask).not.toHaveBeenCalled()
+    } finally {
+      release()
+    }
+    let held: (() => void) | undefined
+    const during = ctx(async () => {
+      held = holdForRestore()
+    })
+    try {
+      await expect(run('save_characters', { characters: [{ id: 1, base: 'x' }] }, during)).rejects.toThrow('복원')
+    } finally {
+      held?.()
+    }
+    try {
+      await expect(run('save_cast_set', { name: '세트' }, during)).rejects.toThrow('복원')
+    } finally {
+      held?.()
+    }
+    try {
+      await expect(run('reset_sequence', {}, during)).rejects.toThrow('복원')
+    } finally {
+      held?.()
+    }
+    const s = useCharacters.getState()
+    expect(s.characters[0].base).toBe('1boy, taro')
+    expect(s.castSets).toEqual([])
+    expect(s.cursors[`slot:${seq.id}`]).toBe(2)
+  })
+
   it('승인하는 동안 라이브러리가 바뀌면 덮어쓰지 않는다', async () => {
     const c = ctx(async () => {
       useCharacters.getState().saveCharacter({ ...ch(2, 'Jiro'), base: 'changed' })
@@ -161,8 +220,39 @@ describe('출연 슬롯', () => {
         { name: 'A', caption: '1boy, source#hug, smile' },
         { name: 'B', caption: '1boy, mutual#kiss' }
       ])
-    ).toEqual(['source#hug에 짝인 target#hug가 다른 슬롯에 없습니다.', 'mutual#kiss가 한 캐릭터에만 있습니다.'])
+    ).toEqual(['source#hug에 짝인 target#hug가 켜진 고정 슬롯에 없습니다.', 'mutual#kiss가 켜진 고정 슬롯의 한 캐릭터에만 있습니다.'])
     expect(interactionNotes([{ name: 'A', caption: 'source#hug' }, { name: 'B', caption: 'x, target#hug' }])).toEqual([])
+  })
+
+  it('가중치·괄호로 감싼 상호작용 태그도 짝으로 본다', () => {
+    for (const b of ['1girl, 1.3::target#hug::', '1girl, {target#hug}', '[[target#hug]], 1girl', '1girl, -1::smile, target#hug::'])
+      expect(interactionNotes([{ name: 'A', caption: '1boy, source#hug' }, { name: 'B', caption: b }])).toEqual([])
+    expect(interactionNotes([{ name: 'A', caption: '{{mutual#kiss}}' }, { name: 'B', caption: '0.8::mutual#kiss::' }])).toEqual([])
+  })
+
+  it('짝 확인은 변형 그룹의 첫 항목이 아닌 항목도 본다', async () => {
+    useCharacters.setState({
+      characters: [
+        ch(1, 'Taro', { additional: 'source#hug' }),
+        ch(2, 'Jiro', {
+          variations: [
+            {
+              id: 20,
+              kind: 'action',
+              name: '',
+              mode: 'random',
+              fixedId: null,
+              items: [
+                { id: 21, label: '', prompt: 'smile', weight: 1 },
+                { id: 22, label: '', prompt: 'target#hug', weight: 1 }
+              ]
+            }
+          ]
+        })
+      ],
+      slots: [newSlot({ charId: 1 }), newSlot({ charId: 2 })]
+    })
+    expect((await run('get_cast', {})).notes).toEqual([])
   })
 
   it('뽑기 슬롯은 후보를 이름·폴더로 받고, 같은 id·같은 모드의 순차 자리는 이어 간다', async () => {
@@ -195,6 +285,71 @@ describe('출연 슬롯', () => {
     expect(useCharacters.getState().slots[1].enabled).toBe(false)
     useToast.getState().action!.run()
     expect(useCharacters.getState().slots.map((x) => x.id)).toEqual([first.id])
+  })
+
+  it('append로 가운데 슬롯을 고치면 제자리에 두고, 새 슬롯만 뒤에 붙인다', async () => {
+    const a = newSlot({ charId: 1 })
+    const b = newSlot({ charId: 2 })
+    const c3 = newSlot({ charId: 1 })
+    useCharacters.setState({ slots: [a, b, c3], options: { ...DEFAULT_CAST_OPTIONS, allowDuplicates: true } })
+    const c = ctx()
+    await run('set_cast', { slots: [{ character: 'Hanzo' }, { id: b.id, center: { x: 0.2, y: 0.5 } }], append: true }, c)
+    const s = useCharacters.getState()
+    expect(s.slots.map((x) => x.id).slice(0, 3)).toEqual([a.id, b.id, c3.id])
+    expect(s.slots).toHaveLength(4)
+    expect(s.slots[1].center).toEqual({ x: 0.2, y: 0.5 })
+    expect(s.slots[3].charId).toBe(s.characters.find((x) => x.name === 'Hanzo')!.id)
+    // 승인 창 번호는 바뀐 뒤 자리
+    const summary = c.ask.mock.calls[0][0] as string
+    expect(summary).toContain('2. Jiro @(0.2, 0.5)')
+    expect(summary).toContain('4. 새 캐릭터 「Hanzo」')
+    expect(summary.indexOf('2. Jiro')).toBeLessThan(summary.indexOf('4. 새 캐릭터'))
+  })
+
+  it('append와 options만 주면 슬롯이 많아도 슬롯 수 한도에 걸리지 않는다', async () => {
+    useCharacters.setState({ slots: Array.from({ length: 17 }, () => newSlot({ charId: 1 })) })
+    await run('set_cast', { options: { scope: 'batch' }, append: true })
+    expect(useCharacters.getState().slots).toHaveLength(17)
+    expect(useCharacters.getState().options.scope).toBe('batch')
+  })
+
+  it('되돌리기는 set_cast가 고친 캐릭터 칸과 만든 캐릭터도 되돌린다 (그 뒤 앱에서 고친 캐릭터는 둔다)', async () => {
+    const first = newSlot({ charId: 2 })
+    useCharacters.setState({ slots: [first] })
+    await run('set_cast', { slots: [{ character: 1, base: '' }, { character: 2, additional: 'smile' }, { character: 'Neo', base: 'x' }] })
+    let s = useCharacters.getState()
+    expect(s.characters.find((x) => x.id === 1)?.base).toBe('')
+    expect(s.characters.some((x) => x.name === 'Neo')).toBe(true)
+    // 사용자가 Jiro를 앱에서 또 고쳤다
+    s.saveCharacter({ ...s.characters.find((x) => x.id === 2)!, detail: 'user edit' })
+    useToast.getState().action!.run()
+    s = useCharacters.getState()
+    expect(s.characters.find((x) => x.id === 1)?.base).toBe('1boy, taro')
+    expect(s.characters.some((x) => x.name === 'Neo')).toBe(false)
+    expect(s.characters.find((x) => x.id === 2)).toMatchObject({ additional: 'smile', detail: 'user edit' })
+    expect(s.slots.map((x) => x.id)).toEqual([first.id])
+  })
+
+  it('같은 새 이름을 두 슬롯에 주면 뒤 슬롯에만 준 칸도 새 캐릭터에 저장한다', async () => {
+    const d = await run('set_cast', {
+      slots: [{ character: 'Hanzo' }, { character: 'Hanzo', base: '1boy, hanzo' }],
+      options: { allowDuplicates: true }
+    })
+    const s = useCharacters.getState()
+    const hanzo = s.characters.filter((x) => x.name === 'Hanzo')
+    expect(hanzo).toHaveLength(1)
+    expect(hanzo[0].base).toBe('1boy, hanzo')
+    expect(s.slots.map((x) => x.charId)).toEqual([hanzo[0].id, hanzo[0].id])
+    expect(d.created).toEqual([{ id: hanzo[0].id, name: 'Hanzo' }])
+  })
+
+  it('캐릭터가 라이브러리에 없는 고정 슬롯의 칸을 고치려 하면 묻기 전에 거절한다', async () => {
+    const dead = newSlot({ charId: 999 })
+    useCharacters.setState({ slots: [dead] })
+    const c = ctx()
+    await expect(run('set_cast', { slots: [{ character: 'Neo', base: 'x' }, { id: dead.id, base: 'y' }] }, c)).rejects.toBeInstanceOf(RequestError)
+    expect(c.ask).not.toHaveBeenCalled()
+    expect(useCharacters.getState().characters.some((x) => x.name === 'Neo')).toBe(false)
   })
 
   it('[]는 모두 내리고, options만 주면 뽑기 설정만 바꾼다', async () => {
