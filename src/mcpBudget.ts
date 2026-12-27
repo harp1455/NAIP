@@ -1,0 +1,89 @@
+import { requestId, type Approver, type Quote } from './mcpApproval'
+import { isOpusUsageDepleted } from './nai/subscription'
+import type { SubscriptionInfo } from './nai/types'
+import type { FreeBasis } from './stores/generation'
+
+type Receipt =
+  | 'checking'
+  | 'free'
+  | 'awaiting_approval'
+  | 'approved'
+  | 'denied'
+  | 'expired'
+  | 'unavailable'
+  | 'cancelled'
+  | 'limit'
+  | 'unknown'
+  | 'blocked'
+export interface McpOrder {
+  count: number
+  additional?: string
+  budget: McpBudget
+}
+export class BudgetStop extends Error {}
+
+// One instance per immutable main batch. No session, grant or callback goes into the saved queue.
+export class McpBudget {
+  readonly id = requestId().slice(0, 8)
+  state: Receipt = 'checking'
+  private granted = 0
+  private charged = new Map<string, number>()
+  estimate = 0
+  constructor(
+    private approver: Approver,
+    private cap: number,
+    private sameAccount: () => boolean
+  ) {}
+  private stop(state: Receipt, message: string): never {
+    this.state = state
+    throw new BudgetStop(message)
+  }
+  valid(signal: AbortSignal) {
+    if (signal.aborted || !this.sameAccount() || !this.approver.live())
+      this.stop('cancelled', 'MCP 연결이나 계정이 바뀌어 생성을 중단했습니다.')
+  }
+  async check(
+    key: string,
+    signal: AbortSignal,
+    read: () => Promise<SubscriptionInfo>,
+    price: (basis: FreeBasis) => Omit<Quote, 'batch'> & { next: number }
+  ) {
+    // A retry of a definitively rejected operation replaces its estimate. Unknown outcomes are never replayed.
+    this.charged.delete(key)
+    const prior = Array.from(this.charged.values()).reduce((a, b) => a + b, 0)
+    for (let pass = 0; pass < 2; pass++) {
+      this.valid(signal)
+      this.state = 'checking'
+      const sub = await read().catch(() => null)
+      this.valid(signal)
+      if (!sub) return this.stop('unknown', '최신 구독 정보를 확인하지 못해 전송하지 않았습니다.')
+      const { next, ...quote } = price({
+        opus: sub.tier === 'opus' && !sub.expired,
+        exhausted: sub.usage ? isOpusUsageDepleted(sub.usage) : undefined
+      })
+      this.estimate = prior + quote.cost
+      if (
+        !Number.isSafeInteger(this.estimate) ||
+        !Number.isSafeInteger(next) ||
+        next < 0 ||
+        quote.cost < next ||
+        this.estimate > this.cap
+      )
+        this.stop('limit', '예상 Anlas가 요청 한도를 넘거나 비용을 확인할 수 없습니다.')
+      if (quote.cost > 0 && !this.approver.ready())
+        this.stop('unavailable', '이 AI 클라이언트는 MCP 승인 창을 지원하지 않아 유료 생성을 중단했습니다.')
+      if (quote.cost === 0 || this.estimate <= this.granted) {
+        this.state = quote.cost === 0 ? 'free' : 'approved'
+        this.charged.set(key, next)
+        return
+      }
+      if (pass) this.stop('limit', '승인 후 예상 비용이 올라 생성을 중단했습니다.')
+      this.state = 'awaiting_approval'
+      const answer = await this.approver.ask({ ...quote, batch: this.id }, signal)
+      this.valid(signal)
+      if (answer !== 'approved') this.stop(answer, '원격 승인을 받지 못해 생성하지 않았습니다.')
+      this.granted = this.estimate
+      // An approval is not a subscription snapshot. Re-price before the first actual send.
+    }
+  }
+}

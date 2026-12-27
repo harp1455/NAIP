@@ -52,11 +52,13 @@ async function fail(label: string, res: Response): Promise<never> {
   throw new NaiHttpError(httpErrorMessage(label, res.status, detail), res.status, parseRetryAfterMs(res), detail)
 }
 
-export async function fetchSubscription(token: string): Promise<SubscriptionInfo> {
-  const res = await fetch(ENDPOINTS.subscription, { headers: headers(token, false) })
+export async function fetchSubscription(token: string, signal?: AbortSignal): Promise<SubscriptionInfo> {
+  const res = await fetch(ENDPOINTS.subscription, { headers: headers(token, false), ...(signal ? { signal, cache: 'no-store' as const } : {}) })
   if (res.status === 401) throw new NaiHttpError('토큰이 올바르지 않습니다', 401)
   if (!res.ok) await fail('구독 정보 조회 실패', res)
-  return parseSubscriptionResponse((await res.json()) as NaiSubscriptionResponse)
+  const raw = (await res.json()) as NaiSubscriptionResponse
+  if (signal && (!Number.isInteger(raw?.tier) || (raw.expiresAt != null && !Number.isFinite(raw.expiresAt)))) throw new Error('구독 정보 확인 실패')
+  return parseSubscriptionResponse(raw)
 }
 
 /** 비스트리밍 생성 (zip 응답). 요청당 항상 1장(n_samples: 1). */

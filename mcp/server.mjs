@@ -1,10 +1,11 @@
+import { requestApproval, supportsForm } from './approval.mjs'
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { WebSocketServer, WebSocket } from 'ws'
 import { app, port, tools } from './tools.mjs'
 
-const server = new McpServer({ name: app, version: '1.0.0' })
+const server = new McpServer({ name: app, version: '1.2.0' })
 const random = () => randomBytes(12).toString('hex')
 const sign = (key, value) => createHmac('sha256', key).update(value).digest('hex')
 const result = (data) => ({ content: [{ type: 'text', text: JSON.stringify(data) }] })
@@ -74,8 +75,40 @@ async function listen() {
             clearTimeout(timer)
             clearTimeout(expiry)
             peer = socket
-            socket.send(JSON.stringify({ proof: sign(pairing.code, 'server:' + body) }))
+            socket.send(
+              JSON.stringify({
+                remoteVersion: 2,
+                form: supportsForm(server.server),
+                proof: sign(pairing.code, 'server:' + body)
+              })
+            )
             pairing = undefined
+            return
+          }
+          if (msg.ask) {
+            const job = pending
+            if (
+              !job ||
+              job.key !== 'generate' ||
+              job.id !== msg.parent ||
+              job.asking ||
+              !msg.quote ||
+              !/^[a-f0-9]{24}$/.test(msg.ask) ||
+              !Number.isSafeInteger(msg.deadline)
+            )
+              return
+            job.asking = true
+            void requestApproval(
+              server.server,
+              job.requestId,
+              job.abort.signal,
+              Math.min(job.expires, msg.deadline),
+              msg.quote
+            ).then((value) => {
+              job.asking = false
+              if (pending === job && socket === peer && socket.readyState === WebSocket.OPEN)
+                socket.send(JSON.stringify({ answer: msg.ask, value }))
+            })
             return
           }
           if (!pending || msg.id !== pending.id) return
@@ -114,13 +147,18 @@ server.registerTool(
     } catch (e) {
       return failure(e.message)
     }
-    if (peer) return result({ connected: true })
+    if (peer) return result({ connected: true, approvalSupported: supportsForm(server.server) })
     if (!pairing || Date.now() >= pairing.until) {
       pairing = { code: random(), until: Date.now() + 180000 }
       clearTimeout(expiry)
       expiry = setTimeout(release, 180000)
     }
-    return result({ connected: false, ...pairing, secondsLeft: Math.ceil((pairing.until - Date.now()) / 1000) })
+    return result({
+      connected: false,
+      approvalSupported: supportsForm(server.server),
+      ...pairing,
+      secondsLeft: Math.ceil((pairing.until - Date.now()) / 1000)
+    })
   }
 )
 server.registerTool(
@@ -133,6 +171,20 @@ server.registerTool(
   }
 )
 
+server.registerTool(
+  app + '_check_approval',
+  {
+    description:
+      '클라이언트의 유료 승인 창을 테스트합니다. NAIP 연결, 실제 생성, 차감 없이 사용자가 승인 창을 볼 수 있는지 확인합니다.',
+    inputSchema: {}
+  },
+  async (_, { requestId, signal }) => {
+    if (pending) return failure('진행 중인 요청이 끝난 뒤 테스트하세요.')
+    const decision = await requestApproval(server.server, requestId, signal, Date.now() + 120000)
+    return result({ testOnly: true, approvalSupported: supportsForm(server.server), decision })
+  }
+)
+
 for (const [key, [description, inputSchema, write = false]] of Object.entries(tools)) {
   server.registerTool(
     app + '_' + key,
@@ -141,7 +193,7 @@ for (const [key, [description, inputSchema, write = false]] of Object.entries(to
       inputSchema,
       annotations: { readOnlyHint: !write, openWorldHint: key === 'generate' }
     },
-    async (args, { signal }) => {
+    async (args, { signal, requestId }) => {
       if (!peer || peer.readyState !== WebSocket.OPEN) return failure(app + '_connect 후 앱에서 연결하세요.')
       if (pending) return failure('이전 요청이 끝나면 한 번에 하나씩 호출하세요.')
       if (signal.aborted) return failure('취소됨')
@@ -151,16 +203,20 @@ for (const [key, [description, inputSchema, write = false]] of Object.entries(to
           if (peer?.readyState === WebSocket.OPEN) peer.send(JSON.stringify({ cancel: id }))
           finish(failure('시간 초과 또는 취소. 앱에서 실행 여부를 확인하세요. 자동 재시도 금지.'))
         }
-        const timer = setTimeout(cancel, 45000)
+        const abort = new AbortController()
+        const limit = key === 'generate' ? 600000 : 45000
+        const expires = Date.now() + limit - 1000
+        const timer = setTimeout(cancel, limit)
         const finish = (value) => {
+          abort.abort()
           clearTimeout(timer)
           signal.removeEventListener('abort', cancel)
           pending = undefined
           resolve(value)
         }
-        pending = { id, finish }
+        pending = { id, key, requestId, finish, expires, abort }
         signal.addEventListener('abort', cancel, { once: true })
-        peer.send(JSON.stringify({ id, key, args, expires: Date.now() + 44000 }))
+        peer.send(JSON.stringify({ id, key, args, expires }))
       })
     }
   )

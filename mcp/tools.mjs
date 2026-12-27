@@ -48,10 +48,11 @@ export const tools = {
     {}
   ],
   generate: [
-    '명시적인 사용자 요청으로만 현재 메인 배치 생성 요청. 예상 총 Anlas 상한, 장수 확인과 기기 승인이 필요합니다. 완료 여부는 status로 확인. 자동 재시도 금지.',
+    '메인 설정으로 1~20장 생성. additional은 이번 배치에만 가변 칸 대체. 무료는 즉시 실행, 유료는 사용자에게 MCP 입력 창으로 배치별 승인 요청. 승인 대행 금지. 무료만 원하면 maxEstimatedAnlas=0, 생략하면 유료 승인 요청 허용. 결과의 completed, billing 확인. 중단 시 naip_status 확인, 자동 재시도 금지.',
     {
       count: z.int().min(1).max(20),
-      maxEstimatedAnlas: z.number().min(0).max(100000)
+      maxEstimatedAnlas: z.int().min(0).max(100000).optional(),
+      additional: text
     },
     true
   ],

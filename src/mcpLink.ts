@@ -1,7 +1,8 @@
+import { approvalControl, type Approver } from './mcpApproval'
 // Only a user-initiated session. No code, approval or app data is persisted here.
 type Reply = { data: unknown } | { image: string }
 type Ask = (summary: string, action?: string) => Promise<void>
-type Run = (key: string, args: Record<string, unknown>, ask: Ask) => Promise<Reply>
+type Run = (key: string, args: Record<string, unknown>, ask: Ask, approver: Approver) => Promise<Reply>
 const hex = (b: ArrayBuffer) => Array.from(new Uint8Array(b), (n) => n.toString(16).padStart(2, '0')).join('')
 const encode = (text: string) => new TextEncoder().encode(text)
 const disconnected = '연결 안 됨'
@@ -11,6 +12,7 @@ export function makeLink(app: string, port: number, notice: string, run: Run) {
   let socket: WebSocket | undefined
   let status = disconnected
   let update = () => {}
+  const remote = approvalControl()
   let task: { id: string; controller: AbortController } | undefined
   const set = (s: string) => {
     status = s
@@ -31,14 +33,15 @@ export function makeLink(app: string, port: number, notice: string, run: Run) {
     const ws = new WebSocket('ws://127.0.0.1:' + port + '/' + app)
     socket = ws
     set('연결 확인 중…')
-    let ready = false
+    let ready = false,
+      supported = false
     let expected = ''
     const timer = setTimeout(() => ws.close(), 8000)
     ws.onclose = () => {
       clearTimeout(timer)
       if (socket !== ws) return
       disconnect()
-      if (!ready) set('연결 실패 · PC에서 ' + app + '_connect를 호출하고 코드를 확인해 주세요.')
+      if (!ready) set('연결 실패 · PC 서버 1.2 이상에서 ' + app + '_connect를 호출하고 코드를 확인해 주세요.')
     }
     ws.onmessage = async (e) => {
       if (socket !== ws) return
@@ -62,12 +65,14 @@ export function makeLink(app: string, port: number, notice: string, run: Run) {
             ws.send(JSON.stringify({ nonce, proof: await sign('app') }))
             return
           }
-          if (!expected || msg.proof !== expected) return ws.close()
+          if (!expected || msg.proof !== expected || msg.remoteVersion !== 2) return ws.close()
           clearTimeout(timer)
           ready = true
-          set('연결됨 · ' + app.toUpperCase())
+          supported = msg.form === true
+          set('연결됨 · ' + app.toUpperCase() + (supported ? ' · AI 승인 창 지원' : ' · 무료 생성만 가능'))
           return
         }
+        if (remote.message(msg)) return
         if (msg.cancel) {
           if (task?.id === msg.cancel) task?.controller.abort()
           return
@@ -81,7 +86,10 @@ export function makeLink(app: string, port: number, notice: string, run: Run) {
         }
         const controller = new AbortController()
         task = { id, controller }
-        const limit = setTimeout(() => controller.abort(), Math.min(44000, expires - Date.now()))
+        const limit = setTimeout(
+          () => controller.abort(),
+          Math.min(key === 'generate' ? 600000 : 44000, expires - Date.now())
+        )
         const ask: Ask = async (summary, action = '적용') => {
           if (
             controller.signal.aborted ||
@@ -94,7 +102,7 @@ export function makeLink(app: string, port: number, notice: string, run: Run) {
             throw new RequestError('승인되지 않았거나 만료되었습니다.')
         }
         try {
-          const reply = await run(key, args, ask)
+          const reply = await run(key, args, ask, remote.session(ws, supported, id, expires, controller.signal))
           if (!controller.signal.aborted) ws.send(JSON.stringify({ id, ...reply }))
         } catch (error) {
           if (!controller.signal.aborted)
@@ -108,6 +116,7 @@ export function makeLink(app: string, port: number, notice: string, run: Run) {
               })
             )
         } finally {
+          controller.abort()
           clearTimeout(limit)
           task = undefined
         }
@@ -125,7 +134,7 @@ export function makeLink(app: string, port: number, notice: string, run: Run) {
       app +
       '_connect를 호출한 뒤 3분 안에 연결하세요. ' +
       notice +
-      ' 작업 내용은 AI 서비스로 전송될 수 있습니다. 변경과 이미지 전송은 매번 확인합니다. 이 설정에서 연결을 끊을 수 있습니다.'
+      ' 작업 내용은 AI 서비스로 전송될 수 있습니다. 연결하면 무료로 판정된 생성은 별도 확인 없이 실행됩니다. 유료 생성은 연결한 AI의 확인 창에서 승인하세요. naip_check_approval로 창을 시험할 수 있습니다. 저장된 프롬프트 변경과 결과 이미지 전송은 앱에서 확인합니다. 이 설정에서 연결을 끊을 수 있습니다.'
     note.style.cssText = 'font-size:13px;line-height:1.6;margin-bottom:10px;white-space:normal'
     const input = document.createElement('input')
     input.placeholder = '일회용 코드 24자'

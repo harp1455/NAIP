@@ -3,6 +3,7 @@ const { chromium } = require('playwright')
 const { Client } = require('@modelcontextprotocol/sdk/client/index.js')
 const { StdioClientTransport } = require('@modelcontextprotocol/sdk/client/stdio.js')
 const { encode } = require('@msgpack/msgpack')
+const { ElicitRequestSchema } = require('@modelcontextprotocol/sdk/types.js')
 const zlib = require('node:zlib')
 const assert = require('node:assert/strict')
 function png(w, h) {
@@ -40,13 +41,24 @@ function frame(obj) {
 
 const IMAGE = png(64, 96)
 async function run(app, url) {
-  const client = new Client({ name: 'e2e', version: '1' })
+  const client = new Client({ name: 'e2e', version: '1' }, { capabilities: { elicitation: { form: {} } } })
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM })
   const page = await browser.newPage({
     viewport: app === 'pote' ? { width: 1440, height: 900 } : { width: 420, height: 850 }
   })
   const errors = []
-  let generations = 0
+  let generations = 0,
+    tier = 3,
+    offline = false,
+    switchAfter = Infinity
+  const prompts = []
+  let reply = 'decline'
+  client.setRequestHandler(ElicitRequestSchema, async ({ params }) => {
+    prompts.push({ text: params.message, before: generations })
+    if (reply === 'accept')
+      return { action: 'accept', content: { decision: params.requestedSchema.properties.decision.enum[1] } }
+    return { action: reply }
+  })
   page.on('pageerror', (e) => {
     errors.push(e.message)
     console.error('error', e.message)
@@ -58,13 +70,15 @@ async function run(app, url) {
   await page.route(/^https?:\/\/(?!127\.0\.0\.1:)/, (route) => {
     const url = new URL(route.request().url()),
       headers = { 'access-control-allow-origin': '*' }
+    if (url.pathname === '/user/subscription' && offline) return route.abort()
     if (url.pathname === '/user/subscription')
       return route.fulfill({
         headers,
-        json: { tier: 3, trainingStepsLeft: { fixedTrainingStepsLeft: 5000, purchasedTrainingSteps: 0 } }
+        json: { tier, trainingStepsLeft: { fixedTrainingStepsLeft: 5000, purchasedTrainingSteps: 0 } }
       })
     if (url.pathname === '/ai/generate-image-stream') {
       generations++
+      if (generations === switchAfter) tier = 1
       return route.fulfill({
         headers: { ...headers, 'content-type': 'application/x-msgpack' },
         body: frame({ event_type: 'final', image: IMAGE })
@@ -83,6 +97,7 @@ async function run(app, url) {
       console.log(key, 'image', r.content[0].data.length)
       return
     }
+    if (r.isError && fail) return
     const data = JSON.parse(r.content[0].text)
     if (JSON.stringify(data).includes('pst-mock')) throw Error('secret leaked')
     console.log(app, key, key === 'connect' ? 'ok' : JSON.stringify(data).slice(0, 170))
@@ -90,7 +105,10 @@ async function run(app, url) {
   }
   try {
     await client.connect(
-      new StdioClientTransport({ command: process.execPath, args: [__dirname + '/server.mjs'] })
+      new StdioClientTransport({
+        command: process.execPath,
+        args: [process.env.NAIP_MCP_SCRIPT || __dirname + '/server.mjs']
+      })
     )
     const { code } = await call('connect')
     await page.goto(url)
@@ -99,6 +117,21 @@ async function run(app, url) {
     await btn('MCP 연결').click()
     await page.getByText('연결됨 · ' + app.toUpperCase()).waitFor()
     assert((await call('connect')).connected)
+    async function waitUntil(fn) {
+      for (let i = 0; i < 100; i++) {
+        if (await fn()) return
+        await page.waitForTimeout(125)
+      }
+      throw Error('time out')
+    }
+    async function done(billing, expected) {
+      await waitUntil(async () => {
+        const r = await call('status')
+        return !r.running && !r.preparing && r.mcp?.billing === billing
+      })
+      assert.equal(generations, expected)
+      assert.equal(await page.locator('dialog[open]').count(), 0)
+    }
     {
       await call('status')
       const tags = await call('search_tags', { query: 'blue sky' })
@@ -119,15 +152,42 @@ async function run(app, url) {
         .getByText(/Anlas 5,000/)
         .first()
         .waitFor()
-      await call('generate', { ...gen, count: 2 }, null, true)
-      await call('generate', gen, '거절', true)
-      assert.equal(generations, 0)
-      await call('generate', gen, '생성 요청')
-      await page.waitForTimeout(1800)
-      const status = await call('status')
-      assert.equal(generations, 1)
-      assert.equal(status.done, 1)
+      await call('generate', { ...gen, count: 21 }, null, true)
+      await call('generate', { count: 1, maxEstimatedAnlas: 0, additional: 'secret sky' })
+      await done('free', 1)
+      assert.equal((await call('get_prompt')).additional, '')
       await call('preview', {}, '이미지 전송')
+      offline = true
+      await call('generate', gen)
+      await done('unknown', 1)
+      offline = false
+      tier = 1
+      await call('generate', { count: 1, maxEstimatedAnlas: 0 })
+      await done('limit', 1)
+      assert.equal(prompts.length, 0)
+      for (const n of [1, 2]) {
+        reply = n === 1 ? 'decline' : 'accept'
+        const job = await call('generate', { count: n, additional: 'secret sky' })
+        assert.equal(prompts.length, n)
+        const { text, before } = prompts[n - 1]
+        assert.equal(before, 1)
+        assert(
+          text.includes(job.id) && text.includes('Anlas') && !text.includes('secret') && !text.includes('pst-')
+        )
+        assert.equal(job.completed, n === 2)
+        await done(n === 1 ? 'denied' : 'approved', n === 1 ? 1 : 3)
+      }
+      tier = 3
+      switchAfter = 4
+      reply = 'decline'
+      await call('generate', { count: 2 })
+      assert.equal(prompts[2].before, 4)
+      assert(prompts[2].text.includes('남은 1장 예상 20 Anlas'))
+      await done('denied', 4)
+      reply = 'cancel'
+      await call('generate', gen)
+      assert.equal(prompts.length, 4)
+      await done('cancelled', 4)
       assert.equal(await page.evaluate(() => localStorage.getItem('naip-dev-secret:naiToken')), null)
     }
     await call('disconnect')

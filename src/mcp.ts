@@ -1,3 +1,4 @@
+import { McpBudget } from './mcpBudget'
 import { makeLink, RequestError } from './mcpLink'
 import { getBlob, getMeta } from './lib/db'
 import { searchTags } from './lib/tags'
@@ -9,11 +10,8 @@ import { estimateCurrent, promptTokenTexts, useGeneration } from './stores/gener
 import { usePrompt } from './stores/prompt'
 import { useSettings } from './stores/settings'
 import { useScenes } from './stores/scenes'
-import { useFragments } from './stores/fragments'
-import { useCharacters } from './stores/characters'
-import { useSource } from './stores/source'
-import { useRefs } from './stores/refs'
 
+let lastBudget: McpBudget | undefined
 function check(ok: unknown, reason = '요청 값이나 앱 상태를 다시 확인하세요.'): asserts ok {
   if (!ok) throw new RequestError(reason)
 }
@@ -25,7 +23,7 @@ export const mcpPanel = makeLink(
   'naip',
   47832,
   'PC 브라우저 또는 USB 연결(adb reverse tcp:47832 tcp:47832)에서 사용합니다. 메인 프롬프트, 씬 이름과 생성 정보를 공유합니다.',
-  async (key, a, ask) => {
+  async (key, a, ask, approver) => {
     const p = usePrompt.getState()
     const g = useGeneration.getState()
     const { model, width, height, steps, cfgScale, sampler } = p.params
@@ -40,6 +38,10 @@ export const mcpPanel = makeLink(
       case 'status':
         return {
           data: {
+            remoteReady: approver.ready(),
+            mcp: lastBudget
+              ? { id: lastBudget.id, billing: lastBudget.state, estimatedAnlas: lastBudget.estimate }
+              : null,
             running: g.running,
             preparing: g.preparing,
             stopping: g.stopping,
@@ -161,52 +163,39 @@ export const mcpPanel = makeLink(
           useSettings.getState().token,
           '앱 설정에서 NovelAI 계정을 먼저 연결하세요. 채팅에 토큰을 입력하지 마세요.'
         )
-        const cost = estimateCurrent().total
+        const cap = a.maxEstimatedAnlas ?? 100000
         check(
           integer(a.count, 1, 20) &&
-            a.count === p.count &&
-            typeof a.maxEstimatedAnlas === 'number' &&
-            Number.isFinite(a.maxEstimatedAnlas) &&
-            cost <= a.maxEstimatedAnlas,
-          '장수 또는 예상 비용이 다릅니다. estimate로 확인하세요.'
+            integer(cap, 0, 100000) &&
+            (a.additional === undefined || (typeof a.additional === 'string' && a.additional.length <= 8000))
         )
-        const fragments = useFragments.getState(),
-          account = useSettings.getState().token
-        const source = useSource.getState(),
-          refs = useRefs.getState(),
-          cast = useCharacters.getState()
-        await ask(
-          'NovelAI 생성 · ' +
-            p.count +
-            '장 / 예상 ' +
-            cost +
-            ' Anlas\n실제 과금은 다를 수 있습니다. 현재 출연·참조·원본 설정도 사용합니다.\n' +
-            model +
-            ' · ' +
-            width +
-            '×' +
-            height +
-            ' · ' +
-            steps +
-            ' steps\n' +
-            [p.base, p.additional, p.detail].join(', ') +
-            '\n네거티브 · ' +
-            p.negative,
-          '생성 요청'
-        )
-        idle()
-        check(
-          account === useSettings.getState().token &&
-            fragments === useFragments.getState() &&
-            cost === estimateCurrent().total &&
-            source === useSource.getState() &&
-            refs === useRefs.getState() &&
-            cast === useCharacters.getState(),
-          '생성 조건이 변경됐습니다.'
-        )
-        // Preserve all existing token, paid-generation and storage prompts. Do not replay on timeout.
-        void g.start().catch(() => useGeneration.setState({ error: '생성 요청 결과를 앱에서 확인하세요.' }))
-        return { data: { requested: true, completed: false, check: 'naip_status', retry: false } }
+        const account = useSettings.getState().token
+        const budget = new McpBudget(approver, cap, () => useSettings.getState().token === account)
+        lastBudget = budget
+        await g
+          .start({ mcp: { budget, count: a.count, additional: a.additional } })
+          .catch(() => {
+            useGeneration.setState({ error: '생성 요청 결과를 앱에서 확인하세요.' })
+          })
+          .finally(() => {
+            if (budget.state === 'checking') budget.state = 'blocked'
+          })
+        const end = useGeneration.getState()
+        return {
+          data: {
+            billing: budget.state,
+            estimatedAnlas: budget.estimate,
+            done: end.done,
+            failed: end.failed,
+            hasError: !!end.error,
+            id: budget.id,
+            completed:
+              ['free', 'approved'].includes(budget.state) && !end.error && end.done === a.count && !end.failed,
+            remoteReady: approver.ready(),
+            check: 'naip_status',
+            retry: false
+          }
+        }
       }
       case 'stop': {
         check(g.running, '현재 생성 중이 아닙니다.')

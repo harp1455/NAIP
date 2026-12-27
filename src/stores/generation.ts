@@ -1,5 +1,7 @@
 import { create } from 'zustand'
-import { encodeVibe, generateImage, generateImageStream, NaiHttpError } from '../nai/client'
+import { BudgetStop, type McpOrder, type McpBudget } from '../mcpBudget'
+import { MODELS } from '../nai/constants'
+import { fetchSubscription, encodeVibe, generateImage, generateImageStream, NaiHttpError } from '../nai/client'
 import { httpErrorMessage } from '../nai/http-errors'
 import { StreamInterruptedError } from '../nai/stream'
 import { estimateAnlas, type AnlasEstimate } from '../nai/anlas'
@@ -145,7 +147,7 @@ interface GenerationState {
    * scenes를 주면 그 씬들의 예약분을, regenerate를 주면 그 이미지를 같은 설정·새 시드로 한 장 더,
    * 아무것도 없으면 메인 프롬프트를 장수만큼 생성. 이미 생성 중이면 누른 시점의 설정으로 대기열에 넣는다
    */
-  start: (opts?: { scenes?: number[]; regenerate?: HistoryMeta; redraw?: boolean }) => Promise<void>
+  start: (opts?: { mcp?: McpOrder; scenes?: number[]; regenerate?: HistoryMeta; redraw?: boolean }) => Promise<void>
   /** 지금 배치를 바로 멈추고(보낸 장도 끊는다) 대기열도 비운다 */
   stop: () => void
   /**
@@ -866,6 +868,38 @@ export const useGeneration = create<GenerationState>()((set, get) => {
   // 한 번의 실행(대기열이 빌 때까지)이나 한 배치에만 쓰는 것 — runQueue가 실행·배치를 시작할 때 되돌린다
   /** 중지를 눌렀다 — 지금 장을 받은 뒤 다음 장을 보내지 않는다 */
   let stopAfterCurrent = false
+  const mcpBudgets = new WeakMap<Batch, McpBudget>()
+  // Authorize the exact snapshot immediately before each billable request. Never share a budget with another batch.
+  const beforeMcpSend = async (batch: Batch, token: string, signal: AbortSignal, index: number, encoding?: number) => {
+    const budget = mcpBudgets.get(batch)
+    if (!budget) return
+    const model = batchSentModel(batch),
+      { width, height } = batch.base
+    const count = batch.plan.length - index
+    const encodingCost =
+      encoding === undefined
+        ? 0
+        : batch.vibes.slice(encoding).filter((v) => !v.encodings[vibeKey(batch.base.model, v.infoExtracted)]).length * 2
+    const steps = effectiveSteps(model, batch.base.steps)
+    const phase = get().phase
+    try {
+      await budget.check(
+        encoding === undefined ? 'image' + index : 'vibe' + encoding,
+        signal,
+        () => fetchSubscription(token, AbortSignal.any([signal, AbortSignal.timeout(12000)])),
+        (basis) => {
+          // A source image does not get an unattended Opus free pass.
+          const each = itemAnlas(batch, batch.plan[index], batch.source.image ? { opus: false } : basis).total
+          const cost = each * count + encodingCost
+          if (cost > 0) set({ phase: 'asking' })
+          return { model, width, height, steps, count, cost, next: encoding === undefined ? each : 2 }
+        }
+      )
+      untilStopped()
+    } finally {
+      if (get().phase === 'asking') set({ phase })
+    }
+  }
   /** 이번 실행에서 무료였던 장을 유료로 보내도 된다고 답했다 */
   let paidApproved = false
   /** 유료가 돼 멈추기로 했다 (끝난 알림의 말) */
@@ -958,7 +992,7 @@ export const useGeneration = create<GenerationState>()((set, get) => {
    * 이번 실행에서 "유료로 계속"을 고른 뒤에는 묻지 않는다
    */
   const paidOk = async (batch: Batch, item: PlanItem, i: number, count: number, signal: AbortSignal): Promise<boolean> => {
-    if (!freeAtPress(batch, item)) return true
+    if (mcpBudgets.has(batch) || !freeAtPress(batch, item)) return true
     if (balanceReading) await withTimeout(balanceReading.then(() => true), 5000)
     const basis = freeBasisNow()
     const now = itemAnlas(batch, item, basis)
@@ -1217,7 +1251,7 @@ export const useGeneration = create<GenerationState>()((set, get) => {
     const { base, source } = batch
     // ── 레퍼런스 준비 (배치당 1회). 바이브 인코딩은 앞 배치가 저장했을 수 있어 최신 값을 다시 본다
     const vibes: VibeOptions[] = []
-    for (const snapshotVibe of batch.vibes) {
+    for (const [vibeIndex, snapshotVibe] of batch.vibes.entries()) {
       const v = useRefs.getState().vibes.find((x) => x.id === snapshotVibe.id) ?? snapshotVibe
       const key = vibeKey(base.model, snapshotVibe.infoExtracted)
       // 지금 바이브에서 오래된 인코딩을 정리했어도 이 배치를 넣을 때의 것이 있으면 그대로 쓴다 (다시 인코딩하지 않는다)
@@ -1231,6 +1265,7 @@ export const useGeneration = create<GenerationState>()((set, get) => {
         while (!encoded) {
           await pace(signal)
           untilStopped()
+          if (mcpBudgets.has(batch)) await beforeMcpSend(batch, token, signal, 0, vibeIndex)
           try {
             inFlight = true
             encoded = await encodeVibe(token, image, snapshotVibe.infoExtracted, base.model, signal).finally(() => {
@@ -1394,11 +1429,13 @@ export const useGeneration = create<GenerationState>()((set, get) => {
     let out = false
     for (let attempt = 0; ; attempt++) {
       await untilOnline(signal)
+      if (mcpBudgets.has(batch)) await beforeMcpSend(batch, token, signal, i)
       set({ phase: attempt === 0 ? 'generating' : 'retrying' })
       try {
         // 보내기 전에 "보냄"을 먼저 남긴다 — 응답 전에 앱이 죽으면 이 장은 다시 보내지 않고 확인을 받는다
         reqId = newRequestId()
         await queueStore.sending(batch.id, key, reqId, seed, x.draw)
+        mcpBudgets.get(batch)?.valid(signal)
         const useStream = useSettings.getState().streaming && !streamUnsupported
         const seq = ++previewSeq
         const totalSteps = effectiveSteps(request.model, request.steps)
@@ -1414,10 +1451,11 @@ export const useGeneration = create<GenerationState>()((set, get) => {
                 buildOpts,
                 (step, frame) => showPreview(seq, step + 1, totalSteps, frame),
                 signal
-              ).catch((e) => {
+              ).catch(async (e) => {
                 // 스트리밍 자체를 받지 않는 경우에만(헤더 단계 404·405·501 — 생성 시작 전) 이번부터 zip으로
                 if (e instanceof NaiHttpError && [404, 405, 501].includes(e.status)) {
                   streamUnsupported = true
+                  if (mcpBudgets.has(batch)) await beforeMcpSend(batch, token, signal, i)
                   return generateImage(token, request, buildOpts, signal)
                 }
                 throw e
@@ -1431,6 +1469,10 @@ export const useGeneration = create<GenerationState>()((set, get) => {
       } catch (e) {
         lastResponseAt = performance.now()
         // "보냄"을 남기지 못했으면 보내지 않았다 — 기록 없이 보내지 않고 배치를 멈춘다 (이 장은 보내지 못한 장으로 남는다)
+        if (e instanceof BudgetStop) {
+          queueStore.failed(batch.id, key, reqId)
+          throw e
+        }
         if (isAbort(e) || e instanceof QueueRecordError) {
           // 보낸 장을 끊었다 (멈추는 중에 중지를 한 번 더 등) — 이미 Anlas가 빠졌을 수 있어 알린다
           if (isAbort(e) && out && !skipCurrent) x.onCutOff()
@@ -1738,6 +1780,7 @@ export const useGeneration = create<GenerationState>()((set, get) => {
       controller = new AbortController()
       current = batch
       last = await runBatch(batch, token, controller.signal)
+      mcpBudgets.delete(batch)
       current = null
       // 끝났거나 멈춘 배치는 기록에서 지운다 (못 뽑은 씬 장은 runBatch가 예약으로 돌려줬다)
       void queueStore.drop(batch.id)
@@ -1885,6 +1928,19 @@ export const useGeneration = create<GenerationState>()((set, get) => {
       }
       const built = buildBatch(opts)
       if (typeof built === 'string') return fail(built)
+      const order=opts?.mcp
+      if (order) {
+        if (!fresh || opts?.scenes || opts?.regenerate || !MODELS.some(m => m.value === built.base.model) ||
+            !Number.isInteger(order.count) || order.count < 1 || order.count > 20) {
+          return fail('MCP 메인 생성 조건을 확인하세요.')
+        }
+        if (order.additional !== undefined) {
+          built.snap.additional = order.additional
+          built.base.prompt = mergePromptParts(built.snap)
+        }
+        built.plan = Array.from({ length: order.count }, (_, offset) => ({ offset }))
+        built.label = `MCP #${order.budget.id} · ${order.count}장`
+      }
       // 확인하는 사이 들어온 배치(실패한 장 다시 생성·프로젝트 생성)는 "대기열에 추가했습니다"라고 했다 — 이 생성을 그만둬도
       // 그것은 돌린다 (그대로 두면 아무도 돌리지 않고, 다음 생성이 새 배치부터 보낸 뒤에야 돈다)
       const runWaiting = async (): Promise<void> => {
@@ -1905,6 +1961,10 @@ export const useGeneration = create<GenerationState>()((set, get) => {
         if (!opts?.regenerate && !useTokenWarn.getState().off) {
           const overflow = await withTimeout(tokenOverflow(built), TOKEN_CHECK_MS)
           if (check?.cancelled) cancelled = true
+          else if (overflow && order) {
+            cancelled = true
+            fail(tokenOverflowMessage(overflow))
+          }
           else if (overflow) {
             if (check) check.asking = true
             if (!(await askTokenLimit(tokenOverflowMessage(overflow)))) cancelled = true
@@ -1914,7 +1974,7 @@ export const useGeneration = create<GenerationState>()((set, get) => {
         // 큰 유료 배치는 한 번 묻는다 — 장수·해상도를 잘못 골라 Anlas가 크게 빠지지 않게 ("다시 묻지 않기"는 이 기기만).
         // 다시 생성은 한 장이라 묻지 않는다
         if (check?.cancelled) cancelled = true
-        if (!cancelled && !opts?.regenerate && !usePaidAsk.getState().off) {
+        if (!order && !cancelled && !opts?.regenerate && !usePaidAsk.getState().off) {
           const cost = batchAnlas(built)
           if (cost > PAID_ASK_ANLAS) {
             const have = anlasOf(useSettings.getState().subscription)
@@ -1939,6 +1999,10 @@ export const useGeneration = create<GenerationState>()((set, get) => {
         if (check) pressChecks.delete(check)
         if (fresh) setPreparing(false)
       }
+      if (order && warning) {
+        fail(warning)
+        return runWaiting()
+      }
       if (cancelled || (warning && !window.confirm(warning))) return runWaiting()
       // 보내기로 했다 — 이제 씬 예약을 가져가고, 바로 이어서 배치를 저장한다
       const batch = takeReserves(built)
@@ -1946,6 +2010,7 @@ export const useGeneration = create<GenerationState>()((set, get) => {
         fail(batch)
         return runWaiting()
       }
+      if (order) mcpBudgets.set(batch, order.budget)
       // 앱이 죽어도 이어서 할 수 있게 배치를 저장한다 (첫 장의 "보냄" 기록보다 먼저 쓰인다)
       void queueStore.save(batch)
       if (get().running) {
