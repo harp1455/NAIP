@@ -243,7 +243,7 @@ export const mcpHandlersForTests: Readonly<Record<string, Handler>> = handlers
 export const mcpPanel = makeLink(
   'naip',
   47832,
-  'PC 브라우저 또는 USB 연결(adb reverse tcp:47832 tcp:47832)에서 사용합니다. 메인 프롬프트·생성 설정, 캐릭터 라이브러리·출연 슬롯, 씬, 프리셋·조각, 레퍼런스 이름, 결과 기록(프롬프트·시드)을 공유합니다.',
+  'PC 브라우저 또는 USB 연결(adb reverse tcp:47832 tcp:47832)에서 사용합니다. 메인 프롬프트·생성 설정, 캐릭터 라이브러리·출연 슬롯, 씬, 프리셋·조각·최근 가변 프롬프트, 레퍼런스 이름·설정, 결과 기록(프롬프트·시드), 구독 등급·Anlas를 AI와 공유합니다. 토큰은 보내지 않고, 이미지는 승인한 한 장만 보냅니다.',
   async (key, a, ask, approver) => {
     const run = Object.hasOwn(handlers, key) ? handlers[key] : undefined
     if (!run) throw new RequestError('지원하지 않는 요청입니다.')

@@ -1,6 +1,6 @@
 # NAIP 로컬 MCP
 
-이 브랜치에서 빌드한 NAIP 0.20.0 기반 시험판을 PC의 AI 클라이언트에 연결합니다. 기존 APK에는 연결 메뉴가 없습니다.
+NAIP를 PC의 AI 클라이언트(Claude Code, Codex 등)에 연결합니다. 0.21.0부터 앱의 설정 → AI 연결(MCP)에 연결 메뉴가 있습니다. PC에서는 아래 브라우저 시험판을, 휴대폰은 USB 경로를 씁니다. 압축 패키지(START.cmd)로 받았다면 패키지의 README-KO.txt를 따르세요.
 
 ## 시작
 
@@ -24,11 +24,23 @@ claude mcp add --scope user --transport stdio naip -- node "C:\NAIP\mcp\server.m
 
 ## 도구와 승인
 
-- `naip_status`, `naip_get_prompt`, `naip_list_scenes`, `naip_search_tags`, `naip_estimate`는 연결 중 읽을 수 있습니다. 메인 프롬프트 네 칸, 모델·크기, 씬 이름과 상태를 AI에 공유합니다. 토큰 수는 무작위 선택의 첫 후보 기준입니다.
-- `naip_set_prompt`는 지정된 입력 칸, 장수, 해상도를 변경합니다. `naip_add_scene`은 예약 0장인 씬을 추가합니다. 각각 앱에서 승인합니다.
-- `naip_generate`는 아래 1.2 생성 규칙에 따릅니다.
-- `naip_stop`은 승인 후 중지와 대기열 취소를 요청합니다. 이미 전송한 장은 과금될 수 있습니다. `naip_preview`는 승인한 결과 한 장을 최대 1024px JPEG로 전송합니다.
-- `naip_disconnect` 또는 앱 설정에서 끊습니다. 이미 시작한 생성은 앱에서 별도로 멈춰야 합니다. 한 번에 AI 세션 하나를 사용하세요. 일반 편집 요청은 45초, AI 승인 창은 최대 2분 동안 유효합니다.
+읽기(R)는 연결 중 승인 없이, 쓰기(W)는 앱에 뜨는 창에서 44초 안에 승인해야 바뀝니다. 승인 창이 떠 있는 동안 같은 내용을 앱에서 고치면 덮어쓰지 않고 실패합니다. 생성·복원 중이거나 대기열이 있으면 대부분의 쓰기는 거절합니다. 바뀐 뒤에는 앱에 되돌리기 알림이 뜹니다(지우기 제외). NovelAI 토큰, 썸네일, 저장 경로는 보내지 않습니다. 이미지는 `naip_preview`로 승인한 한 장만 보냅니다.
+
+| 영역 | 도구 |
+| --- | --- |
+| 상태·계정 | `status`(R: 진행, 대기열 이름, 마지막 MCP 생성의 결과 id), `get_account`(R: 등급·Anlas·V5 게이지), `search_tags`(R), `estimate`(R: 메인·씬 예약분·다시 생성 한 장) |
+| 생성 | `generate`(W: 메인 count장, 씬 예약분 sceneIds, 결과 다시 생성 regenerateId·재추첨 redraw), `stop`(W) |
+| 메인 프롬프트·생성 설정 | `get_prompt`(R), `set_prompt`(W: 네 칸, 장수, 시드, 모델·크기·steps·CFG·rescale·샘플러·노이즈·퀄리티·UC 프리셋·variety·배경 투명), `get_options`(R: 고를 수 있는 값·모델별 기본값·해상도 목록), `preview_send`(R: 다음 한 장에 실제로 보낼 프롬프트·캐릭터 캡션·위치) |
+| 캐릭터·출연 | `list_characters`·`get_character`(R), `save_characters`(W: 고정·가변·디테일·네거티브, 변형 그룹), `get_cast`(R), `set_cast`(W: 슬롯 순서·고정/뽑기·위치·뽑기 설정, 없는 이름은 새 캐릭터), `list_cast_sets`(R), `save_cast_set`·`load_cast_set`·`reset_sequence`(W) |
+| 씬 | `list_scenes`·`get_scene`(R), `add_scene`·`update_scene`·`delete_scene`·`duplicate_scene`·`set_scene_reserves`·`add_scene_folder`(W) |
+| 레퍼런스·원본 | `list_references`(R), `set_references`(W: 캐릭터 레퍼런스·바이브 켜기·세기·정보 추출), `set_source`(W: i2i·인페인트 세기·노이즈, 마스크 빼기, 비우기) |
+| 프리셋·조각 | `list_presets`(R), `apply_preset`·`save_preset`·`undo_prompt`(W), `list_fragments`(R), `save_fragment`·`delete_fragment`(W), `list_recent_prompts`·`count_tokens`(R) |
+| 결과 기록 | `list_results`·`get_result`(R), `preview`(승인 후 JPEG 한 장), `set_favorite`(W), `apply_result`(W: 그 그림의 설정 적용) |
+
+- 모델을 V4.5와 V5 사이로 바꾸면 앱처럼 steps·CFG·샘플러를 그 모델 기본값(V5 23·7·Euler a, V4.5 28·5·Euler a)으로 맞춘 뒤, 같은 요청에서 준 값을 씁니다. V5 Full (Medium)은 steps·샘플러·UC 프리셋·rescale이 고정이고, V5는 variety와 karras 외 노이즈를 받지 않습니다.
+- 캐릭터 캡션은 고정 + 고른 변형 + 가변 + 디테일입니다. `source#동작`·`target#동작`·`mutual#동작`은 각 캐릭터 칸에 그대로 넣고, `get_cast`·`set_cast`가 짝이 없는 태그를 알려 줍니다. `preview_send`로 보낼 문장을 확인하세요.
+- 토큰 수는 무작위 선택의 첫 후보 기준입니다. 프롬프트·캐릭터 이름 등 앱 데이터는 AI에 공유되니 데이터로만 다루게 하세요.
+- `naip_disconnect` 또는 앱 설정에서 끊습니다. 이미 시작한 생성은 앱에서 별도로 멈춰야 합니다. 한 번에 AI 세션 하나, 요청 하나씩 사용하세요. 일반 편집 요청은 45초, AI 승인 창은 최대 2분 동안 유효합니다.
 
 ## 1.2 · 자리를 비울 때
 
@@ -37,11 +49,11 @@ claude mcp add --scope user --transport stdio naip -- node "C:\NAIP\mcp\server.m
 - 무료 조건을 충족하면 앱에서 다시 묻지 않습니다. 보내기 직전에 구독 상태와 V5 사용량을 새로 읽고 모델, 해상도, 스텝, 레퍼런스, 바이브 인코딩을 반영합니다. 원본 이미지를 쓰는 i2i와 인페인트는 유료로 간주합니다. 새 구독 조회가 실패하면 전송하지 않습니다.
 - 유료 예상분은 MCP 승인 창에 모델, 크기, 스텝, 남은 장수, 예상 Anlas와 요청 번호를 보냅니다. 프롬프트, 결과 그림과 NovelAI 토큰은 보내지 않습니다. 2분 안에 승인한 해당 배치에만 적용됩니다. 거절·만료·연결 실패 시 해당 요청을 보내지 않습니다. 이미 보낸 장은 취소되지 않습니다.
 - 생성 중 무료 혜택이 끝나면 남은 분량으로 다시 계산합니다. 승인 이후에도 전송 직전에 재확인합니다. 한도 초과 또는 승인 직후 가격 상승 시 중단합니다. 예상 비용에 대한 제한이며, 서비스의 실제 차감을 강제로 차단하는 기능은 아닙니다. 같은 계정을 여러 기기에서 동시에 쓰면 판정과 차감 사이에 잔량이 바뀔 수도 있습니다.
-- `count`는 이번 요청의 장수(1~20), `additional`은 이번 배치에서만 바꿀 가변 프롬프트입니다. 생략하면 화면에 있는 가변 칸을 씁니다. `maxEstimatedAnlas`는 0이면 무료만, 양수면 그 추정 상한 내에서만 승인을 요청합니다. 생략 시 유료 승인을 요청할 수 있습니다. 상한을 높여도 승인이 생략되지 않습니다.
+- `count`는 이번 요청의 장수(1~20), `additional`은 이번 배치에서만 바꿀 가변 프롬프트입니다. 생략하면 화면에 있는 가변 칸을 씁니다. `count` 대신 `sceneIds`(그 씬들의 예약 장수, 합 20장 이하) 또는 `regenerateId`(결과 한 장을 같은 설정·새 시드로, `redraw: true`면 같은 슬롯·변형 설정으로 다시 뽑기)를 줄 수 있습니다. 응답의 `imageIds`가 받은 결과 id입니다. `maxEstimatedAnlas`는 0이면 무료만, 양수면 그 추정 상한 내에서만 승인을 요청합니다. 생략 시 유료 승인을 요청할 수 있습니다. 상한을 높여도 승인이 생략되지 않습니다.
 - 무료 전용 예시 `naip_generate({"count":3,"additional":"blue sky","maxEstimatedAnlas":0})`
 - 유료 전환 허용 예시 `naip_generate({"count":3,"additional":"starry sky"})`
 - 생성 호출은 작업이 끝날 때까지 유지됩니다. 한 번에 도구 하나를 사용합니다. 응답의 `completed`, `done`, `failed`, `billing`을 확인하세요. 거절은 denied, 취소는 cancelled, 만료는 expired, 지원 불가 또는 잘못된 응답은 unavailable, 한도 초과는 limit, 구독 조회 실패는 unknown입니다. 시간 초과 뒤에는 `naip_status`로 먼저 확인하고 자동 재시도하지 마세요.
-- 영구적인 프롬프트 변경, 씬 추가, 이미지 전송, 중지는 기존처럼 앱에서 확인합니다. 생성 전 토큰 초과 경고나 저장공간 경고가 발생하면 MCP 생성은 중단됩니다.
+- 영구적인 변경, 이미지 전송, 중지는 기존처럼 앱에서 확인합니다. MCP 생성은 토큰 한도를 넘거나 토큰 수를 셀 수 없거나 저장 공간 경고가 나면 보내지 않고, 응답의 `reason`에 앱이 그만둔 이유를 적습니다.
 
 ### AI에서 승인하기
 
