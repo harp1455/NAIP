@@ -334,6 +334,133 @@ describe('화면 스모크', () => {
     await ctx.close()
   })
 
+  it('히스토리: 두 손가락으로 벌리면 칸이 커지고(열 줄어듦) 오므리면 작아지며, 고른 열 수는 다시 열어도 남는다 (칸은 눌리지 않음)', async () => {
+    const { ctx, page, seen } = await open()
+    await page.getByRole('textbox').first().fill('1girl')
+    for (let i = 0; i < 3; i++) await page.getByRole('button', { name: '장수 늘리기' }).click()
+    await generateButton(page).click()
+    await page.getByText('새 결과 4장').waitFor({ timeout: 30000 })
+    await waitIdle(page)
+    await page.getByRole('button', { name: '히스토리', exact: true }).last().click()
+    const scroll = page.getByTestId('history-scroll')
+    const list = scroll.locator('ul')
+    const cols = async () => Number(await list.getAttribute('data-cols'))
+    const cellWidth = async () => (await list.locator('li').first().boundingBox()).width
+    await page.waitForFunction(() => document.querySelectorAll('[data-testid="history-scroll"] li').length === 4, null, { timeout: 10000 })
+    assert.equal(await cols(), 3)
+    const narrow = await cellWidth()
+    const b = await scroll.boundingBox()
+    const cx = b.x + b.width / 2
+    const cy = b.y + 80
+    const cdp = await ctx.newCDPSession(page)
+
+    // 조금 벌리면 한 단계 — 3열 → 2열, 칸이 커진다
+    await pinch(cdp, [[cx - 30, cy], [cx + 30, cy]], [[cx - 42, cy], [cx + 42, cy]])
+    assert.equal(await cols(), 2)
+    assert.ok((await cellWidth()) > narrow * 1.4, `칸 폭 ${await cellWidth()}`)
+    // 크게 벌리면 한 줄에 한 장까지, 칸이 크면 썸네일 대신 원본을 띄운다
+    await pinch(cdp, [[cx - 20, cy], [cx + 20, cy]], [[cx - 150, cy], [cx + 150, cy]])
+    assert.equal(await cols(), 1)
+    await page.waitForFunction(() => {
+      const img = document.querySelector('[data-testid="history-scroll"] li img[data-original]')
+      return img && img.complete && img.naturalWidth > 0 && img.classList.contains('opacity-100')
+    }, null, { timeout: 10000 })
+    // 두 손가락으로 만진 칸이 크게 보기로 열리거나 복사되지 않는다
+    assert.equal(await page.getByRole('button', { name: '닫기', exact: true }).count(), 0)
+    // 손가락을 따라 키워 보이던 것은 끝나면 제 크기로
+    await page.waitForFunction(() => !document.querySelector('[data-testid="history-scroll"] ul').style.transform)
+
+    // 크게 오므리면 여러 단계 — 기본(3열)보다 작은 칸으로
+    await pinch(cdp, [[cx - 150, cy], [cx + 150, cy]], [[cx - 15, cy], [cx + 15, cy]], 16)
+    const small = await cols()
+    assert.ok(small > 3, `열 ${small}`)
+    assert.ok((await cellWidth()) < narrow, `칸 폭 ${await cellWidth()}`)
+    // 컴퓨터: Ctrl+휠을 올리면 한 단계 크게
+    await page.mouse.move(cx, cy)
+    await page.keyboard.down('Control')
+    await page.mouse.wheel(0, -120)
+    await page.keyboard.up('Control')
+    await page.waitForFunction((n) => Number(document.querySelector('[data-testid="history-scroll"] ul').dataset.cols) === n, small - 1)
+    const saved = JSON.parse(await page.evaluate(() => localStorage.getItem('naip-settings'))).state.historyZoom
+    assert.equal(saved, small - 1 - 3)
+
+    // 다시 열어도 그 열 수
+    await page.reload()
+    await page.getByRole('button', { name: '히스토리', exact: true }).last().click()
+    await page.waitForFunction(() => document.querySelectorAll('[data-testid="history-scroll"] li').length === 4, null, { timeout: 10000 })
+    assert.equal(await cols(), small - 1)
+    // 한 손가락으로 누르면 예전처럼 크게 보기
+    const first = await list.locator('li').first().boundingBox()
+    await page.touchscreen.tap(first.x + first.width / 2, first.y + first.height / 2)
+    await page.getByRole('button', { name: '닫기', exact: true }).waitFor()
+    assert.equal(seen.generate, 4)
+    assert.deepEqual(seen.errors, [])
+    await ctx.close()
+  })
+
+  it('히스토리: 많이 내려간 자리에서 오므리거나 벌려도 손가락 밑의 그림이 그대로 있고, 1·2열 사이에서 떨리지 않는다', async () => {
+    const { ctx, page, seen } = await open()
+    // 장 사이 기다림 없이 60장 (가짜 응답)
+    await page.evaluate(() => localStorage.setItem('naip-settings', JSON.stringify({ state: { delayMin: 0, delayMax: 0 }, version: 0 })))
+    await page.reload()
+    await generateButton(page).waitFor()
+    await page.getByRole('textbox').first().fill('1girl')
+    await page.getByRole('textbox', { name: '장수', exact: true }).fill('60')
+    await generateButton(page).click()
+    await page.getByText('새 결과 60장').waitFor({ timeout: 60000 })
+    await waitIdle(page)
+    await page.getByRole('button', { name: '히스토리', exact: true }).last().click()
+    const scroll = page.getByTestId('history-scroll')
+    const list = scroll.locator('ul')
+    const cols = async () => Number(await list.getAttribute('data-cols'))
+    await page.waitForFunction(() => document.querySelector('[data-testid="history-scroll"] ul')?.dataset.cols === '3')
+    const b = await scroll.boundingBox()
+    const cx = b.x + b.width / 2
+    const cy = b.y + b.height / 2
+    const under = () => page.evaluate(([x, y]) => document.elementFromPoint(x, y)?.closest('button')?.getAttribute('aria-label') ?? null, [cx, cy])
+    // 열 수가 바뀌면 그림이 옆 칸으로 갈 수는 있지만, 손가락이 있던 높이에 그대로 걸쳐 있어야 한다
+    const stillUnder = async (label) => {
+      await page.waitForTimeout(300)
+      const box = await scroll.getByRole('button', { name: label, exact: true }).boundingBox()
+      assert.ok(box && box.y - 6 <= cy && cy <= box.y + box.height + 6, `${label}: ${JSON.stringify(box)} / 손가락 높이 ${cy}`)
+    }
+    const cdp = await ctx.newCDPSession(page)
+    await scroll.evaluate((el) => (el.scrollTop = 1200))
+    await page.waitForTimeout(200)
+
+    // 오므리기 (목록이 짧아짐) — 그 그림이 그대로 손가락 밑에
+    const before = await under()
+    assert.ok(before, '손가락 밑에 그림이 없음')
+    await pinch(cdp, [[cx - 60, cy], [cx + 60, cy]], [[cx - 44, cy], [cx + 44, cy]])
+    assert.equal(await cols(), 4)
+    await stillUnder(before)
+    assert.ok((await scroll.evaluate((el) => el.scrollTop)) > 300)
+    // 벌리기 (목록이 길어짐)
+    await pinch(cdp, [[cx - 40, cy], [cx + 40, cy]], [[cx - 56, cy], [cx + 56, cy]])
+    assert.equal(await cols(), 3)
+    await stillUnder(before)
+
+    // 2열에서 천천히 크게 벌려도 1열로 한 번만 바뀐다 (1열 → 2열로 되돌아가며 떨리지 않는다)
+    await pinch(cdp, [[cx - 40, cy], [cx + 40, cy]], [[cx - 52, cy], [cx + 52, cy]])
+    assert.equal(await cols(), 2)
+    await page.evaluate(() => {
+      window.__cols = []
+      const ul = document.querySelector('[data-testid="history-scroll"] ul')
+      new MutationObserver(() => window.__cols.push(ul.dataset.cols)).observe(ul, { attributes: true, attributeFilter: ['data-cols'] })
+    })
+    await pinch(cdp, [[cx - 50, cy], [cx + 50, cy]], [[cx - 130, cy], [cx + 130, cy]], 40)
+    assert.equal(await cols(), 1)
+    assert.deepEqual(await page.evaluate(() => window.__cols), ['1'])
+    // 조금만 벌렸다 떼도(한 단계가 안 되게) 손을 떼면 한 단계 — 바뀐 뒤 바로 떼면 되돌아가지 않는다
+    await pinch(cdp, [[cx - 60, cy], [cx + 60, cy]], [[cx - 50, cy], [cx + 50, cy]])
+    assert.equal(await cols(), 2)
+    await pinch(cdp, [[cx - 40, cy], [cx + 40, cy]], [[cx - 51, cy], [cx + 51, cy]])
+    assert.equal(await cols(), 1)
+    assert.equal(seen.generate, 60)
+    assert.deepEqual(seen.errors, [])
+    await ctx.close()
+  })
+
   it('응답이 온 뒤 끊긴 장은 다시 보내지 않는다 (이미 과금됐을 수 있음)', async () => {
     const { ctx, page, seen } = await open({ stream: frame({ event_type: 'intermediate', step_ix: 0, image: IMAGE }) })
     await page.getByRole('textbox').first().fill('1girl')

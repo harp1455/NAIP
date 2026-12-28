@@ -1,15 +1,16 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Check, CheckSquare, Copy, Download, FolderKanban, FolderPlus, Minimize2, Search, Share2, Star, Trash2, X } from 'lucide-react'
 import * as db from '../lib/db'
 import type { HistoryMeta } from '../lib/db'
 import { checkerStyle, hasAlphaBackground } from '../lib/alpha'
 import { useLongPress } from '../lib/longpress'
-import { haptic } from '../lib/native'
+import { haptic, isNative } from '../lib/native'
 import { quickSaveOrOpen, useQuickSaveReady } from '../lib/save'
 import { copyImage, shareHistoryImages } from '../lib/share'
 import { SCROLL_FADE, useScrollFade } from '../lib/scrollFade'
 import { cx } from '../lib/util'
-import { useScrollReset, useVirtualGrid } from '../lib/virtual'
+import { anchorShift, usePinchGrid } from '../lib/pinchGrid'
+import { colsLimit, gridShape, useScrollReset, useVirtualGrid } from '../lib/virtual'
 import { useGeneration } from '../stores/generation'
 import { useScenes } from '../stores/scenes'
 import { useSaver } from '../stores/saver'
@@ -25,6 +26,32 @@ import { useProjects } from '../project/store'
 
 /** 한 번에 공유하는 장수 한도 — 공유 창으로 너무 많이 넘기면 받는 앱이 멈춘다 */
 const SHARE_MAX = 100
+
+/** 히스토리 격자 — 폭에 맞춘 기본 칸(104px 이상), 두 손가락으로 오므려 늘릴 수 있는 열 수 */
+const HISTORY_GRID = { min: 104, gap: 6 }
+const HISTORY_MAX_COLS = 8
+/** 칸이 이보다 작으면 표시를 아이콘만, 더 작으면(TINY) 종류 표시는 뺀다 (px) */
+const COMPACT_CELL = 100
+const TINY_CELL = 56
+/** 기본보다 크게 벌렸고 칸이 화면 픽셀로 이보다 크면 썸네일(긴 변 320px) 대신 원본을 띄운다 */
+const SHARP_CELL_PX = 360
+/** 스크롤을 멈추고 이만큼 지나면 원본을 읽기 시작한다 (빠르게 넘길 때 원본을 줄줄이 읽지 않게) */
+const SCROLL_IDLE_MS = 150
+
+/**
+ * 칸에 띄울 원본 주소. 휴대폰은 파일 주소라 가볍고, 브라우저는 칸마다 주소를 만들어 칸이 빠질 때 놓는다
+ * (저장소가 기억해 두는 주소에 원본이 줄줄이 쌓이지 않게)
+ */
+async function cellOriginal(id: number, mime: string): Promise<{ url: string; release: () => void } | null> {
+  if (isNative) {
+    const url = await imageUrl(id, mime)
+    return url ? { url, release: () => {} } : null
+  }
+  const blob = await db.getBlob(id, mime)
+  if (!blob) return null
+  const url = URL.createObjectURL(blob)
+  return { url, release: () => URL.revokeObjectURL(url) }
+}
 
 const OVERLAY_BUTTON =
   'no-callout flex h-10 w-10 items-center justify-center rounded-full bg-black/60 text-white active:bg-black/80 disabled:opacity-50'
@@ -332,6 +359,12 @@ const HistoryThumb = memo(function HistoryThumb(props: {
   selected: boolean
   /** 프로젝트에 든 그림 — 지우면 프로젝트에서도 빠진다 */
   inProject: boolean
+  /** 칸 크기에 따른 표시 — full = 글자까지, icon = 아이콘만, min = 종류 표시도 빼고 */
+  badges: 'full' | 'icon' | 'min'
+  /** 칸이 크다 — 원본을 띄워 또렷하게 (썸네일은 원본이 뜰 때까지) */
+  sharp: boolean
+  /** 원본을 새로 읽어도 되는지 (스크롤을 멈췄다) — 이미 띄운 원본은 스크롤 중에도 둔다 */
+  idle: boolean
   onPress: (id: number) => void
   onHold: (meta: HistoryMeta) => void
 }): ReactNode {
@@ -342,6 +375,29 @@ const HistoryThumb = memo(function HistoryThumb(props: {
   useEffect(() => {
     if (!m.thumb) void useHistory.getState().repairThumb(m.id)
   }, [m.id, m.thumb])
+  const [full, setFull] = useState<{ id: number; url: string; ready: boolean } | null>(null)
+  const wantFull = props.sharp && (props.idle || full !== null)
+  useEffect(() => {
+    if (!wantFull) return
+    let live = true
+    let release = (): void => {}
+    void cellOriginal(m.id, m.mime).then(
+      (r) => {
+        if (!r) return
+        if (!live) return r.release()
+        release = r.release
+        setFull({ id: m.id, url: r.url, ready: false })
+      },
+      () => {}
+    )
+    return () => {
+      live = false
+      release()
+      setFull(null)
+    }
+  }, [wantFull, m.id, m.mime])
+  const original = props.sharp && full?.id === m.id ? full : null
+  const compact = props.badges !== 'full'
   return (
     <button
       type="button"
@@ -367,29 +423,63 @@ const HistoryThumb = memo(function HistoryThumb(props: {
       ) : (
         <span className="block h-full w-full bg-raised" />
       )}
+      {original && (
+        <img
+          src={original.url}
+          alt=""
+          loading="lazy"
+          decoding="async"
+          draggable={false}
+          data-original=""
+          onLoad={() => setFull((f) => (f && f.url === original.url ? { ...f, ready: true } : f))}
+          onError={() => setFull(null)}
+          className={cx('absolute inset-0 h-full w-full object-cover', original.ready ? 'opacity-100' : 'opacity-0')}
+        />
+      )}
       {props.inProject && (
-        <span title="프로젝트에 든 그림" className="absolute left-1 top-1 flex h-5 w-5 items-center justify-center rounded-full bg-black/70 text-accent">
-          <FolderKanban size={11} />
+        <span
+          title="프로젝트에 든 그림"
+          className={cx(
+            'absolute flex items-center justify-center rounded-full bg-black/70 text-accent',
+            compact ? 'left-0.5 top-0.5 h-4 w-4' : 'left-1 top-1 h-5 w-5'
+          )}
+        >
+          <FolderKanban size={compact ? 9 : 11} />
         </span>
       )}
-      {m.kind !== 't2i' && (
-        <span className="absolute bottom-1 left-1 rounded bg-black/70 px-1 text-[10px]">
+      {m.kind !== 't2i' && props.badges !== 'min' && (
+        <span className={cx('absolute rounded bg-black/70 px-1', compact ? 'bottom-0.5 left-0.5 text-[9px]' : 'bottom-1 left-1 text-[10px]')}>
           {{ i2i: 'i2i', inpaint: '인페', director: '도구', upscale: '2x', t2i: '' }[m.kind]}
         </span>
       )}
-      {m.saved && (
-        <span
-          title={`저장됨: ${m.saved}`}
-          className="absolute bottom-1 right-1 flex h-5 items-center gap-0.5 rounded-full bg-ok px-1.5 text-[10px] font-semibold text-black"
-        >
-          <Download size={11} strokeWidth={3} />
-          저장됨
-        </span>
+      {m.saved &&
+        (compact ? (
+          <span
+            title={`저장됨: ${m.saved}`}
+            className="absolute bottom-0.5 right-0.5 flex h-4 w-4 items-center justify-center rounded-full bg-ok text-black"
+          >
+            <Download size={9} strokeWidth={3} />
+          </span>
+        ) : (
+          <span
+            title={`저장됨: ${m.saved}`}
+            className="absolute bottom-1 right-1 flex h-5 items-center gap-0.5 rounded-full bg-ok px-1.5 text-[10px] font-semibold text-black"
+          >
+            <Download size={11} strokeWidth={3} />
+            저장됨
+          </span>
+        ))}
+      {m.fav && !on && (
+        <Star size={compact ? 11 : 14} className={cx('absolute fill-accent text-accent drop-shadow', compact ? 'right-0.5 top-0.5' : 'right-1 top-1')} />
       )}
-      {m.fav && !on && <Star size={14} className="absolute right-1 top-1 fill-accent text-accent drop-shadow" />}
       {on && (
-        <span className="absolute right-1 top-1 flex h-5 w-5 items-center justify-center rounded-full bg-accent text-accent-fg">
-          <Check size={13} strokeWidth={3} />
+        <span
+          className={cx(
+            'absolute flex items-center justify-center rounded-full bg-accent text-accent-fg',
+            compact ? 'right-0.5 top-0.5 h-4 w-4' : 'right-1 top-1 h-5 w-5'
+          )}
+        >
+          <Check size={compact ? 10 : 13} strokeWidth={3} />
         </span>
       )}
     </button>
@@ -443,8 +533,59 @@ export function HistoryPane(): ReactNode {
   }, [notice])
   // 보이는 줄만 그린다 (수만 장이어도 칸 수십 개). 끝 근처까지 내려오면 다음 페이지를 읽는다
   const chipsFade = useScrollFade()
-  const grid = useVirtualGrid(items.length, { min: 104, gap: 6 })
+  const zoom = useSettings((s) => s.historyZoom)
+  const grid = useVirtualGrid(items.length, { ...HISTORY_GRID, zoom, maxCols: HISTORY_MAX_COLS })
   useScrollReset(grid.ref, filter)
+  // 두 손가락으로 벌리면 칸이 커지고(열 줄어듦) 오므리면 작아진다 — 손가락 사이에 있던 칸이 그 자리에 남게 스크롤을 옮긴다
+  const listRef = useRef<HTMLUListElement | null>(null)
+  const gridNow = useRef(grid)
+  gridNow.current = grid
+  /** 열 수를 바꾼 뒤 옮길 스크롤 자리 — 다시 그리기 전에 정해 둔다 (그린 뒤에는 짧아진 목록 끝으로 이미 당겨져 있다) */
+  const pinchTarget = useRef<number | null>(null)
+  const pinch = usePinchGrid(grid.ref, {
+    content: listRef,
+    cols: grid.cols,
+    min: 1,
+    max: colsLimit(grid.autoCols, HISTORY_MAX_COLS),
+    sizeOf: (cols) => gridShape(grid.width, cols, HISTORY_GRID).size,
+    change: (cols, focus) => {
+      const g = gridNow.current
+      const top = g.ref.current?.scrollTop ?? 0
+      pinchTarget.current = Math.max(0, top + anchorShift(g, gridShape(g.width, cols, HISTORY_GRID), items.length, focus))
+      useSettings.getState().patch({ historyZoom: cols - g.autoCols })
+      haptic()
+    }
+  })
+  useLayoutEffect(() => {
+    const target = pinchTarget.current
+    if (target === null) return
+    pinchTarget.current = null
+    const el = grid.ref.current
+    if (!el) return
+    el.scrollTop = target
+    grid.sync()
+  })
+  // 원본은 기본보다 크게 벌렸을 때만(칸이 커서 썸네일이 흐릴 때), 스크롤을 멈춘 뒤에 읽는다
+  const dpr = typeof window === 'undefined' ? 1 : window.devicePixelRatio || 1
+  const sharp = grid.cols < grid.autoCols && grid.size * dpr > SHARP_CELL_PX
+  const badges = grid.size < TINY_CELL ? 'min' : grid.size < COMPACT_CELL ? 'icon' : 'full'
+  const [scrolling, setScrolling] = useState(false)
+  useEffect(() => {
+    const el = grid.ref.current
+    if (!el || !sharp) return
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const onScroll = (): void => {
+      setScrolling(true)
+      clearTimeout(timer)
+      timer = setTimeout(() => setScrolling(false), SCROLL_IDLE_MS)
+    }
+    el.addEventListener('scroll', onScroll, { passive: true })
+    return () => {
+      el.removeEventListener('scroll', onScroll)
+      clearTimeout(timer)
+      setScrolling(false)
+    }
+  }, [grid.ref, sharp])
   useEffect(() => {
     if (grid.nearEnd && hasMore) void loadMore()
   }, [grid.nearEnd, hasMore, loadMore, items.length])
@@ -478,8 +619,17 @@ export function HistoryPane(): ReactNode {
     haptic()
     setSelected(next)
   }
-  pressRef.current = (id) => (selected ? toggle(id) : view(id, 'history'))
-  holdRef.current = (meta) => (selected ? selectRange(meta.id) : void copyImage(meta, { haptic: true }))
+  // 두 손가락으로 칸 크기를 바꾸는 중·직후에는 칸을 누르거나 꾹 누른 것으로 치지 않는다
+  pressRef.current = (id) => {
+    if (pinch.busy()) return
+    if (selected) toggle(id)
+    else view(id, 'history')
+  }
+  holdRef.current = (meta) => {
+    if (pinch.busy()) return
+    if (selected) selectRange(meta.id)
+    else void copyImage(meta, { haptic: true })
+  }
 
   /** 고른 장 중 읽어 둔 것 (미리 보기용 — 나머지는 저장·공유할 때 읽는다) */
   const loadedOf = (ids: number[]): HistoryMeta[] => {
@@ -752,31 +902,37 @@ export function HistoryPane(): ReactNode {
           )}
         </div>
       )}
-      <div ref={grid.ref} className="scroll-thin min-h-0 flex-1 overflow-y-auto p-1.5" data-testid="history-scroll">
+      <div ref={grid.ref} className="scroll-thin min-h-0 flex-1 touch-pan-y overflow-y-auto overflow-x-hidden p-1.5" data-testid="history-scroll">
         {items.length === 0 ? (
           <Empty>{searching ? '검색어와 맞는 이미지가 없습니다' : filter ? '조건에 맞는 이미지가 없습니다' : '생성한 이미지가 여기에 쌓입니다'}</Empty>
         ) : (
-          <ul className="relative" style={{ height: grid.height }}>
-            {items.slice(grid.start, grid.end).map((m, k) => {
-              const at = grid.pos(grid.start + k)
-              return (
-                <li
-                  key={m.id}
-                  className="absolute"
-                  style={{ top: at.top, left: at.left, width: grid.size, height: grid.size }}
-                >
-                  <HistoryThumb
-                    meta={m}
-                    selecting={!!selected}
-                    selected={selected?.has(m.id) ?? false}
-                    inProject={inProjects.has(m.id)}
-                    onPress={onPress}
-                    onHold={onHold}
-                  />
-                </li>
-              )
-            })}
-          </ul>
+          // 두 손가락을 따라 키우고 줄여 보이는 것은 안쪽 목록만 — 바깥 상자가 높이를 지켜 스크롤 끝이 당겨지지 않게
+          <div className="relative" style={{ height: grid.height }}>
+            <ul ref={listRef} className="absolute inset-0" data-cols={grid.cols}>
+              {items.slice(grid.start, grid.end).map((m, k) => {
+                const at = grid.pos(grid.start + k)
+                return (
+                  <li
+                    key={m.id}
+                    className="absolute"
+                    style={{ top: at.top, left: at.left, width: grid.size, height: grid.size }}
+                  >
+                    <HistoryThumb
+                      meta={m}
+                      selecting={!!selected}
+                      selected={selected?.has(m.id) ?? false}
+                      inProject={inProjects.has(m.id)}
+                      badges={badges}
+                      sharp={sharp}
+                      idle={!sharp || !scrolling}
+                      onPress={onPress}
+                      onHold={onHold}
+                    />
+                  </li>
+                )
+              })}
+            </ul>
+          </div>
         )}
         {hasMore && <div className="h-4" />}
       </div>

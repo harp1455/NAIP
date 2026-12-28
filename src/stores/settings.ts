@@ -95,6 +95,8 @@ interface SettingsState {
   vibrate: boolean
   /** 히스토리 보관 한도 (0 = 무제한). 넘으면 즐겨찾기를 뺀 오래된 것부터 삭제 */
   historyLimit: number
+  /** 히스토리 격자의 열 수 — 화면 폭에 맞춘 열 수보다 몇 개 적게(음수, 칸이 커짐)·많게(양수). 두 손가락으로 바꾼다 */
+  historyZoom: number
   /** 자동 저장 시 씬 이름 하위 폴더로 나눠 저장 */
   sceneFolders: boolean
   /** 태그 자동완성 출처 */
@@ -140,7 +142,7 @@ interface SettingsState {
   setDelay: (min: number, max: number) => void
   patch: (
     p: Partial<
-      Pick<SettingsState, 'autoSave' | 'keepAwake' | 'background' | 'vibrate' | 'historyLimit' | 'sceneFolders' | 'tagSource' | 'saveFolders' | 'saveFolder' | 'stripMeta' | 'saveFormat' | 'webpQuality' | 'nameMode' | 'nameCounters' | 'saveBase' | 'updateRepo' | 'githubToken' | 'shareStripMeta' | 'streaming'>
+      Pick<SettingsState, 'autoSave' | 'keepAwake' | 'background' | 'vibrate' | 'historyLimit' | 'historyZoom' | 'sceneFolders' | 'tagSource' | 'saveFolders' | 'saveFolder' | 'stripMeta' | 'saveFormat' | 'webpQuality' | 'nameMode' | 'nameCounters' | 'saveBase' | 'updateRepo' | 'githubToken' | 'shareStripMeta' | 'streaming'>
     >
   ) => void
   refreshSubscription: () => Promise<void>
@@ -167,6 +169,7 @@ export const useSettings = create<SettingsState>()(
       background: true,
       vibrate: true,
       historyLimit: 0,
+      historyZoom: 0,
       sceneFolders: true,
       tagSource: 'both',
       saveFolders: [],
@@ -254,6 +257,7 @@ export const useSettings = create<SettingsState>()(
         // 예전 버전·손상된 값은 PNG·품질 90으로
         merged.saveFormat = cleanSaveFormat(merged.saveFormat)
         merged.webpQuality = cleanWebpQuality(merged.webpQuality)
+        merged.historyZoom = cleanHistoryZoom(merged.historyZoom)
         // 예전 버전에는 해상도 목록이 없다 (빈 목록) — 손상된 값은 쓸 수 있는 것만 남기고, 목록이 비지 않게
         return { ...merged, ...normalizeResolutionPrefs(merged) }
       },
@@ -268,6 +272,7 @@ export const useSettings = create<SettingsState>()(
         background: s.background,
         vibrate: s.vibrate,
         historyLimit: s.historyLimit,
+        historyZoom: s.historyZoom,
         sceneFolders: s.sceneFolders,
         tagSource: s.tagSource,
         saveFolders: s.saveFolders,
@@ -287,6 +292,14 @@ export const useSettings = create<SettingsState>()(
     }
   )
 )
+
+/**
+ * 히스토리 격자 열 수 조절 — 정수, ±64 안 (아주 넓은 화면에서 고를 수 있는 값까지. 쓸 때 다시 1열~한도로 맞춘다).
+ * 예전 버전·손상된 값은 0 = 화면 폭에 맞춤
+ */
+export function cleanHistoryZoom(v: unknown): number {
+  return typeof v === 'number' && Number.isFinite(v) ? Math.max(-64, Math.min(64, Math.round(v))) : 0
+}
 
 function editResolutions(state: ResolutionPrefs, fn: (prefs: ResolutionPrefs) => ResolutionEdit): ResolutionEdit {
   const r = fn({ resolutions: state.resolutions, hiddenResolutions: state.hiddenResolutions })
