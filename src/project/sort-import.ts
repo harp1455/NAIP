@@ -137,7 +137,8 @@ export async function importPickFiles(projectId: string, files: readonly File[])
       }
       const blob = new Blob([data], { type: mime })
       const img = await loadImage(blob)
-      const settings = mime === 'image/png' ? await readImageSettings(blob).catch(() => null) : null
+      // PNG의 글 청크나 WebP의 EXIF(NovelAI·이 앱이 WebP로 저장한 그림)에서
+      const settings = mime === 'image/png' || mime === 'image/webp' ? await readImageSettings(blob).catch(() => null) : null
       const meta: HistoryMeta = {
         id: uid(),
         ts: Date.now(),

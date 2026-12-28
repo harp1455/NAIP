@@ -14,6 +14,9 @@ interface NaipSecurePlugin {
 const Secure = registerPlugin<NaipSecurePlugin>('NaipSecure')
 const DEV_PREFIX = 'naip-dev-secret:'
 
+// PC MCP 시험판은 브라우저 디스크에 API 키를 남기지 않는다.
+const transient = import.meta.env.VITE_MCP_PREVIEW === '1' ? new Map<string, string>() : null
+
 export type SecretName = 'naiToken' | 'githubToken' | `r2.${string}`
 
 /**
@@ -25,6 +28,7 @@ export async function readSecret(name: SecretName): Promise<{ value: string; los
     const r = await Secure.get({ name })
     return { value: r.value ?? '', lost: !!r.lost }
   }
+  if (transient) return { value: transient.get(name) ?? '', lost: false }
   try {
     return { value: localStorage.getItem(DEV_PREFIX + name) ?? '', lost: false }
   } catch {
@@ -35,6 +39,11 @@ export async function readSecret(name: SecretName): Promise<{ value: string; los
 /** 디스크에 쓴 뒤에 끝난다 (실패하면 reject — 메시지에 값은 없다) */
 export async function writeSecret(name: SecretName, value: string): Promise<void> {
   if (isNative) return Secure.set({ name, value })
+  if (transient) {
+    if (value) transient.set(name, value)
+    else transient.delete(name)
+    return
+  }
   try {
     if (value) localStorage.setItem(DEV_PREFIX + name, value)
     else localStorage.removeItem(DEV_PREFIX + name)

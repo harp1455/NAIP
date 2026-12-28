@@ -101,3 +101,34 @@ export function expandBlockMask(blocks: Uint8Array, mw: number, mh: number, widt
   }
   return out
 }
+
+/** PNG의 글 청크 (tEXt·iTXt) — 키 → 글. PNG가 아니면 빈 객체 */
+export function pngTextChunks(buf: Uint8Array): Record<string, string> {
+  const out: Record<string, string> = {}
+  const sig = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]
+  if (buf.length < 8 || sig.some((b, i) => buf[i] !== b)) return out
+  const view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength)
+  const latin1 = new TextDecoder('latin1')
+  const utf8 = new TextDecoder('utf-8')
+  let off = 8
+  while (off + 8 <= buf.length) {
+    const len = view.getUint32(off)
+    const type = latin1.decode(buf.subarray(off + 4, off + 8))
+    const data = buf.subarray(off + 8, off + 8 + len)
+    if (off + 8 + len > buf.length || type === 'IEND') break
+    if (type === 'tEXt') {
+      const nul = data.indexOf(0)
+      // NAI는 tEXt에 UTF-8을 그대로 쓴다 (표준은 latin1이지만 한글·일본어 프롬프트가 들어감)
+      if (nul >= 0) out[latin1.decode(data.subarray(0, nul))] = utf8.decode(data.subarray(nul + 1))
+    } else if (type === 'iTXt') {
+      const nul = data.indexOf(0)
+      if (nul >= 0 && data[nul + 1] === 0) {
+        let p = data.indexOf(0, nul + 3) + 1
+        p = data.indexOf(0, p) + 1
+        out[latin1.decode(data.subarray(0, nul))] = utf8.decode(data.subarray(p))
+      }
+    }
+    off += 12 + len
+  }
+  return out
+}

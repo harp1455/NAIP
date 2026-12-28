@@ -1,6 +1,8 @@
 import { stripAutoText } from '../nai/auto-text'
 import { QUALITY_TAGS_SUFFIX, UC_PRESETS_V45_FULL, UC_PRESETS_V5 } from '../nai/presets'
 import type { UcPresetIndex } from '../nai/types'
+import { pngTextChunks } from './png'
+import { webpTextChunks } from './webp'
 
 /** NAI가 PNG tEXt "Comment"에 넣는 생성 파라미터에서 뽑은, 설정으로 되돌릴 수 있는 값들 */
 export interface ImportedSettings {
@@ -97,36 +99,6 @@ export function modelFromSource(source: string): { model: string; guessed: boole
   return family ? { model: family, guessed: true } : undefined
 }
 
-function pngTextChunks(buf: Uint8Array): Record<string, string> {
-  const out: Record<string, string> = {}
-  const sig = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]
-  if (buf.length < 8 || sig.some((b, i) => buf[i] !== b)) return out
-  const view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength)
-  const latin1 = new TextDecoder('latin1')
-  const utf8 = new TextDecoder('utf-8')
-  let off = 8
-  while (off + 8 <= buf.length) {
-    const len = view.getUint32(off)
-    const type = latin1.decode(buf.subarray(off + 4, off + 8))
-    const data = buf.subarray(off + 8, off + 8 + len)
-    if (off + 8 + len > buf.length || type === 'IEND') break
-    if (type === 'tEXt') {
-      const nul = data.indexOf(0)
-      // NAI는 tEXt에 UTF-8을 그대로 쓴다 (표준은 latin1이지만 한글·일본어 프롬프트가 들어감)
-      if (nul >= 0) out[latin1.decode(data.subarray(0, nul))] = utf8.decode(data.subarray(nul + 1))
-    } else if (type === 'iTXt') {
-      const nul = data.indexOf(0)
-      if (nul >= 0 && data[nul + 1] === 0) {
-        let p = data.indexOf(0, nul + 3) + 1
-        p = data.indexOf(0, p) + 1
-        out[latin1.decode(data.subarray(0, nul))] = utf8.decode(data.subarray(p))
-      }
-    }
-    off += 12 + len
-  }
-  return out
-}
-
 /**
  * 병합된 네거티브에서 UC 프리셋을 찾아 벗긴다 (가장 긴 접두가 이긴다).
  * V4.5와 V5는 프리셋 문구가 다르고, V5 Full은 그 앞에 "nsfw, "를 더 붙인다.
@@ -156,9 +128,18 @@ export function stripTransparentTag(prompt: string): string {
   return prompt.endsWith(`, ${TRANSPARENT_TAG}`) ? prompt.slice(0, -(TRANSPARENT_TAG.length + 2)) : prompt
 }
 
-/** PNG에서 NAI 생성 설정을 읽는다. NAI 메타데이터가 없으면 null */
+/**
+ * 그림의 NAI 글 청크 — PNG는 tEXt·iTXt, WebP는 NovelAI가 쓰는 EXIF 자리(이 앱이 WebP로 저장한 그림도 같은 자리).
+ * 둘 다 아니면 빈 객체
+ */
+export function imageTextChunks(bytes: Uint8Array): Record<string, string> {
+  const png = pngTextChunks(bytes)
+  return Object.keys(png).length ? png : webpTextChunks(bytes)
+}
+
+/** PNG·WebP에서 NAI 생성 설정을 읽는다. NAI 메타데이터가 없으면 null */
 export async function readImageSettings(blob: Blob): Promise<ImportedSettings | null> {
-  const text = pngTextChunks(new Uint8Array(await blob.arrayBuffer()))
+  const text = imageTextChunks(new Uint8Array(await blob.arrayBuffer()))
   if (!text.Comment) return null
   let c: Record<string, unknown>
   try {

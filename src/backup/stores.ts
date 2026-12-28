@@ -29,10 +29,11 @@ import { masksLoadFailed, useMasks } from '../stores/masks'
 import { PRESET_SWITCH_MODES, usePrompt, withParamDefaults, type PromptPreset } from '../stores/prompt'
 import { refsLoadFailed, useRefs, type CharRef, type Vibe } from '../stores/refs'
 import { useScenes } from '../stores/scenes'
-import { repairResolutionPrefs, useSettings } from '../stores/settings'
+import { cleanHistoryZoom, repairResolutionPrefs, useSettings } from '../stores/settings'
 import { normalizeHiddenResolutions, normalizeUserResolutions } from '../nai/resolutionList'
 import { useTagUsage } from '../stores/tagUsage'
 import { cleanNameCounters } from '../lib/saveNames'
+import { cleanSaveFormat, cleanWebpQuality } from '../lib/saveFormat'
 import { stripCredentials } from './credentials'
 import { splitSettings, UNSAVED_SETTINGS } from './format'
 import { RESTORE_SCHEMA, type RestorePlan } from './plan'
@@ -112,6 +113,10 @@ function settingsPatch(r: Obj): Partial<ReturnType<typeof useSettings.getState>>
   const value = withCleanResolutions(withoutTransient(stripCredentials(r).value))
   const out = typedPatch(useSettings.getState(), value, (k, v, cur) => k === 'saveBase' || sameType(k, v, cur))
   if ('nameCounters' in out) out.nameCounters = cleanNameCounters(out.nameCounters)
+  // 저장 형식·WebP 품질은 고를 수 있는 값으로 (모르는 형식은 PNG)
+  if ('saveFormat' in out) out.saveFormat = cleanSaveFormat(out.saveFormat)
+  if ('webpQuality' in out) out.webpQuality = cleanWebpQuality(out.webpQuality)
+  if ('historyZoom' in out) out.historyZoom = cleanHistoryZoom(out.historyZoom)
   if ('saveBase' in out && typeof out.saveBase !== 'string') out.saveBase = null
   return out
 }

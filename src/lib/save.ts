@@ -7,6 +7,7 @@ import type { HistoryMeta } from './db'
 import { STRIP_CONCURRENCY } from './strip'
 import { keepsOriginal, outputRule, prepareOutput } from './output'
 import { cleanFileName, imageExt, isNative, saveToGallery, type GallerySaved } from './native'
+import { cleanSaveFormat, cleanWebpQuality, webpOutputOf, type SaveFormat } from './saveFormat'
 import { assignName, bumpCounters, startPlan, type NameOptions, type NamePlan } from './saveNames'
 import { getStorage } from '../storage'
 import { saveStoredToGallery } from '../storage/export'
@@ -19,6 +20,15 @@ import { toast } from '../stores/toast'
 export interface SaveOptions extends NameOptions {
   /** NAI 메타데이터(프롬프트 등)를 지우고 저장 */
   strip: boolean
+  /** 파일 형식 (없으면 PNG = 원본 그대로) */
+  format?: SaveFormat
+  /** 압축 WebP 품질 (format이 webp일 때) */
+  webpQuality?: number
+}
+
+/** 저장 설정의 출력 규칙 — 메타데이터 지우기와 파일 형식 */
+function saveRule(opts: SaveOptions): ReturnType<typeof outputRule> {
+  return outputRule(null, opts.strip, webpOutputOf(opts.format, opts.webpQuality))
 }
 
 /** 한 번에 읽는 장수 — 수천 장을 골라도 메타데이터를 한꺼번에 읽어 두지 않는다 */
@@ -46,7 +56,7 @@ export function isMissingOriginalRejection(e: unknown): boolean {
 async function saveOne(m: HistoryMeta, name: string, opts: SaveOptions): Promise<GallerySaved> {
   let fileName: string
   let saved: GallerySaved | null | undefined
-  const rule = outputRule(null, opts.strip)
+  const rule = saveRule(opts)
   if (isNative && keepsOriginal(rule)) {
     // 메타데이터를 남길 때는 원본 파일을 그대로 복사한다 (웹뷰로 읽어 오지 않는다)
     fileName = `${name}.${imageExt(m.mime)}`
@@ -158,17 +168,25 @@ export async function saveImages(
         }
       }
     }
-    await Promise.all(Array.from({ length: opts.strip ? STRIP_CONCURRENCY : 2 }, lane))
+    // 다시 만드는 저장(메타데이터 지우기·WebP)은 워커 수만큼, 원본 복사는 두 장씩
+    await Promise.all(Array.from({ length: keepsOriginal(saveRule(opts)) ? 2 : STRIP_CONCURRENCY }, lane))
   }
   return failure
 }
 
-/** 바로 저장에 쓸 지난 설정 (저장 시트로 저장한 적이 없으면 null) */
+/** 바로 저장에 쓸 지난 설정 — 폴더·이름·메타데이터·파일 형식 (저장 시트로 저장한 적이 없으면 null) */
 export function quickSaveOptions(): SaveOptions | null {
   const s = useSettings.getState()
   // 백업에서 온 값이 글이 아닐 수도 있다 (복원은 설정을 다시 읽지 않고 바로 넣는다) — 그때는 저장 시트를 연다
   if (typeof s.saveBase !== 'string') return null
-  return { folder: s.saveFolder, strip: s.stripMeta, mode: 'auto', base: cleanFileName(s.saveBase) }
+  return {
+    folder: s.saveFolder,
+    strip: s.stripMeta,
+    format: cleanSaveFormat(s.saveFormat),
+    webpQuality: cleanWebpQuality(s.webpQuality),
+    mode: 'auto',
+    base: cleanFileName(s.saveBase)
+  }
 }
 
 /** 바로 저장은 한 번에 한 장씩 — 번호를 읽고 올리는 사이에 다른 장이 같은 번호를 쓰지 않게 */

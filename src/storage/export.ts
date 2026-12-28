@@ -1,4 +1,4 @@
-import { outputRule, prepareOutput, withExt } from '../lib/output'
+import { keepsOriginal, prepareOutput, withExt, type OutputRule } from '../lib/output'
 import {
   cleanExportFileName,
   cleanFileName,
@@ -19,17 +19,20 @@ import { NaipStorage } from './native'
  * 메타데이터를 지워야 할 때는 그림을 다시 만들어야 하므로 부르는 쪽이 예전처럼 Blob으로 처리한다.
  */
 
-/** 갤러리(Pictures/NAIP[/폴더])에 저장하고 실제 이름·경로를 돌려준다 (웹은 null). image는 웹에서의 대체 경로와 MIME에 쓴다 */
+/**
+ * 갤러리(Pictures/NAIP[/폴더])에 저장하고 실제 이름·경로를 돌려준다 (웹은 null). image는 다시 만들 때의 원본과 웹에서의 대체 경로,
+ * MIME에 쓴다. rule은 출력 규칙 (메타데이터 지우기·WebP) — 없으면 원본 그대로
+ */
 export async function saveHistoryImageToGallery(
   id: number,
   image: Blob,
   fileName: string,
   folder?: string,
-  opts: { strip?: boolean } = {}
+  rule?: OutputRule
 ): Promise<GallerySaved | null> {
-  // 메타데이터를 지울 때는 그림을 다시 만들어 저장한다 (원본 파일을 그대로 복사하면 프롬프트 등이 남는다)
-  if (opts.strip) {
-    const out = await prepareOutput(image, image.type, outputRule(null, true))
+  // 메타데이터를 지우거나 WebP로 저장할 때는 그림을 다시 만들어 저장한다 (원본 파일을 그대로 복사하면 프롬프트 등이 남는다)
+  if (rule && !keepsOriginal(rule)) {
+    const out = await prepareOutput(image, image.type, rule)
     return saveToGallery(out.blob, withExt(fileName, out.ext), folder)
   }
   if (!isNative) return saveToGallery(image, fileName, folder)

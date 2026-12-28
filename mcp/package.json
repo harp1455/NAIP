@@ -1,0 +1,17 @@
+{
+  "name": "naip-mcp",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node --test test.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.3",
+    "ws": "8.23.4",
+    "zod": "4.6.7"
+  },
+  "engines": {
+    "node": ">=22.12"
+  }
+}
